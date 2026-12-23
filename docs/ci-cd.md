@@ -12,7 +12,7 @@ Within that job, the native build, the short native contract checks, the retaine
 
 ### Few macOS jobs, on purpose
 
-A full run asks for five macOS machines, a runtime change three and an app change two. GitHub [allows five at once](https://docs.github.com/en/actions/reference/limits) and often has fewer free on weekday afternoons in the United States. A job that gets no machine is dropped after 15 to 20 minutes. Splitting a job therefore adds a chance of waiting or being dropped, and repeats its setup and compile time. Make a job faster before giving it another machine.
+A full run asks for five macOS machines, a runtime change three and an app change two. GitHub [allows five at once](https://docs.github.com/en/actions/reference/limits) and often has fewer free on weekday afternoons in the United States. A job that gets no machine is dropped after 15 minutes or more. Splitting a job therefore adds a chance of waiting or being dropped, and repeats its setup and compile time. Make a job faster before giving it another machine.
 
 ### Runs must stay free
 
