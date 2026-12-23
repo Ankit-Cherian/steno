@@ -4,6 +4,8 @@ Steno uses GitHub Actions to check contributions and prepare releases. **CI** ru
 
 The workflow files define triggers after they are pushed to GitHub; execution also depends on Actions settings and any required fork-run approval. Required merge checks and protected release environments are separate repository settings; follow [GitHub activation](maintainers/github-setup.md) before treating the pipeline as enforced.
 
+The macOS jobs start as soon as a seconds-long job has classified the change. The policy job runs beside them; `CI Gate` still requires it and every other selected job.
+
 The runtime and distribution job has a 75-minute overall limit. It includes native tests, the public benchmark, app packaging and DMG verification. Individual inference and diagnostic deadlines remain separate.
 
 Within that job, the native build, the short native contract checks, the retained-engine checks, the benchmark and the preview DMG run first. The preview is uploaded before the 26-case protocol matrix and prompt-scoring suites start, so it is available for manual testing sooner. It can therefore appear before those suites have passed. The preview is ad-hoc signed and is not the shipped configuration; `CI Gate` still fails unless every step of the job succeeds.

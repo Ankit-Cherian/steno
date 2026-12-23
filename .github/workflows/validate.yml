@@ -11,10 +11,12 @@ defaults:
     shell: bash
 
 jobs:
-  policy:
-    name: Workflow and release contracts
+  # Only this seconds-long job comes before the macOS jobs. The policy job runs
+  # beside them, and the gate still requires it.
+  changes:
+    name: Classify validation scope
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     outputs:
       scope: ${{ steps.changes.outputs.scope }}
       runtime_required: ${{ steps.changes.outputs.runtime_required }}
@@ -26,6 +28,16 @@ jobs:
       - name: Classify changed files
         id: changes
         run: python3 scripts/ci/select-checks.py
+
+  policy:
+    name: Workflow and release contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - name: Validate automation policy and regression tests
         run: |
           test -z "$(git ls-files 'Steno.xcodeproj/*')" || { echo 'Xcode project must remain generated and untracked.' >&2; exit 1; }
@@ -61,8 +73,8 @@ jobs:
           test "$(find . -type f | wc -l)" -eq 2
 
   macos:
-    needs: policy
-    if: needs.policy.outputs.scope == 'full'
+    needs: changes
+    if: needs.changes.outputs.scope == 'full'
     name: Package and hosted tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -121,8 +133,8 @@ jobs:
             build/ci/renders/
 
   runtime:
-    needs: policy
-    if: needs.policy.outputs.runtime_required == 'true'
+    needs: changes
+    if: needs.changes.outputs.runtime_required == 'true'
     name: Runtime and distribution preview
     runs-on: macos-15
     timeout-minutes: 75
@@ -185,19 +197,21 @@ jobs:
   gate:
     name: CI Gate
     if: always()
-    needs: [policy, macos, runtime]
+    needs: [changes, policy, macos, runtime]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every validation job to succeed
         env:
-          SCOPE: ${{ needs.policy.outputs.scope }}
-          RUNTIME_REQUIRED: ${{ needs.policy.outputs.runtime_required }}
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          RUNTIME_REQUIRED: ${{ needs.changes.outputs.runtime_required }}
           EVENT_NAME: ${{ github.event_name }}
+          SCOPE_RESULT: ${{ needs.changes.result }}
           POLICY_RESULT: ${{ needs.policy.result }}
           MACOS_RESULT: ${{ needs.macos.result }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
         run: |
+          test "$SCOPE_RESULT" = success
           test "$POLICY_RESULT" = success
           case "$SCOPE" in docs|full) ;; *) exit 1 ;; esac
           case "$RUNTIME_REQUIRED" in true|false) ;; *) exit 1 ;; esac
