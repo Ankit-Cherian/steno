@@ -119,8 +119,8 @@ jobs:
         run: |
           bash scripts/ci/tools.sh xcodegen
           build/ci-tools/xcodegen/xcodegen/bin/xcodegen generate
-      # Package resolution compiles no project source. Doing it before init keeps
-      # it out of the traced build, which reuses the same derived data.
+      # Package resolution compiles no project source. The analysis build reuses
+      # the same derived data.
       - name: Resolve Swift packages before tracing
         run: |
           xcodebuild -resolvePackageDependencies -project Steno.xcodeproj -scheme Steno \
@@ -131,17 +131,21 @@ jobs:
           build-mode: manual
           queries: security-extended
       # A fresh build after init lets CodeQL observe actual compiler invocations.
-      # No compilation cache is restored in this workflow.
+      # No compilation cache is restored in this workflow. The empty value keeps
+      # CodeQL's tracer off Xcode itself; the script traces each compiler call.
       - name: Build Swift app for analysis
-        run: |
-          xcodebuild build -project Steno.xcodeproj -scheme Steno \
-            -configuration Debug -destination 'generic/platform=macOS' \
-            -derivedDataPath build/codeql-swift \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO
-      - uses: github/codeql-action/analyze@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
+        env:
+          DYLD_INSERT_LIBRARIES: ''
+        run: bash scripts/ci/codeql-build.sh swift
+      - id: analyze
+        uses: github/codeql-action/analyze@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
         with:
           category: /language:swift
           output: build/codeql-results
+      - name: Require every app and package source in the scan
+        env:
+          DATABASES: ${{ steps.analyze.outputs.db-locations }}
+        run: python3 scripts/ci/check-codeql-sources.py --language swift --databases "$DATABASES"
       - name: Block high and critical findings
         run: python3 scripts/ci/check-sarif.py --directory build/codeql-results --category /language:swift
 
@@ -179,11 +183,18 @@ jobs:
           build-mode: manual
           queries: security-extended
       - name: Build C++ runtime for analysis
-        run: bash scripts/build-whisper-runtime-helper.sh
-      - uses: github/codeql-action/analyze@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
+        env:
+          DYLD_INSERT_LIBRARIES: ''
+        run: bash scripts/ci/codeql-build.sh c-cpp
+      - id: analyze
+        uses: github/codeql-action/analyze@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
         with:
           category: /language:c-cpp
           output: build/codeql-results
+      - name: Require every compiled native source in the scan
+        env:
+          DATABASES: ${{ steps.analyze.outputs.db-locations }}
+        run: python3 scripts/ci/check-codeql-sources.py --language cpp --databases "$DATABASES" --build vendor/whisper.cpp/build-steno
       - name: Block high and critical findings
         run: |
           python3 scripts/ci/check-sarif.py --directory build/codeql-results --category /language:c-cpp \

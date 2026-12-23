@@ -245,8 +245,23 @@ class WorkflowPolicyTests(unittest.TestCase):
                 self.assertNotIn('strategy', workflow['jobs'][job])
         self.assertNotIn('native', workflow['jobs'])
         builds = {job: [step.get('run', '') for step in workflow['jobs'][job]['steps']] for job in ('native-swift', 'native-cpp')}
-        self.assertTrue(any('xcodebuild build' in run for run in builds['native-swift']))
-        self.assertTrue(any('build-whisper-runtime-helper.sh' in run for run in builds['native-cpp']))
+        self.assertEqual(builds['native-swift'].count('bash scripts/ci/codeql-build.sh swift'), 1)
+        self.assertEqual(builds['native-cpp'].count('bash scripts/ci/codeql-build.sh c-cpp'), 1)
+
+    def test_each_compiled_scan_proves_which_sources_it_read(self):
+        workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/security.yml').read_text())
+        for job, language, build in (('native-swift', 'swift', []), ('native-cpp', 'cpp', ['--build', 'vendor/whisper.cpp/build-steno'])):
+            with self.subTest(job=job):
+                steps = workflow['jobs'][job]['steps']
+                analyze = [index for index, step in enumerate(steps) if step.get('id') == 'analyze']
+                self.assertEqual(len(analyze), 1)
+                self.assertTrue(steps[analyze[0]]['uses'].startswith('github/codeql-action/analyze@'))
+                check = steps[analyze[0] + 1]
+                self.assertEqual(check['env'], {'DATABASES': '${{ steps.analyze.outputs.db-locations }}'})
+                command = check['run'].replace('"$DATABASES"', "'locations'")
+                for status in (0, 1):
+                    self.assertEqual(self.run_with_fake_python(command, status),
+                                     ['scripts/ci/check-codeql-sources.py', '--language', language, '--databases', 'locations', *build])
 
     def test_reviewed_sources_are_checked_on_every_event(self):
         workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/security.yml').read_text())
@@ -312,7 +327,9 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertLess(resolve, init)
         self.assertLess(init, build)
         self.assertIn('-derivedDataPath build/codeql-swift', steps[resolve]['run'])
-        self.assertIn('-derivedDataPath build/codeql-swift', steps[build]['run'])
+        script = (Path(__file__).parents[1] / 'codeql-build.sh').read_text()
+        self.assertIn('-derivedDataPath "$ROOT/build/codeql-swift"', script)
+        self.assertEqual(steps[build]['run'], 'bash scripts/ci/codeql-build.sh swift')
         # Resolution must not compile the app; the traced build still does that.
         self.assertNotIn('xcodebuild build', steps[resolve]['run'])
 
