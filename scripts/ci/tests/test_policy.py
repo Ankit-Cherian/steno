@@ -340,8 +340,21 @@ class WorkflowPolicyTests(unittest.TestCase):
     def test_hosted_tests_build_once_and_run_through_the_shard_guard(self):
         job = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())['jobs']['macos']
         self.assertEqual(job['strategy']['matrix']['os'], ['macos-15', 'macos-26'])
-        runs = '\n'.join(step.get('run', '') for step in job['steps'])
-        self.assertEqual(runs.count('xcodebuild build-for-testing '), 1)
+        steps = [step.get('run', '') for step in job['steps']]
+        runs = '\n'.join(steps)
+        # Every test starts after both builds, and nothing else compiles the app.
+        build = steps.index('bash scripts/ci/build-tests.sh')
+        first_test = min(index for index, run in enumerate(steps) if 'swift test ' in run or 'hosted-tests.py' in run)
+        self.assertLess(build, first_test)
+        self.assertNotIn('xcodebuild build', runs)
+        script = (Path(__file__).parents[1] / 'build-tests.sh').read_text()
+        self.assertEqual(script.count('xcodebuild build-for-testing '), 1)
+        self.assertIn('-enableCodeCoverage YES', script)
+        # The same options as the build, and the whole package suite.
+        self.assertIn('swift build --package-path StenoKit --build-tests --enable-code-coverage --disable-index-store', script)
+        self.assertIn('swift test --package-path StenoKit --enable-code-coverage --disable-index-store 2>&1', runs)
+        self.assertNotIn('--filter', runs)
+        self.assertNotIn('--skip', runs)
         self.assertEqual(runs.count('scripts/ci/hosted-tests.py '), 1)
         self.assertNotIn('--no-coverage', runs)
         # Every hosted run goes through the script that compares it with the sources.

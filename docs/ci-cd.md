@@ -55,6 +55,10 @@ The step summary of each classification job lists every changed path with its ru
 
 Documentation-only PRs run local Markdown link-target checks, workflow policy and automation tests, artifact upload/download compatibility, CodeQL Actions, the reviewed-findings source check and dependency review. The local link check covers inline Markdown file targets, not remote URLs, anchors, or the correctness of prose and command examples; reviewers still verify those. Use GitHub check notifications instead of continuously polling a running job. Diagnose a failure before deciding whether a rerun is appropriate.
 
+### Test builds run together
+
+`scripts/ci/build-tests.sh` compiles the package tests and the app with its hosted tests at the same time, because each build leaves cores idle. No test starts until both have finished. The package test step passes the same options, so it does not compile again. Both logs are printed and uploaded, and either failure fails the step.
+
 ### Hosted tests run in several processes
 
 The hosted tests spend most of their time waiting for real animations and timers, one after another. `scripts/ci/hosted-tests.py` starts four test hosts on the same runner from one build, so that they wait at the same time. Within each host the tests still run one at a time.

@@ -101,23 +101,19 @@ jobs:
           swift --version
           bash scripts/ci/tools.sh xcodegen
           build/ci-tools/xcodegen/xcodegen/bin/xcodegen generate
+      # Compiles everything the test steps below run. The tests start only after
+      # both builds have finished.
+      - name: Build package tests, macOS app and hosted tests
+        run: bash scripts/ci/build-tests.sh
       - name: Package tests with coverage
         run: |
-          mkdir -p build/ci
-          swift test --package-path StenoKit --enable-code-coverage 2>&1 | tee build/ci/package-tests.log
+          swift test --package-path StenoKit --enable-code-coverage --disable-index-store 2>&1 | tee build/ci/package-tests.log
           swift test --package-path StenoKit --show-codecov-path > build/ci/coverage-path.txt
           cp "$(cat build/ci/coverage-path.txt)" build/ci/package-coverage.json
       - name: Native prompt verification policy
         run: bash scripts/test-whisper-prompt-verification.sh
       - name: Native window recovery policy
         run: bash scripts/test-whisper-window-recovery.sh
-      # One instrumented Debug build of the app and its tests; the test step below
-      # compiles nothing.
-      - name: Build macOS app and hosted tests
-        run: |
-          xcodebuild build-for-testing -project Steno.xcodeproj -scheme Steno \
-            -configuration Debug -destination 'platform=macOS' -derivedDataPath build/ci/DerivedData \
-            -enableCodeCoverage YES CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/ci/app-build.log
       # Several test hosts share this runner, because the tests mostly wait. The
       # script fails unless every declared test ran exactly once and passed.
       - name: Hosted tests and production-view renders
