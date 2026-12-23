@@ -35,6 +35,12 @@ jobs:
       swift_scan_required: ${{ steps.changes.outputs.swift_scan_required }}
       cpp_scan_required: ${{ steps.changes.outputs.cpp_scan_required }}
     steps:
+      # Standard runners are free only while the repository is public. If it is ever
+      # made private, stop here, before any macOS job can start and cost money.
+      - name: Refuse to run where runners are billed
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+        run: test "$PRIVATE" != true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

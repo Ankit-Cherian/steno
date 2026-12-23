@@ -288,6 +288,29 @@ class WorkflowPolicyTests(unittest.TestCase):
                 self.assertEqual(concurrency['group'], prefix + "${{ github.event_name == 'pull_request' && "
                                  "format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}")
 
+    def test_no_job_can_use_a_billed_runner(self):
+        # Larger runners cost money even in a public repository.
+        source = (Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text()
+        for runner in ('macos-15-xlarge', 'macos-15-large', 'macos-latest-xlarge', 'ubuntu-24.04-16core', 'self-hosted'):
+            with self.subTest(runner=runner):
+                changed = source.replace('    runs-on: macos-15\n', f'    runs-on: {runner}\n', 1)
+                self.assertNotEqual(changed, source)
+                self.assertTrue(any('approved GitHub-hosted runner' in error for error in POLICY.check_workflow(changed)))
+
+    def test_a_private_repository_stops_before_any_macos_job(self):
+        # Standard runners are billed there. Every macOS job needs this one.
+        for path in ('validate.yml', 'security.yml'):
+            jobs = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows' / path).read_text())['jobs']
+            step = jobs['changes']['steps'][0]
+            self.assertEqual(step['env'], {'PRIVATE': '${{ github.event.repository.private }}'})
+            for private, status in (('true', 1), ('false', 0)):
+                with self.subTest(workflow=path, private=private):
+                    result = subprocess.run(['bash', '-e', '-c', step['run']], env={**os.environ, 'PRIVATE': private})
+                    self.assertEqual(result.returncode, status)
+            for name, job in jobs.items():
+                if job['runs-on'] != 'ubuntu-24.04':
+                    self.assertEqual(job['needs'], 'changes', name)
+
     def test_runtime_jobs_together_run_every_native_check(self):
         jobs = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())['jobs']
         expected = {

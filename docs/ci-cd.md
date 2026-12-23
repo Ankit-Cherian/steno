@@ -8,6 +8,10 @@ The macOS jobs start as soon as a seconds-long job has classified the change. Th
 
 Three jobs share the native and distribution work, each with a 75-minute limit: the native contracts with the 26-case protocol matrix and prompt scoring, the retained engine with the public benchmark, and the distribution preview. Each builds the pinned runtime from source and verifies it, so no compiled runtime passes between machines. Individual inference and diagnostic deadlines remain separate. The preview can appear before the other two jobs have passed. It is ad-hoc signed and is not the shipped configuration; `CI Gate` still fails unless all three succeed.
 
+### Runs must stay free
+
+Every job uses a standard GitHub-hosted runner, which is [free in a public repository](https://docs.github.com/en/billing/concepts/product-billing/github-actions). Larger runners are billed even in public ones, so `check-policy.py` accepts only the standard names. If the repository is ever made private, the first job of each workflow fails before a macOS job can start. These checks cover this repository's workflows only. The account's own Actions budget, set to zero with usage stopped at the limit, is what caps spending.
+
 ## What runs
 
 | Stage | When | What it proves |
