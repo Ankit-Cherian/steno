@@ -192,6 +192,8 @@ struct ModelSetupControllerTests {
 
         controller.downloadWhisperModel(.mediumEn)
         #expect(await fixture.waitForDownloadToFinish())
+        // The switch is announced once it is saved, a moment after the download ends.
+        #expect(await waitForModelSetupCondition { controller.modelDownloadMessage.hasSuffix("switched to it.") })
 
         #expect(controller.preferences.dictation.modelPath == fixture.downloadedPath(.mediumEn))
         #expect(controller.preferences.dictation.vadModelPath == customVAD)
