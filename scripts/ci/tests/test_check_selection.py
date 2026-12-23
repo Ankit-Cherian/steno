@@ -341,7 +341,7 @@ class GateTests(unittest.TestCase):
     def test_harness_matches_a_separate_shell(self):
         command = gate_command('validate.yml')
         cases = [dict(SCOPE=scope, RUNTIME_REQUIRED=flag, EVENT_NAME='pull_request', SCOPE_RESULT='success', POLICY_RESULT='success',
-                      MACOS_RESULT='success', RUNTIME_RESULT=runtime)
+                      MACOS_RESULT='success', RUNTIME_RESULT=runtime, ENGINE_RESULT=runtime, PREVIEW_RESULT=runtime)
                  for scope, flag, runtime in itertools.product(('docs', 'full'), ('true', 'false'), ('success', 'skipped'))]
         separate = [subprocess.run(['bash', '-e', '-c', command], env={**os.environ, **case}, capture_output=True).returncode == 0
                     for case in cases]
@@ -354,10 +354,16 @@ class GateTests(unittest.TestCase):
         for scope, flag, event, policy, macos, runtime in itertools.product(
                 ('docs', 'full', '', 'other'), ('true', 'false', '', 'other'), EVENTS, RESULTS, RESULTS, RESULTS):
             cases.append(dict(SCOPE=scope, RUNTIME_REQUIRED=flag, EVENT_NAME=event, SCOPE_RESULT='success', POLICY_RESULT=policy,
-                              MACOS_RESULT=macos, RUNTIME_RESULT=runtime))
+                              MACOS_RESULT=macos, RUNTIME_RESULT=runtime, ENGINE_RESULT=runtime, PREVIEW_RESULT=runtime))
             expected.append(policy == 'success' and (scope, flag) in allowed.get(event, {('full', 'true')})
                             and macos == {'docs': 'skipped', 'full': 'success'}[scope]
                             and runtime == {'true': 'success', 'false': 'skipped'}[flag])
+        # The three runtime jobs and the classifier vary one by one.
+        for flag, event, classify, runtime, engine, preview in itertools.product(('true', 'false'), EVENTS, RESULTS, RESULTS, RESULTS, RESULTS):
+            cases.append(dict(SCOPE='full', RUNTIME_REQUIRED=flag, EVENT_NAME=event, SCOPE_RESULT=classify, POLICY_RESULT='success',
+                              MACOS_RESULT='success', RUNTIME_RESULT=runtime, ENGINE_RESULT=engine, PREVIEW_RESULT=preview))
+            expected.append(classify == 'success' and (flag == 'true' or event == 'pull_request')
+                            and runtime == engine == preview == {'true': 'success', 'false': 'skipped'}[flag])
         self.assertEqual(gate_passes(gate_command('validate.yml'), cases), expected)
 
     def security_case(self, **values):
@@ -393,8 +399,9 @@ class GateTests(unittest.TestCase):
     def test_named_failures(self):
         ci = gate_command('validate.yml')
         base = dict(SCOPE='full', RUNTIME_REQUIRED='true', EVENT_NAME='pull_request', SCOPE_RESULT='success', POLICY_RESULT='success',
-                    MACOS_RESULT='success', RUNTIME_RESULT='success')
-        failing = [dict(base, RUNTIME_RESULT=result) for result in ('skipped', 'cancelled', 'failure')]
+                    MACOS_RESULT='success', RUNTIME_RESULT='success', ENGINE_RESULT='success', PREVIEW_RESULT='success')
+        failing = [dict(base, **{name: result}) for name in ('RUNTIME_RESULT', 'ENGINE_RESULT', 'PREVIEW_RESULT', 'POLICY_RESULT')
+                   for result in ('skipped', 'cancelled', 'failure')]
         failing += [dict(base, RUNTIME_REQUIRED='false', RUNTIME_RESULT='success'),
                     dict(base, EVENT_NAME='push', RUNTIME_REQUIRED='false', RUNTIME_RESULT='skipped'),
                     dict(base, SCOPE='docs', MACOS_RESULT='skipped')]
@@ -530,7 +537,7 @@ def gate_wiring_errors(workflow, classifier):
 class GateWiringTests(unittest.TestCase):
     def test_macos_jobs_wait_only_for_the_classifier(self):
         # The policy job has no place before them; the gate requires it instead.
-        for path, names in (('validate.yml', ('macos', 'runtime')), ('security.yml', ('native-swift', 'native-cpp'))):
+        for path, names in (('validate.yml', ('macos', 'runtime', 'engine', 'preview')), ('security.yml', ('native-swift', 'native-cpp'))):
             jobs = self.workflow(path)['jobs']
             self.assertNotIn('needs', jobs['changes'])
             for name in names:
@@ -556,7 +563,7 @@ class GateWiringTests(unittest.TestCase):
                 self.assertIn('gate must run with exactly if: always()', gate_wiring_errors(workflow, classifier))
 
     def test_job_missing_from_gate_needs_is_rejected(self):
-        validate = self.workflow('validate.yml', [('needs: [changes, policy, macos, runtime]', 'needs: [changes, macos, runtime]')])
+        validate = self.workflow('validate.yml', [('needs: [changes, policy, macos, runtime, engine, preview]', 'needs: [changes, macos, runtime, engine, preview]')])
         self.assertTrue(any('gate needs' in error for error in gate_wiring_errors(validate, 'changes')))
         security = self.workflow('security.yml', [('needs: [changes, dependency-review, actions, review-sources, native-swift, native-cpp]',
                                                    'needs: [changes, dependency-review, actions, review-sources, native-swift]')])
@@ -569,8 +576,8 @@ class GateWiringTests(unittest.TestCase):
         self.assertTrue(any('native-cpp result' in error for error in gate_wiring_errors(security, 'changes')))
 
     def test_job_conditions_outside_the_classifier_are_rejected(self):
-        validate = self.workflow('validate.yml', [("    if: needs.changes.outputs.runtime_required == 'true'\n    name: Runtime",
-                                                   "    if: github.ref == 'refs/heads/main'\n    name: Runtime")])
+        validate = self.workflow('validate.yml', [("    if: needs.changes.outputs.runtime_required == 'true'\n    name: Native runtime",
+                                                   "    if: github.ref == 'refs/heads/main'\n    name: Native runtime")])
         self.assertTrue(any('github.ref' in error for error in gate_wiring_errors(validate, 'changes')))
         unchecked_event = self.workflow('security.yml', [('          EVENT_NAME: ${{ github.event_name }}\n', '')])
         self.assertTrue(any('github.event_name' in error for error in gate_wiring_errors(unchecked_event, 'changes')))
@@ -587,12 +594,12 @@ class GateWiringTests(unittest.TestCase):
              "      - name: Build Swift app for analysis\n        if: needs.changes.outputs.swift_scan_required == 'true'\n"),
             ('security.yml', 'changes', '      - name: Build C++ runtime for analysis\n',
              "      - name: Build C++ runtime for analysis\n        if: github.event_name != 'pull_request'\n"),
-            ('validate.yml', 'changes', '      - name: Native protocol matrix and prompt scoring\n',
-             "      - name: Native protocol matrix and prompt scoring\n        if: needs.changes.outputs.scope == 'full'\n"),
-            ('validate.yml', 'changes', '      - name: Native protocol matrix and prompt scoring\n',
-             '      - name: Native protocol matrix and prompt scoring\n        continue-on-error: true\n'),
-            ('validate.yml', 'changes', '      - name: Native protocol matrix and prompt scoring\n',
-             '      - name: Native protocol matrix and prompt scoring\n        env:\n          SKIP: ${{ needs.changes.outputs.runtime_required }}\n'),
+            ('validate.yml', 'changes', '      - name: Native contracts, protocol matrix and prompt scoring\n',
+             "      - name: Native contracts, protocol matrix and prompt scoring\n        if: needs.changes.outputs.scope == 'full'\n"),
+            ('validate.yml', 'changes', '      - name: Native contracts, protocol matrix and prompt scoring\n',
+             '      - name: Native contracts, protocol matrix and prompt scoring\n        continue-on-error: true\n'),
+            ('validate.yml', 'changes', '      - name: Native contracts, protocol matrix and prompt scoring\n',
+             '      - name: Native contracts, protocol matrix and prompt scoring\n        env:\n          SKIP: ${{ needs.changes.outputs.runtime_required }}\n'),
             ('security.yml', 'changes', '    name: CodeQL (c-cpp)\n', '    name: CodeQL (c-cpp)\n    continue-on-error: true\n'),
         ]
         for path, classifier, old, new in mutations:

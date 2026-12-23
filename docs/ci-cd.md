@@ -6,9 +6,7 @@ The workflow files define triggers after they are pushed to GitHub; execution al
 
 The macOS jobs start as soon as a seconds-long job has classified the change. The policy job runs beside them; `CI Gate` still requires it and every other selected job.
 
-The runtime and distribution job has a 75-minute overall limit. It includes native tests, the public benchmark, app packaging and DMG verification. Individual inference and diagnostic deadlines remain separate.
-
-Within that job, the native build, the short native contract checks, the retained-engine checks, the benchmark and the preview DMG run first. The preview is uploaded before the 26-case protocol matrix and prompt-scoring suites start, so it is available for manual testing sooner. It can therefore appear before those suites have passed. The preview is ad-hoc signed and is not the shipped configuration; `CI Gate` still fails unless every step of the job succeeds.
+Three jobs share the native and distribution work, each with a 75-minute limit: the native contracts with the 26-case protocol matrix and prompt scoring, the retained engine with the public benchmark, and the distribution preview. Each builds the pinned runtime from source and verifies it, so no compiled runtime passes between machines. Individual inference and diagnostic deadlines remain separate. The preview can appear before the other two jobs have passed. It is ad-hoc signed and is not the shipped configuration; `CI Gate` still fails unless all three succeed.
 
 ## What runs
 
@@ -16,9 +14,9 @@ Within that job, the native build, the short native contract checks, the retaine
 | --- | --- | --- |
 | Workflow and release contracts | PRs, main, merge queue, manual dispatch, release | Workflow syntax/security policy; automation regression tests; generated-project hygiene |
 | Package and hosted tests | Every main push, merge group, schedule, release or manual validation, and PRs that change more than documentation; macOS 15 and 26 | Swift package assertions, app compilation, hosted controller/state tests, production-view render assertions and coverage artifacts |
-| Native runtime | Full-validation events, and PRs that change code the job executes (see below); Apple silicon | Pinned native build with reviewed source corrections, allocation-failure regressions, prompt verification, VAD integrity, 26-case adversarial protocol matrix, scorer controls, retained-engine one-shot and streaming requests through the real helper |
-| Public audio benchmark | Same native lane | Actual inference on the pinned public JFK sample and zero WER/CER regression introduced by the cleanup pipeline |
-| Distribution preview | Same native lane | Self-contained ad-hoc app/DMG, bundled libraries and models, architecture, deployment target, code signature structure, relocatable dependencies, bundled inference, Release-configuration app build |
+| Native runtime | Full-validation events, and PRs that change code the runtime jobs execute (see below); Apple silicon | Pinned native build with reviewed source corrections, allocation-failure regressions, prompt verification, VAD integrity, 26-case adversarial protocol matrix, scorer controls, retained-engine one-shot and streaming requests through the real helper |
+| Public audio benchmark | Same events as the native runtime | Actual inference on the pinned public JFK sample and zero WER/CER regression introduced by the cleanup pipeline |
+| Distribution preview | Same events as the native runtime | Self-contained ad-hoc app/DMG, bundled libraries and models, architecture, deployment target, code signature structure, relocatable dependencies, bundled inference, Release-configuration app build |
 | Security | PRs, main, merge queue, weekly, release | Actions analysis, the reviewed-findings source check and PR dependency review always run. Swift and C/C++ analysis run on PRs only for the changes listed below. Main pushes, weekly scans and releases analyze all languages. |
 | Release | Maintainer dispatch from main | Exact-source validation, protected signing/notarization, final-DMG provenance, verified draft, optional separately approved publication |
 
@@ -32,14 +30,14 @@ For a pull request, `scripts/ci/select-checks.py` reads the complete Git diff fr
 
 | Change | Runs on the PR | Skipped on the PR |
 | --- | --- | --- |
-| Documentation only: recognized root documents, Markdown and images under `docs/` | Policy job, CodeQL Actions, reviewed-findings source check, dependency review | Package and hosted tests, runtime job, Swift and C/C++ scans |
-| App and test code: `Steno/` Swift files, `StenoTests/`, package files the runtime job does not execute (for example `SessionCoordinator.swift`, history, insertion, overlay and analytics), package tests, design and image assets, `scripts/ci/reviewed-findings.json` | The above plus package and hosted tests on macOS 15 and 26 | Runtime job, Swift and C/C++ scans |
-| Code the runtime job executes: the engines and runtime session, process launching, the transcript decoder and frame streamer, the cleanup and ranking pipeline, the benchmark targets and inputs, scripts outside `scripts/ci/`, the retained-engine integration test, entitlements, bundled resources | The above plus the runtime and distribution job | Swift and C/C++ scans |
+| Documentation only: recognized root documents, Markdown and images under `docs/` | Policy job, CodeQL Actions, reviewed-findings source check, dependency review | Package and hosted tests, the three runtime jobs, Swift and C/C++ scans |
+| App and test code: `Steno/` Swift files, `StenoTests/`, package files the runtime jobs do not execute (for example `SessionCoordinator.swift`, history, insertion, overlay and analytics), package tests, design and image assets, `scripts/ci/reviewed-findings.json` | The above plus package and hosted tests on macOS 15 and 26 | The three runtime jobs, Swift and C/C++ scans |
+| Code the runtime jobs execute: the engines and runtime session, process launching, the transcript decoder and frame streamer, the cleanup and ranking pipeline, the benchmark targets and inputs, scripts outside `scripts/ci/`, the retained-engine integration test, entitlements, bundled resources | The above plus the three runtime jobs | Swift and C/C++ scans |
 | C/C++ helper sources: `runtime-helper/` and `scripts/build-whisper-runtime-helper.sh` | The above plus the C/C++ scan | Swift scan |
 | CI definitions: `.github/workflows/`, `scripts/ci/` (except the reviewed-findings record), `project.yml`, Dependabot and release-note configuration | Everything | Nothing |
 | Any path no rule covers, a symbolic link or submodule anywhere in the diff, two files whose names differ only by case or Unicode normalization, a base other than `main`, or a classification failure | Everything | Nothing |
 
-The step summary of each classification job lists every changed path with its rule. Path names are escaped there and never written to the job log or step outputs. Case and Unicode variants of a costlier path keep that path's cost. The policy job fails when a tracked file has no rule, when a rule names a missing file, and when an unlisted package file declares an extension of a type defined in a listed one, because StenoKit is one Swift module and such an extension can change what the runtime job's code calls. It does not prove that the list contains every file the runtime job depends on; main's full runs catch a wrong entry after merge.
+The step summary of each classification job lists every changed path with its rule. Path names are escaped there and never written to the job log or step outputs. Case and Unicode variants of a costlier path keep that path's cost. The policy job fails when a tracked file has no rule, when a rule names a missing file, and when an unlisted package file declares an extension of a type defined in a listed one, because StenoKit is one Swift module and such an extension can change what the runtime jobs' code calls. It does not prove that the list contains every file those jobs depend on; main's full runs catch a wrong entry after merge.
 
 **Reviewed findings on pull requests.** Several files are bound by the [reviewed C/C++ findings](maintainers/reviewed-codeql-findings.md), including `Steno/DictationController.swift`, `Steno/AppPreferences.swift` and `SessionCoordinator.swift`. A pull request that changes one of them does not run the compiled scans because of that binding. It runs the reviewed-findings source check, which fails `Security Gate` within a few minutes unless `scripts/ci/reviewed-findings.json` records exactly the new content. The compiled C/C++ scan then confirms the updated record on main after merge, and again in the release before signing. A mistaken re-review is therefore found on main, not on the pull request.
 
@@ -140,7 +138,7 @@ STENO_CI_BENCHMARK_OUTPUT="$PWD/build/benchmark-cpu" \
   bash scripts/ci/benchmark.sh
 ```
 
-`runtime-checks.sh` runs every check by default. `--stage fast` builds the runtime and runs the short checks into a new output directory; `--stage slow` then runs the protocol matrix and prompt scoring against that same directory, and refuses an output without a completed fast stage.
+`runtime-checks.sh` runs every check by default, which is what the `native` and `engine` stages do together. Each stage builds the runtime into a new output directory: `--stage native` runs the contract checks, protocol matrix and prompt scoring, `--stage engine` runs the Swift client against the real helper, and `--stage build` runs no checks.
 
 For the production GPU path, use a new output directory and `--backend metal`. That mode explicitly removes inherited GPU suppression and requires observed Metal evidence. `prepare-runtime.sh --verify-only --root <path>` validates existing dependencies without downloading or modifying them.
 

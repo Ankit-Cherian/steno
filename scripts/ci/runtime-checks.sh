@@ -13,17 +13,18 @@ while [[ $# -gt 0 ]]; do
     --output) OUTPUT="${2:?--output requires a path}"; shift 2 ;;
     --backend) BACKEND="${2:?--backend requires cpu or metal}"; shift 2 ;;
     --verify-receipt) RECEIPT="${2:?--verify-receipt requires a path}"; shift 2 ;;
-    --stage) STAGE="${2:?--stage requires all, fast or slow}"; shift 2 ;;
-    *) echo "Usage: $0 [--root PATH] [--backend cpu|metal] [--stage all|fast] --output NEW_DIRECTORY
-       $0 [--root PATH] [--backend cpu|metal] --stage slow --output FAST_STAGE_OUTPUT
+    --stage) STAGE="${2:?--stage requires all, build, native or engine}"; shift 2 ;;
+    *) echo "Usage: $0 [--root PATH] [--backend cpu|metal] [--stage all|build|native|engine] --output NEW_DIRECTORY
        $0 [--backend cpu|metal] --verify-receipt RECEIPT_JSON" >&2; exit 2 ;;
   esac
 done
-# The fast stage builds the runtime and runs the short contract checks; the slow
-# stage runs the protocol matrix and prompt scoring against that same build.
+# Every stage builds the runtime itself, so separate CI machines can each take one
+# without passing a compiled runtime between them. "native" runs the contract
+# checks, protocol matrix and prompt scoring; "engine" runs the Swift client against
+# the real helper; "build" checks nothing further. "all" runs native and engine.
 case "$STAGE" in
-  all|fast|slow) ;;
-  *) echo "Error: --stage must be all, fast or slow" >&2; exit 2 ;;
+  all|build|native|engine) ;;
+  *) echo "Error: --stage must be all, build, native or engine" >&2; exit 2 ;;
 esac
 case "$BACKEND" in
   cpu) export GGML_METAL_DEVICES=0 ;;
@@ -89,24 +90,17 @@ fi
 }
 bash "$ROOT_DIR/scripts/ci/prepare-runtime.sh" --root "$WHISPER_ROOT" --verify-only
 WHISPER_ROOT="$(cd "$WHISPER_ROOT" && pwd)"
-OUTPUT="$(python3 - "$OUTPUT" "$WHISPER_ROOT" "$STAGE" <<'PY'
+OUTPUT="$(python3 - "$OUTPUT" "$WHISPER_ROOT" <<'PY'
 import os, pathlib, sys
 p = pathlib.Path(os.path.abspath(sys.argv[1]))
 runtime = pathlib.Path(sys.argv[2])
-stage = sys.argv[3]
 if any(x.is_symlink() for x in [p, *p.parents]):
     raise SystemExit("Error: runtime check output must not contain symlinks")
 if p == runtime or runtime in p.parents or p in runtime.parents:
     raise SystemExit("Error: runtime check output must not overlap runtime sources")
-if stage == "slow":
-    stages = p / "completed-stages.txt"
-    completed = stages.read_text().split() if stages.is_file() and not stages.is_symlink() else []
-    if completed != ["fast"]:
-        raise SystemExit("Error: the slow stage requires the output of a completed fast stage")
-else:
-    if p.exists():
-        raise SystemExit("Error: runtime check output must be a new directory")
-    p.mkdir(parents=True)
+if p.exists():
+    raise SystemExit("Error: runtime check output must be a new directory")
+p.mkdir(parents=True)
 print(p)
 PY
 )"
@@ -128,8 +122,11 @@ run_check() {
   "$@" 2>&1 | tee "$OUTPUT/$name.log"
 }
 
-run_fast_checks() {
+build_runtime() {
   run_check build bash "$ROOT_DIR/scripts/build-whisper-runtime-helper.sh"
+}
+
+run_contract_checks() {
   PATCHED_SOURCE="$(python3 "$ROOT_DIR/scripts/ci/prepare-patched-runtime.py" \
     --root "$WHISPER_ROOT" --build-dir "$STENO_WHISPER_BUILD_DIR" \
     --revision "$(git -C "$WHISPER_ROOT" rev-parse HEAD)")"
@@ -142,7 +139,9 @@ run_fast_checks() {
   run_check prompt-verification bash "$ROOT_DIR/scripts/test-whisper-prompt-verification.sh"
   run_check window-recovery bash "$ROOT_DIR/scripts/test-whisper-window-recovery.sh"
   run_check vad-integrity bash "$ROOT_DIR/scripts/test-whisper-vad-integrity.sh"
+}
 
+run_engine_checks() {
   python3 - "$OUTPUT/silence.wav" <<'PY'
 import sys, wave
 with wave.open(sys.argv[1], "wb") as audio:
@@ -159,10 +158,9 @@ PY
   run_check retained-speech env STENO_TEST_WHISPER_REPETITIONS=1 STENO_TEST_REQUIRE_RETAINED_HELPER=1 \
     swift test --package-path "$ROOT_DIR/StenoKit" --scratch-path "$SWIFT_SCRATCH" \
     --filter 'retainedProcessRuntimeMatchesCLIContract|retainedProcessRuntimeStreamsSpeechToOneFinal'
-  echo fast > "$OUTPUT/completed-stages.txt"
 }
 
-run_slow_checks() {
+run_protocol_checks() {
   if run_check helper-protocol bash "$ROOT_DIR/scripts/test-whisper-runtime-helper-v2.sh" \
     --vad-model "$STENO_TEST_WHISPER_VAD" --receipt "$OUTPUT/helper-protocol.json"; then
     :
@@ -183,18 +181,26 @@ run_slow_checks() {
   fi
   verify_receipt "$OUTPUT/helper-protocol.json" | tee "$OUTPUT/backend-verification.log"
   run_check prompt-scoring bash "$ROOT_DIR/scripts/test-whisper-prompt-scoring.sh"
-  echo slow >> "$OUTPUT/completed-stages.txt"
 }
 
-if [[ "$STAGE" != slow ]]; then
-  run_fast_checks
-fi
-if [[ "$STAGE" == fast ]]; then
-  echo "Fast native runtime checks passed with $BACKEND inference. Run --stage slow with the same output to finish."
+build_runtime
+if [[ "$STAGE" == build ]]; then
+  echo "Built the native runtime without checking it. Output: $OUTPUT"
   exit 0
 fi
-run_slow_checks
-echo "All native runtime checks passed with $BACKEND inference. Evidence: $OUTPUT"
+if [[ "$STAGE" != engine ]]; then
+  run_contract_checks
+fi
+if [[ "$STAGE" != native ]]; then
+  run_engine_checks
+fi
+if [[ "$STAGE" != engine ]]; then
+  run_protocol_checks
+fi
+case "$STAGE" in
+  all) echo "All native runtime checks passed with $BACKEND inference. Evidence: $OUTPUT" ;;
+  *) echo "The $STAGE runtime checks passed with $BACKEND inference. Evidence: $OUTPUT" ;;
+esac
 if [[ "$BACKEND" == cpu ]]; then
   echo "CPU checks do not qualify production Metal performance or manual app acceptance."
 fi
