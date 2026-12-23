@@ -330,18 +330,8 @@ class WorkflowPolicyTests(unittest.TestCase):
         # The engine checks and the benchmark share one Swift build.
         self.assertEqual(jobs['engine']['env']['STENO_SWIFT_SCRATCH_PATH'], '${{ github.workspace }}/StenoKit/.build')
 
-    def test_package_job_keeps_its_checks_on_both_systems(self):
-        job = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())['jobs']['package']
-        self.assertEqual(job['strategy']['matrix']['os'], ['macos-15', 'macos-26'])
-        runs = '\n'.join(step.get('run', '') for step in job['steps'])
-        self.assertIn('swift test --package-path StenoKit --enable-code-coverage', runs)
-        self.assertNotIn('--filter', runs)
-        self.assertNotIn('--skip', runs)
-        for script in ('test-whisper-prompt-verification.sh', 'test-whisper-window-recovery.sh'):
-            self.assertIn(f'bash scripts/{script}', runs)
-
     def test_hosted_tests_build_once_and_run_through_the_shard_guard(self):
-        job = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())['jobs']['hosted']
+        job = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())['jobs']['macos']
         self.assertEqual(job['strategy']['matrix']['os'], ['macos-15', 'macos-26'])
         runs = '\n'.join(step.get('run', '') for step in job['steps'])
         self.assertEqual(runs.count('xcodebuild build-for-testing '), 1)

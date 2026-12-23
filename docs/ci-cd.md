@@ -6,7 +6,7 @@ The workflow files define triggers after they are pushed to GitHub; execution al
 
 The macOS jobs start as soon as a seconds-long job has classified the change. The policy job runs beside them; `CI Gate` still requires it and every other selected job.
 
-The package tests and the hosted tests are separate jobs on each system, because neither uses the other's build. Three more jobs share the native and distribution work, each with a 75-minute limit: the native contracts with the 26-case protocol matrix and prompt scoring, the retained engine with the public benchmark, and the distribution preview. Each builds the pinned runtime from source and verifies it, so no compiled runtime passes between machines. Individual inference and diagnostic deadlines remain separate. The preview can appear before the other two jobs have passed. It is ad-hoc signed and is not the shipped configuration; `CI Gate` still fails unless all three succeed.
+Three jobs share the native and distribution work, each with a 75-minute limit: the native contracts with the 26-case protocol matrix and prompt scoring, the retained engine with the public benchmark, and the distribution preview. Each builds the pinned runtime from source and verifies it, so no compiled runtime passes between machines. Individual inference and diagnostic deadlines remain separate. The preview can appear before the other two jobs have passed. It is ad-hoc signed and is not the shipped configuration; `CI Gate` still fails unless all three succeed.
 
 ### Runs must stay free
 

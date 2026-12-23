@@ -78,10 +78,10 @@ jobs:
           sha256sum --check SHA256SUMS
           test "$(find . -type f | wc -l)" -eq 2
 
-  hosted:
+  macos:
     needs: changes
     if: needs.changes.outputs.scope == 'full'
-    name: Hosted tests (${{ matrix.os }})
+    name: Package and hosted tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -101,7 +101,16 @@ jobs:
           swift --version
           bash scripts/ci/tools.sh xcodegen
           build/ci-tools/xcodegen/xcodegen/bin/xcodegen generate
+      - name: Package tests with coverage
+        run: |
           mkdir -p build/ci
+          swift test --package-path StenoKit --enable-code-coverage 2>&1 | tee build/ci/package-tests.log
+          swift test --package-path StenoKit --show-codecov-path > build/ci/coverage-path.txt
+          cp "$(cat build/ci/coverage-path.txt)" build/ci/package-coverage.json
+      - name: Native prompt verification policy
+        run: bash scripts/test-whisper-prompt-verification.sh
+      - name: Native window recovery policy
+        run: bash scripts/test-whisper-window-recovery.sh
       # One instrumented Debug build of the app and its tests; the test step below
       # compiles nothing.
       - name: Build macOS app and hosted tests
@@ -116,7 +125,7 @@ jobs:
           python3 scripts/ci/hosted-tests.py --xctestrun-directory build/ci/DerivedData/Build/Products \
             --output build/ci/hosted --renders build/ci/renders/app
           test -s build/ci/renders/app/render-matrix.csv
-      - name: Upload hosted test evidence
+      - name: Upload test evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -124,6 +133,7 @@ jobs:
           retention-days: 14
           path: |
             build/ci/*.log
+            build/ci/package-coverage.json
             build/ci/hosted/*.log
             build/ci/hosted/*.xcresult
             build/ci/renders/
@@ -239,51 +249,10 @@ jobs:
           compression-level: 0
           path: build/ci/distribution/*-preview.dmg
 
-  package:
-    needs: changes
-    if: needs.changes.outputs.scope == 'full'
-    name: Package tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify toolchain
-        run: |
-          test "$(uname -m)" = arm64
-          xcodebuild -version
-          swift --version
-      - name: Package tests with coverage
-        run: |
-          mkdir -p build/ci
-          swift test --package-path StenoKit --enable-code-coverage 2>&1 | tee build/ci/package-tests.log
-          swift test --package-path StenoKit --show-codecov-path > build/ci/coverage-path.txt
-          cp "$(cat build/ci/coverage-path.txt)" build/ci/package-coverage.json
-      - name: Native prompt verification policy
-        run: bash scripts/test-whisper-prompt-verification.sh
-      - name: Native window recovery policy
-        run: bash scripts/test-whisper-window-recovery.sh
-      - name: Upload package test evidence
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: package-tests-${{ matrix.os }}-${{ github.sha }}
-          retention-days: 14
-          path: |
-            build/ci/*.log
-            build/ci/package-coverage.json
-
   gate:
     name: CI Gate
     if: always()
-    needs: [changes, policy, hosted, runtime, engine, preview, package]
+    needs: [changes, policy, macos, runtime, engine, preview]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -294,8 +263,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           SCOPE_RESULT: ${{ needs.changes.result }}
           POLICY_RESULT: ${{ needs.policy.result }}
-          PACKAGE_RESULT: ${{ needs.package.result }}
-          HOSTED_RESULT: ${{ needs.hosted.result }}
+          MACOS_RESULT: ${{ needs.macos.result }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
           ENGINE_RESULT: ${{ needs.engine.result }}
           PREVIEW_RESULT: ${{ needs.preview.result }}
@@ -312,13 +280,12 @@ jobs:
           fi
           if [ "$SCOPE" = docs ]; then
             test "$RUNTIME_REQUIRED" = false
-            tests_expected=skipped
+            macos_expected=skipped
           else
-            tests_expected=success
+            macos_expected=success
           fi
           if [ "$RUNTIME_REQUIRED" = true ]; then runtime_expected=success; else runtime_expected=skipped; fi
-          test "$PACKAGE_RESULT" = "$tests_expected"
-          test "$HOSTED_RESULT" = "$tests_expected"
+          test "$MACOS_RESULT" = "$macos_expected"
           test "$RUNTIME_RESULT" = "$runtime_expected"
           test "$ENGINE_RESULT" = "$runtime_expected"
           test "$PREVIEW_RESULT" = "$runtime_expected"
