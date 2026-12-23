@@ -341,7 +341,7 @@ class GateTests(unittest.TestCase):
     def test_harness_matches_a_separate_shell(self):
         command = gate_command('validate.yml')
         cases = [dict(SCOPE=scope, RUNTIME_REQUIRED=flag, EVENT_NAME='pull_request', SCOPE_RESULT='success', POLICY_RESULT='success',
-                      MACOS_RESULT='success', RUNTIME_RESULT=runtime, ENGINE_RESULT=runtime, PREVIEW_RESULT=runtime)
+                      PACKAGE_RESULT='success', HOSTED_RESULT='success', RUNTIME_RESULT=runtime, ENGINE_RESULT=runtime, PREVIEW_RESULT=runtime)
                  for scope, flag, runtime in itertools.product(('docs', 'full'), ('true', 'false'), ('success', 'skipped'))]
         separate = [subprocess.run(['bash', '-e', '-c', command], env={**os.environ, **case}, capture_output=True).returncode == 0
                     for case in cases]
@@ -354,14 +354,18 @@ class GateTests(unittest.TestCase):
         for scope, flag, event, policy, macos, runtime in itertools.product(
                 ('docs', 'full', '', 'other'), ('true', 'false', '', 'other'), EVENTS, RESULTS, RESULTS, RESULTS):
             cases.append(dict(SCOPE=scope, RUNTIME_REQUIRED=flag, EVENT_NAME=event, SCOPE_RESULT='success', POLICY_RESULT=policy,
-                              MACOS_RESULT=macos, RUNTIME_RESULT=runtime, ENGINE_RESULT=runtime, PREVIEW_RESULT=runtime))
+                              PACKAGE_RESULT=macos, HOSTED_RESULT=macos, RUNTIME_RESULT=runtime, ENGINE_RESULT=runtime, PREVIEW_RESULT=runtime))
             expected.append(policy == 'success' and (scope, flag) in allowed.get(event, {('full', 'true')})
                             and macos == {'docs': 'skipped', 'full': 'success'}[scope]
                             and runtime == {'true': 'success', 'false': 'skipped'}[flag])
-        # The three runtime jobs and the classifier vary one by one.
+        # The two test jobs vary one by one, and so do the three runtime jobs and the classifier.
+        for scope, package, hosted in itertools.product(('docs', 'full'), RESULTS, RESULTS):
+            cases.append(dict(SCOPE=scope, RUNTIME_REQUIRED='false', EVENT_NAME='pull_request', SCOPE_RESULT='success', POLICY_RESULT='success',
+                              PACKAGE_RESULT=package, HOSTED_RESULT=hosted, RUNTIME_RESULT='skipped', ENGINE_RESULT='skipped', PREVIEW_RESULT='skipped'))
+            expected.append(package == hosted == {'docs': 'skipped', 'full': 'success'}[scope])
         for flag, event, classify, runtime, engine, preview in itertools.product(('true', 'false'), EVENTS, RESULTS, RESULTS, RESULTS, RESULTS):
             cases.append(dict(SCOPE='full', RUNTIME_REQUIRED=flag, EVENT_NAME=event, SCOPE_RESULT=classify, POLICY_RESULT='success',
-                              MACOS_RESULT='success', RUNTIME_RESULT=runtime, ENGINE_RESULT=engine, PREVIEW_RESULT=preview))
+                              PACKAGE_RESULT='success', HOSTED_RESULT='success', RUNTIME_RESULT=runtime, ENGINE_RESULT=engine, PREVIEW_RESULT=preview))
             expected.append(classify == 'success' and (flag == 'true' or event == 'pull_request')
                             and runtime == engine == preview == {'true': 'success', 'false': 'skipped'}[flag])
         self.assertEqual(gate_passes(gate_command('validate.yml'), cases), expected)
@@ -399,12 +403,12 @@ class GateTests(unittest.TestCase):
     def test_named_failures(self):
         ci = gate_command('validate.yml')
         base = dict(SCOPE='full', RUNTIME_REQUIRED='true', EVENT_NAME='pull_request', SCOPE_RESULT='success', POLICY_RESULT='success',
-                    MACOS_RESULT='success', RUNTIME_RESULT='success', ENGINE_RESULT='success', PREVIEW_RESULT='success')
-        failing = [dict(base, **{name: result}) for name in ('RUNTIME_RESULT', 'ENGINE_RESULT', 'PREVIEW_RESULT', 'POLICY_RESULT')
+                    PACKAGE_RESULT='success', HOSTED_RESULT='success', RUNTIME_RESULT='success', ENGINE_RESULT='success', PREVIEW_RESULT='success')
+        failing = [dict(base, **{name: result}) for name in ('RUNTIME_RESULT', 'ENGINE_RESULT', 'PREVIEW_RESULT', 'POLICY_RESULT', 'PACKAGE_RESULT', 'HOSTED_RESULT')
                    for result in ('skipped', 'cancelled', 'failure')]
         failing += [dict(base, RUNTIME_REQUIRED='false', RUNTIME_RESULT='success'),
                     dict(base, EVENT_NAME='push', RUNTIME_REQUIRED='false', RUNTIME_RESULT='skipped'),
-                    dict(base, SCOPE='docs', MACOS_RESULT='skipped')]
+                    dict(base, SCOPE='docs', PACKAGE_RESULT='skipped', HOSTED_RESULT='skipped')]
         self.assertEqual(gate_passes(ci, [base] + failing), [True] + [False] * len(failing))
         security = gate_command('security.yml')
         failing = [self.security_case(EVENT_NAME='workflow_dispatch', CPP_REQUIRED='false', CPP_RESULT='skipped'),
@@ -537,7 +541,7 @@ def gate_wiring_errors(workflow, classifier):
 class GateWiringTests(unittest.TestCase):
     def test_macos_jobs_wait_only_for_the_classifier(self):
         # The policy job has no place before them; the gate requires it instead.
-        for path, names in (('validate.yml', ('macos', 'runtime', 'engine', 'preview')), ('security.yml', ('native-swift', 'native-cpp'))):
+        for path, names in (('validate.yml', ('package', 'hosted', 'runtime', 'engine', 'preview')), ('security.yml', ('native-swift', 'native-cpp'))):
             jobs = self.workflow(path)['jobs']
             self.assertNotIn('needs', jobs['changes'])
             for name in names:
@@ -563,15 +567,15 @@ class GateWiringTests(unittest.TestCase):
                 self.assertIn('gate must run with exactly if: always()', gate_wiring_errors(workflow, classifier))
 
     def test_job_missing_from_gate_needs_is_rejected(self):
-        validate = self.workflow('validate.yml', [('needs: [changes, policy, macos, runtime, engine, preview]', 'needs: [changes, macos, runtime, engine, preview]')])
+        validate = self.workflow('validate.yml', [('needs: [changes, policy, hosted, runtime, engine, preview, package]', 'needs: [changes, hosted, runtime, engine, preview, package]')])
         self.assertTrue(any('gate needs' in error for error in gate_wiring_errors(validate, 'changes')))
         security = self.workflow('security.yml', [('needs: [changes, dependency-review, actions, review-sources, native-swift, native-cpp]',
                                                    'needs: [changes, dependency-review, actions, review-sources, native-swift]')])
         self.assertTrue(any('gate needs' in error for error in gate_wiring_errors(security, 'changes')))
 
     def test_result_variable_pointing_at_the_wrong_job_is_rejected(self):
-        validate = self.workflow('validate.yml', [('MACOS_RESULT: ${{ needs.macos.result }}', 'MACOS_RESULT: ${{ needs.runtime.result }}')])
-        self.assertTrue(any('macos result' in error for error in gate_wiring_errors(validate, 'changes')))
+        validate = self.workflow('validate.yml', [('HOSTED_RESULT: ${{ needs.hosted.result }}', 'HOSTED_RESULT: ${{ needs.runtime.result }}')])
+        self.assertTrue(any('hosted result' in error for error in gate_wiring_errors(validate, 'changes')))
         security = self.workflow('security.yml', [('CPP_RESULT: ${{ needs.native-cpp.result }}', 'CPP_RESULT: ${{ needs.native-swift.result }}')])
         self.assertTrue(any('native-cpp result' in error for error in gate_wiring_errors(security, 'changes')))
 
