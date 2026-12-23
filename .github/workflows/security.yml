@@ -226,6 +226,16 @@ jobs:
           CPP_RESULT: ${{ needs.native-cpp.result }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
+          # Say why when a job has no result. This only prints; the checks below decide.
+          # GitHub reports a job that no machine ever picked up as "abandoned".
+          explain() {
+            case "$2" in
+              abandoned) echo "::error title=No Mac available::$1: GitHub never provided a machine for at least one job, so its checks did not run. That is not a test failure and not a pass. Re-run the failed jobs." ;;
+              cancelled) echo "::error title=Stopped early::$1: at least one job was stopped before it finished, by its time limit or a cancelled run. That is not a pass." ;;
+            esac
+          }
+          explain "CodeQL (swift)" "$SWIFT_RESULT"
+          explain "CodeQL (c-cpp)" "$CPP_RESULT"
           test "$ACTIONS_RESULT" = success
           test "$SCOPE_RESULT" = success
           test "$REVIEW_SOURCES_RESULT" = success

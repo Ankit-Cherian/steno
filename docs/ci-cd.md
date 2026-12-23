@@ -10,6 +10,10 @@ The runtime and distribution job has a 75-minute overall limit. It includes nati
 
 Within that job, the native build, the short native contract checks, the retained-engine checks, the benchmark and the preview DMG run first. The preview is uploaded before the 26-case protocol matrix and prompt-scoring suites start, so it is available for manual testing sooner. It can therefore appear before those suites have passed. The preview is ad-hoc signed and is not the shipped configuration; `CI Gate` still fails unless every step of the job succeeds.
 
+### Few macOS jobs, on purpose
+
+A full run asks for five macOS machines, a runtime change three and an app change two. GitHub [allows five at once](https://docs.github.com/en/actions/reference/limits) and often has fewer free on weekday afternoons in the United States. A job that gets no machine is dropped after 15 to 20 minutes. Splitting a job therefore adds a chance of waiting or being dropped, and repeats its setup and compile time. Make a job faster before giving it another machine.
+
 ### Runs must stay free
 
 Every job uses a standard GitHub-hosted runner, which is [free in a public repository](https://docs.github.com/en/billing/concepts/product-billing/github-actions). Larger runners are billed even in public ones, so `check-policy.py` accepts only the standard names. If the repository is ever made private, the first job of each workflow fails before a macOS job can start. These checks cover this repository's workflows only. The account's own Actions budget, set to zero with usage stopped at the limit, is what caps spending.
@@ -26,7 +30,7 @@ Every job uses a standard GitHub-hosted runner, which is [free in a public repos
 | Security | PRs, main, merge queue, weekly, release | Actions analysis, the reviewed-findings source check and PR dependency review always run. Swift and C/C++ analysis run on PRs only for the changes listed below. Main pushes, weekly scans and releases analyze all languages. |
 | Release | Maintainer dispatch from main | Exact-source validation, protected signing/notarization, final-DMG provenance, verified draft, optional separately approved publication |
 
-`CI Gate` requires the policy job to succeed and checks the remaining jobs against the selected scope. `Security Gate` requires every applicable scan and its severity gate to succeed. Failed, cancelled or unexpectedly skipped jobs cannot satisfy those aggregate checks, and a job that ran when the classification said it should be skipped fails them too. Both workflows start for every PR, so required checks are still reported. A feature-branch push updates its PR checks without launching a duplicate branch run. Before opening a PR, use the manual CI dispatch if a hosted preview is needed. Main retains its post-merge checks. A local commit runs no remote checks until it is pushed.
+`CI Gate` requires the policy job to succeed and checks the remaining jobs against the selected scope. `Security Gate` requires every applicable scan and its severity gate to succeed. Failed, cancelled or unexpectedly skipped jobs cannot satisfy those aggregate checks, and a job that ran when the classification said it should be skipped fails them too. When GitHub never provides a machine for a job, the gate stays blocked and says so, because that job neither failed nor passed; re-run the failed jobs. Both workflows start for every PR, so required checks are still reported. A feature-branch push updates its PR checks without launching a duplicate branch run. Before opening a PR, use the manual CI dispatch if a hosted preview is needed. Main retains its post-merge checks. A local commit runs no remote checks until it is pushed.
 
 ### What a pull request runs
 

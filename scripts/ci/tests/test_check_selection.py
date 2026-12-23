@@ -311,7 +311,8 @@ class StaticSelectionTests(unittest.TestCase):
 # Runs a gate script once per environment in one shell, each in a subshell
 # where `set -e` applies, and prints one exit status per line.
 HARNESS = 'set +e\nwhile IFS= read -r assignments; do\n  ( eval "$assignments"; set -e; eval "$GATE_SCRIPT" ) >/dev/null 2>&1\n  echo "$?"\ndone\n'
-RESULTS = ('success', 'failure', 'skipped', 'cancelled')
+# 'abandoned' is what GitHub reports for a job that no machine ever picked up.
+RESULTS = ('success', 'failure', 'skipped', 'cancelled', 'abandoned')
 EVENTS = ('pull_request', 'push', 'workflow_dispatch', 'schedule', 'merge_group')
 
 
@@ -389,6 +390,33 @@ class GateTests(unittest.TestCase):
             expected.append(classify == actions == review == 'success'
                             and dependency == ('success' if event == 'pull_request' else 'skipped'))
         self.assertEqual(gate_passes(gate_command('security.yml'), cases), expected)
+
+    def test_gates_block_and_explain_a_job_without_a_result(self):
+        validate = dict(SCOPE='full', RUNTIME_REQUIRED='true', EVENT_NAME='push', SCOPE_RESULT='success', POLICY_RESULT='success',
+                        MACOS_RESULT='success', RUNTIME_RESULT='success')
+        security = self.security_case(EVENT_NAME='push')
+        phrases = {'abandoned': 'GitHub never provided a machine', 'cancelled': 'was stopped before it finished'}
+        for path, base, jobs in (
+                ('validate.yml', validate, {'MACOS_RESULT': 'Package and hosted tests', 'RUNTIME_RESULT': 'Runtime and distribution preview'}),
+                ('security.yml', security, {'SWIFT_RESULT': 'CodeQL (swift)', 'CPP_RESULT': 'CodeQL (c-cpp)'})):
+            def run(case):
+                return subprocess.run(['bash', '-e', '-c', gate_command(path)], capture_output=True, text=True,
+                                      env={'PATH': os.environ['PATH'], **case})
+            passed = run(base)
+            self.assertEqual((passed.returncode, passed.stdout), (0, ''), path)
+            for variable, job in jobs.items():
+                for result in RESULTS[1:]:
+                    with self.subTest(workflow=path, job=job, result=result):
+                        blocked = run(dict(base, **{variable: result}))
+                        self.assertNotEqual(blocked.returncode, 0)
+                        lines = blocked.stdout.splitlines()
+                        if result in phrases:
+                            self.assertEqual(len(lines), 1)
+                            self.assertTrue(lines[0].startswith('::error '))
+                            self.assertIn(f'::{job}: ', lines[0])
+                            self.assertIn(phrases[result], lines[0])
+                        else:
+                            self.assertEqual(lines, [])
 
     def test_named_failures(self):
         ci = gate_command('validate.yml')

@@ -217,6 +217,16 @@ jobs:
           MACOS_RESULT: ${{ needs.macos.result }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
         run: |
+          # Say why when a job has no result. This only prints; the checks below decide.
+          # GitHub reports a job that no machine ever picked up as "abandoned".
+          explain() {
+            case "$2" in
+              abandoned) echo "::error title=No Mac available::$1: GitHub never provided a machine for at least one job, so its checks did not run. That is not a test failure and not a pass. Re-run the failed jobs." ;;
+              cancelled) echo "::error title=Stopped early::$1: at least one job was stopped before it finished, by its time limit or a cancelled run. That is not a pass." ;;
+            esac
+          }
+          explain "Package and hosted tests" "$MACOS_RESULT"
+          explain "Runtime and distribution preview" "$RUNTIME_RESULT"
           test "$SCOPE_RESULT" = success
           test "$POLICY_RESULT" = success
           case "$SCOPE" in docs|full) ;; *) exit 1 ;; esac
