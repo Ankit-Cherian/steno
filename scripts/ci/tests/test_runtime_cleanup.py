@@ -791,17 +791,6 @@ class CompletedFinalCrashOrderingTests(unittest.TestCase):
                                   "cleanup", "kill", "reap"])
 
 
-PASSING_METAL_RECEIPT = {
-    "cases": {"expected": 26, "passed": 26, "failed": 0, "skipped": 0, "failureRows": [], "skipRows": [],
-              "rows": [{"name": f"case-{index}", "status": "passed", "failureReason": None, "skipReason": None}
-                       for index in range(26)]},
-    "execution": {"matrix": "full-adversarial", "backend": "observed-metal", "requestedDeviceMode": "default",
-                  "backendEligibleProcessCount": 25, "attestedProcessCount": 25,
-                  "observedBackends": {"cpu": 0, "metal": 25, "unknown": 0},
-                  "qualification": "qualifying-production-metal", "productionMetalSmokePerformed": True},
-}
-
-
 class GateDiagnosticTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="steno-gate-diagnostic-test-")
@@ -834,7 +823,7 @@ class GateDiagnosticTests(unittest.TestCase):
         self.environment = {**os.environ, "PATH": str(commands) + os.pathsep + os.environ["PATH"]}
 
     def run_gate(self, protocol_status, diagnostic_status, allocation_status=0, vad_status=0,
-                 cancellation_status=0, backend_status=0, stage=None, receipt=None):
+                 cancellation_status=0, backend_status=0, stage=None):
         (self.scripts / "ci/test-backend-discovery.py").write_text(
             "import json, sys\nprint('backend-check-called')\n"
             "print('backend-check-args: ' + json.dumps(sys.argv[1:]))\n"
@@ -849,9 +838,7 @@ class GateDiagnosticTests(unittest.TestCase):
         (self.scripts / "ci/diagnose-vad-runtime.py").write_text(
             f"print('vad-called')\nraise SystemExit({vad_status})\n")
         (self.scripts / "test-whisper-runtime-helper-v2.sh").write_text(
-            "echo \"protocol-called audio=$STENO_TEST_WHISPER_AUDIO\"\n"
-            + ("" if receipt is None else f"cat > \"$4\" <<'JSON'\n{json.dumps(receipt)}\nJSON\n")
-            + f"exit {protocol_status}\n")
+            f"echo \"protocol-called audio=$STENO_TEST_WHISPER_AUDIO\"\nexit {protocol_status}\n")
         stage_arguments = [] if stage is None else ["--stage", stage]
         return subprocess.run(["bash", str(self.scripts / "ci/runtime-checks.sh"), "--root",
                                str(self.runtime), "--output", str(self.root / "output"), *stage_arguments],
@@ -904,7 +891,7 @@ class GateDiagnosticTests(unittest.TestCase):
         self.assertEqual(result.returncode, 17, result.stdout + result.stderr)
         self.assertEqual(result.stdout.count("diagnostic-called"), 1)
 
-    def test_default_mode_runs_short_checks_before_the_long_suites(self):
+    def test_default_mode_runs_fast_checks_before_the_slow_suites(self):
         result = self.run_gate(0, 0)
         self.assertLess(result.stdout.index("swift-called"), result.stdout.index("protocol-called"))
         # Silence applies only to the retained-engine check; the protocol suite keeps the speech sample.
@@ -916,73 +903,64 @@ class GateDiagnosticTests(unittest.TestCase):
                       result.stdout)
         self.assertIn("protocol-called audio=" + str(self.runtime / "samples/jfk.wav"), result.stdout)
 
-    CONTRACTS = ("backend-check-called", "allocation-check-called", "cancellation-check-called",
-                 "==> prompt-verification", "==> window-recovery", "==> vad-integrity")
-    ENGINE = ("==> retained-silence", "==> retained-speech", "swift-called")
-
-    def test_engine_stage_runs_only_the_retained_engine_checks(self):
-        result = self.run_gate(17, 0, stage="engine")
+    def test_fast_stage_stops_before_the_slow_suites(self):
+        result = self.run_gate(17, 0, stage="fast")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for check in ("==> build", *self.ENGINE):
+        for check in ("backend-check-called", "allocation-check-called", "cancellation-check-called", "swift-called"):
             self.assertIn(check, result.stdout)
-        for check in (*self.CONTRACTS, "protocol-called", "unexpected-later-check"):
-            self.assertNotIn(check, result.stdout)
+        self.assertNotIn("protocol-called", result.stdout)
+        self.assertNotIn("unexpected-later-check", result.stdout)
+        self.assertEqual((self.root / "output/completed-stages.txt").read_text(), "fast\n")
 
-    def test_native_stage_runs_everything_else_and_keeps_protocol_failure(self):
-        result = self.run_gate(17, 0, stage="native")
+    def test_slow_stage_reuses_fast_output_and_keeps_protocol_failure(self):
+        self.assertEqual(self.run_gate(0, 0, stage="fast").returncode, 0)
+        result = self.run_gate(17, 0, stage="slow")
         self.assertEqual(result.returncode, 17, result.stdout + result.stderr)
-        for check in ("==> build", *self.CONTRACTS, "protocol-called"):
-            self.assertIn(check, result.stdout)
+        self.assertIn("protocol-called", result.stdout)
         self.assertEqual(result.stdout.count("diagnostic-called"), 1)
-        for check in (*self.ENGINE, "unexpected-later-check"):
-            self.assertNotIn(check, result.stdout)
+        self.assertNotIn("backend-check-called", result.stdout)
+        self.assertNotIn("swift-called", result.stdout)
+        self.assertNotIn("unexpected-later-check", result.stdout)
 
-    def test_native_stage_still_verifies_the_receipt(self):
-        result = self.run_gate(0, 0, stage="native")
+    def test_slow_stage_still_verifies_the_receipt(self):
+        self.assertEqual(self.run_gate(0, 0, stage="fast").returncode, 0)
+        result = self.run_gate(0, 0, stage="slow")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("invalid runtime receipt", result.stderr)
         self.assertNotIn("unexpected-later-check", result.stdout)
 
-    def test_native_and_engine_stages_together_run_every_default_check(self):
-        def checks(stage):
-            result = self.run_gate(0, 0, stage=stage, receipt=PASSING_METAL_RECEIPT)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            (self.root / "output").rename(self.root / f"output-{stage}")
-            return [line for line in result.stdout.splitlines() if line.startswith("==> ")]
-        default, native, engine = checks(None), checks("native"), checks("engine")
-        self.assertEqual(len(default), len(set(default)))
-        self.assertIn("==> prompt-scoring", default)
-        self.assertEqual(set(native) | set(engine), set(default))
-        self.assertEqual(set(native) & set(engine), {"==> build"})
+    def test_slow_stage_requires_a_completed_fast_stage(self):
+        missing = self.run_gate(0, 0, stage="slow")
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("completed fast stage", missing.stderr)
+        self.assertNotIn("protocol-called", missing.stdout)
+        failed_fast = self.run_gate(0, 0, allocation_status=29, stage="fast")
+        self.assertEqual(failed_fast.returncode, 29)
+        incomplete = self.run_gate(0, 0, stage="slow")
+        self.assertNotEqual(incomplete.returncode, 0)
+        self.assertNotIn("protocol-called", incomplete.stdout)
 
-    def test_build_stage_checks_nothing_and_says_so(self):
-        result = self.run_gate(17, 0, stage="build")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("==> ")], ["==> build"])
-        self.assertIn("without checking it", result.stdout)
-        self.assertNotIn("passed", result.stdout)
-
-    def test_every_stage_refuses_existing_output(self):
+    def test_fast_stage_and_default_mode_refuse_existing_output(self):
         (self.root / "output").mkdir()
-        for stage in (None, "build", "native", "engine"):
+        for stage in (None, "fast"):
             with self.subTest(stage=stage):
                 result = self.run_gate(0, 0, stage=stage)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("must be a new directory", result.stderr)
 
     def test_retained_engine_check_uses_the_configured_shared_swift_build(self):
-        default = self.run_gate(0, 0, stage="engine")
+        default = self.run_gate(0, 0, stage="fast")
         self.assertIn(f"--scratch-path {self.root / 'output/swift-build'} ", default.stdout)
         shutil.rmtree(self.root / "output")
         shared = self.root / "shared-build"
         self.environment["STENO_SWIFT_SCRATCH_PATH"] = str(shared)
-        configured = self.run_gate(0, 0, stage="engine")
+        configured = self.run_gate(0, 0, stage="fast")
         self.assertIn(f"--scratch-path {shared} ", configured.stdout)
 
     def test_unknown_stage_is_rejected_before_work(self):
         result = self.run_gate(0, 0, stage="smoke")
         self.assertEqual(result.returncode, 2)
-        self.assertIn("--stage must be all, build, native or engine", result.stderr)
+        self.assertIn("--stage must be all, fast or slow", result.stderr)
         self.assertFalse((self.root / "output").exists())
 
     def test_passing_protocol_does_not_run_diagnostic(self):

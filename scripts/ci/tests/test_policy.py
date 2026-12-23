@@ -311,24 +311,31 @@ class WorkflowPolicyTests(unittest.TestCase):
                 if job['runs-on'] != 'ubuntu-24.04':
                     self.assertEqual(job['needs'], 'changes', name)
 
-    def test_runtime_jobs_together_run_every_native_check(self):
-        jobs = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())['jobs']
-        expected = {
-            'runtime': ['prepare-runtime.sh', 'runtime-checks.sh --stage native '],
-            'engine': ['prepare-runtime.sh', 'runtime-checks.sh --stage engine ', 'scripts/ci/benchmark.sh'],
-            'preview': ['prepare-runtime.sh', 'runtime-checks.sh --stage build ', 'release-dmg.sh --unsigned-preview'],
-        }
-        for job, fragments in expected.items():
-            with self.subTest(job=job):
-                runs = [step['run'] for step in jobs[job]['steps'] if 'run' in step]
-                self.assertEqual(len(runs), len(fragments))
-                for run, fragment in zip(runs, fragments):
-                    self.assertIn(fragment, run)
-                environment = jobs[job]['env']
-                self.assertEqual((environment['GGML_METAL_DEVICES'], environment['STENO_TEST_WHISPER_THREADS']), ('0', '3'))
-                self.assertEqual(jobs[job]['runs-on'], 'macos-15')
-        # The engine checks and the benchmark share one Swift build.
-        self.assertEqual(jobs['engine']['env']['STENO_SWIFT_SCRATCH_PATH'], '${{ github.workspace }}/StenoKit/.build')
+    def test_runtime_job_uploads_preview_before_slow_suites_and_runs_both_stages(self):
+        workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())
+        steps = workflow['jobs']['runtime']['steps']
+        runs = [step.get('run', '') for step in steps]
+        def position(fragment):
+            matches = [index for index, run in enumerate(runs) if fragment in run]
+            self.assertEqual(len(matches), 1, fragment)
+            return matches[0]
+        fast = position('runtime-checks.sh --stage fast ')
+        benchmark = position('scripts/ci/benchmark.sh')
+        preview = position('release-dmg.sh --unsigned-preview')
+        upload = next(index for index, step in enumerate(steps)
+                      if step.get('name') == 'Upload preview for manual testing')
+        slow = position('runtime-checks.sh --stage slow ')
+        self.assertEqual(sorted([fast, benchmark, preview, upload, slow]), [fast, benchmark, preview, upload, slow])
+        # Both stages share one output directory and neither can be skipped by its own condition.
+        output = '--output "$GITHUB_WORKSPACE/build/ci/runtime"'
+        for index in (fast, slow):
+            self.assertIn(output, runs[index])
+            self.assertNotIn('if', steps[index])
+            self.assertNotIn('continue-on-error', steps[index])
+        self.assertEqual(sum('runtime-checks.sh' in run for run in runs), 2)
+        # One Swift build: the package default, which the preview's bundled-runtime test also uses.
+        self.assertEqual(workflow['jobs']['runtime']['env']['STENO_SWIFT_SCRATCH_PATH'],
+                         '${{ github.workspace }}/StenoKit/.build')
 
     def test_hosted_tests_build_once_and_run_through_the_shard_guard(self):
         job = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())['jobs']['macos']

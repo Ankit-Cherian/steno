@@ -19,7 +19,7 @@ ROOT_DOCS = {'README.md', 'CHANGELOG.md', 'QUICKSTART.md', 'CONTRIBUTING.md', 'S
 KEYS = ('scope', 'runtime_required', 'swift_scan_required', 'cpp_scan_required')
 FULL = {'scope': 'full', 'runtime_required': 'true', 'swift_scan_required': 'true', 'cpp_scan_required': 'true'}
 
-# What each kind of path requires: (runtime jobs, Swift scan, C/C++ scan).
+# What each kind of path requires: (runtime job, Swift scan, C/C++ scan).
 # The package and hosted tests run for every tier except an all-docs change.
 EFFECTS = {
     'infrastructure': (True, True, True),
@@ -50,7 +50,7 @@ RULES = {
         'runtime-helper/',
         'scripts/build-whisper-runtime-helper.sh',
     ),
-    # Code the runtime, engine and preview jobs execute: the native test drivers,
+    # Code the runtime and distribution job executes: the native test drivers,
     # the retained-engine tests, the benchmark and its cleanup pipeline, and
     # what the preview bundles.
     'runtime': (
