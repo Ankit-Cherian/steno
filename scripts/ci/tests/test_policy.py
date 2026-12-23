@@ -314,6 +314,18 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertEqual(workflow['jobs']['runtime']['env']['STENO_SWIFT_SCRATCH_PATH'],
                          '${{ github.workspace }}/StenoKit/.build')
 
+    def test_hosted_tests_build_once_and_run_through_the_shard_guard(self):
+        job = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())['jobs']['macos']
+        self.assertEqual(job['strategy']['matrix']['os'], ['macos-15', 'macos-26'])
+        runs = '\n'.join(step.get('run', '') for step in job['steps'])
+        self.assertEqual(runs.count('xcodebuild build-for-testing '), 1)
+        self.assertEqual(runs.count('scripts/ci/hosted-tests.py '), 1)
+        self.assertNotIn('--no-coverage', runs)
+        # Every hosted run goes through the script that compares it with the sources.
+        for direct in ('xcodebuild test ', 'test-without-building', '-only-testing', '-skip-testing'):
+            self.assertNotIn(direct, runs)
+        self.assertIn('test -s build/ci/renders/app/render-matrix.csv', runs)
+
     def test_swift_analysis_resolves_packages_before_tracing_the_same_build(self):
         workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/security.yml').read_text())
         steps = workflow['jobs']['native-swift']['steps']

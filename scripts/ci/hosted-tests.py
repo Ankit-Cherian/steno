@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Run the built hosted tests in several app processes at once, and prove none was lost.
+
+Most hosted test time is spent waiting for real animations and timers, one test
+after another. Separate processes on the same runner wait at the same time.
+
+Every shard after the first runs a named list of suites. The first runs every
+test outside those lists, so a new, renamed or unlisted test always runs. The
+timings file only balances the shards. When the shards finish, the tests
+recorded in their result bundles must match the @Test declarations in the
+sources exactly, with nothing missing and nothing run twice.
+"""
+
+import argparse
+from collections import Counter
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+TIMINGS = Path(__file__).with_name('hosted-test-timings.json')
+TARGET = 'StenoTests'
+DECLARATION = re.compile(r'^[ \t]*@Test(?=[\s(])', re.M)
+FUNCTION = re.compile(r'\bfunc\s+(`[^`]+`|\w+)')
+RECORDED = {'Passed', 'Failed', 'Skipped', 'Expected Failure'}
+
+
+class HostedTestError(Exception):
+    pass
+
+
+def declared_tests(sources):
+    """How many times each test function name is declared under sources."""
+    names = Counter()
+    for path in sorted(sources.rglob('*.swift')):
+        text = path.read_text()
+        starts = [match.end() for match in DECLARATION.finditer(text)]
+        for start, end in zip(starts, starts[1:] + [len(text)]):
+            function = FUNCTION.search(text, start, end)
+            if not function:
+                raise HostedTestError(f'a @Test in {path.name} has no function')
+            names[function.group(1).strip('`')] += 1
+    if not names:
+        raise HostedTestError(f'no @Test declarations under {sources}')
+    return names
+
+
+def declared_types(sources):
+    pattern = re.compile(r'^(?![ \t]*//).*?\b(?:struct|class|enum|actor)[ \t]+(\w+)', re.M)
+    return {name for path in sources.rglob('*.swift') for name in pattern.findall(path.read_text())}
+
+
+def plan(timings, types, count):
+    """Suites for each shard after the first, which takes everything else."""
+    load = [float(timings['unlisted'])] + [0.0] * (count - 1)
+    shards = [[] for _ in range(count)]
+    # A listed suite that no longer exists is ignored; its tests, under any new
+    # name, already belong to the first shard.
+    suites = {name: seconds for name, seconds in timings['suites'].items() if name in types}
+    for name, seconds in sorted(suites.items(), key=lambda item: (-item[1], item[0])):
+        index = min(range(count), key=lambda candidate: (load[candidate], candidate))
+        load[index] += seconds
+        shards[index].append(name)
+    if any(not shard for shard in shards[1:]):
+        raise HostedTestError('not enough listed suites for that many shards')
+    return shards[1:]
+
+
+def selection(shards, index):
+    if index == 0:
+        return [f'-skip-testing:{TARGET}/{name}' for shard in shards for name in shard]
+    return [f'-only-testing:{TARGET}/{name}' for name in shards[index - 1]]
+
+
+def recorded_tests(document):
+    """Each test case in a result bundle's test report, as (identifier, result)."""
+    found = []
+
+    def visit(node):
+        if node.get('nodeType') == 'Test Case':
+            found.append((node['nodeIdentifier'], node['result']))
+            return
+        for child in node.get('children', []):
+            visit(child)
+
+    for node in document['testNodes']:
+        visit(node)
+    return found
+
+
+def function_name(identifier):
+    return re.sub(r'\(.*\)$', '', identifier.rsplit('/', 1)[-1]).strip('`')
+
+
+def verify(declared, reports):
+    """Compare what every shard recorded with what the sources declare."""
+    recorded = [test for report in reports for test in report]
+    errors = []
+    for identifier, count in sorted(Counter(identifier for identifier, _ in recorded).items()):
+        if count > 1:
+            errors.append(f'ran {count} times: {identifier}')
+    for identifier, result in recorded:
+        if result not in RECORDED:
+            errors.append(f'unknown result {result}: {identifier}')
+        elif result == 'Failed':
+            errors.append(f'failed: {identifier}')
+    ran = Counter(function_name(identifier) for identifier in {identifier for identifier, _ in recorded})
+    for name, count in sorted((declared - ran).items()):
+        errors.append(f'declared but not run: {name} ({count})')
+    for name, count in sorted((ran - declared).items()):
+        errors.append(f'run but not declared: {name} ({count})')
+    return errors
+
+
+def run_shard(index, arguments, output, xctestrun, coverage):
+    renders = output / f'shard-{index + 1}-renders'
+    renders.mkdir()
+    environment = dict(os.environ, TEST_RUNNER_STENO_UI_RENDER_OUTPUT=str(renders))
+    command = ['xcodebuild', 'test-without-building', '-xctestrun', str(xctestrun),
+               '-destination', 'platform=macOS', '-derivedDataPath', str(output / f'shard-{index + 1}-data'),
+               '-resultBundlePath', str(output / f'shard-{index + 1}.xcresult'),
+               '-parallel-testing-enabled', 'NO']
+    if coverage:
+        command += ['-enableCodeCoverage', 'YES']
+    started = time.monotonic()
+    with open(output / f'hosted-tests-{index + 1}.log', 'wb') as log:
+        status = subprocess.run(command + arguments, stdout=log, stderr=subprocess.STDOUT, env=environment).returncode
+    return status, time.monotonic() - started
+
+
+def collect_renders(output, destination, count):
+    destination.mkdir(parents=True, exist_ok=True)
+    for index in range(1, count + 1):
+        source = output / f'shard-{index}-renders'
+        for path in sorted(item for item in source.rglob('*') if item.is_file()):
+            target = destination / path.relative_to(source)
+            if target.exists():
+                target = target.with_name(f'shard-{index}-{target.name}')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(path, target)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--xctestrun-directory', type=Path, required=True, help='Build/Products from build-for-testing')
+    parser.add_argument('--output', type=Path, required=True, help='a new directory for logs and result bundles')
+    parser.add_argument('--renders', type=Path, required=True, help='where rendered images are collected')
+    parser.add_argument('--shards', type=int, default=4)
+    parser.add_argument('--sources', type=Path, default=ROOT / TARGET)
+    parser.add_argument('--no-coverage', action='store_true')
+    args = parser.parse_args()
+    try:
+        if args.shards < 2:
+            raise HostedTestError('at least two shards are required')
+        declared = declared_tests(args.sources)
+        shards = plan(json.loads(TIMINGS.read_text()), declared_types(args.sources), args.shards)
+        bundles = sorted(args.xctestrun_directory.resolve(strict=True).glob('*.xctestrun'))
+        if len(bundles) != 1:
+            raise HostedTestError(f'expected one .xctestrun file, found {len(bundles)}')
+        output = args.output.resolve()
+        output.mkdir(parents=True)
+        with concurrent.futures.ThreadPoolExecutor(args.shards) as pool:
+            runs = list(pool.map(lambda index: run_shard(index, selection(shards, index), output, bundles[0], not args.no_coverage),
+                                 range(args.shards)))
+        reports, errors = [], []
+        for index, (status, seconds) in enumerate(runs, 1):
+            print(f'::group::Hosted tests, shard {index}', flush=True)
+            sys.stdout.buffer.write((output / f'hosted-tests-{index}.log').read_bytes())
+            sys.stdout.buffer.flush()
+            print('\n::endgroup::')
+            report = subprocess.run(['xcrun', 'xcresulttool', 'get', 'test-results', 'tests', '--path', str(output / f'shard-{index}.xcresult')],
+                                    capture_output=True)
+            recorded = recorded_tests(json.loads(report.stdout)) if report.returncode == 0 else []
+            reports.append(recorded)
+            print(f'Shard {index}: {len(recorded)} tests in {seconds:.0f} seconds, exit status {status}')
+            if status != 0:
+                errors.append(f'shard {index} exited with status {status}')
+            if report.returncode != 0:
+                errors.append(f'shard {index} has no readable result bundle')
+        errors += verify(declared, reports)
+        collect_renders(output, args.renders, args.shards)
+    except (OSError, ValueError, KeyError, HostedTestError) as error:
+        print(f'Error: {error}', file=sys.stderr)
+        return 1
+    for identifier, result in sorted(test for report in reports for test in report):
+        if result == 'Skipped':
+            print(f'Skipped: {identifier}')
+    if errors:
+        print('Error: the hosted tests did not all run and pass:', file=sys.stderr)
+        for error in errors:
+            print(f'  {error}', file=sys.stderr)
+        return 1
+    print(f'All {sum(declared.values())} declared hosted tests ran once across {args.shards} processes.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

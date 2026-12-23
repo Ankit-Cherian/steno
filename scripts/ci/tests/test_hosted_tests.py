@@ -1,0 +1,155 @@
+"""Sharding must never lose, repeat or hide a hosted test."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = ROOT / 'scripts/ci/hosted-tests.py'
+SPEC = importlib.util.spec_from_file_location('hosted_tests', SCRIPT)
+HOSTED = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(HOSTED)
+
+SOURCES = {
+    'Slow.swift': '@Suite("Slow")\nstruct SlowTests {\n    @Test func first() {}\n    @Test("Named", arguments: [1, 2])\n'
+                  '    func second(value: Int) {}\n}\n',
+    'Other.swift': '@MainActor struct OtherTests {\n    @Test\n    func first() {}\n}\n@Test("Free") func alone() {}\n',
+}
+TIMINGS = {'unlisted': 1.0, 'suites': {'SlowTests': 5.0, 'RenamedTests': 50.0}}
+ALL = [('SlowTests/first()', 'Passed'), ('SlowTests/second(value:)', 'Passed'), ('OtherTests/first()', 'Passed'), ('alone()', 'Passed')]
+
+# Stands in for xcodebuild and xcresulttool: it applies the test selection the
+# way Xcode does and records the tests that a scenario says were reported.
+FAKE = '''#!{python}
+import json, os, pathlib, sys
+arguments, scenario = sys.argv[1:], json.loads(os.environ['SCENARIO'])
+if arguments[0] == 'xcresulttool':
+    print(pathlib.Path(arguments[-1]).read_text())
+    raise SystemExit(0)
+assert arguments[0] == 'test-without-building'
+only = [a.split('/', 1)[1] for a in arguments if a.startswith('-only-testing:')]
+skip = [a.split('/', 1)[1] for a in arguments if a.startswith('-skip-testing:')]
+assert not (only and skip)
+suite = lambda name: name.split('/')[0]
+chosen = [t for t in scenario['tests'] if (suite(t[0]) in only if only else suite(t[0]) not in skip)]
+if not only:
+    chosen += scenario.get('extra', [])
+renders = pathlib.Path(os.environ['TEST_RUNNER_STENO_UI_RENDER_OUTPUT'])
+(renders / 'sheet.txt').write_text(' '.join(only))
+cases = [dict(nodeType='Test Case', nodeIdentifier=name, result=result) for name, result in chosen]
+bundle = arguments[arguments.index('-resultBundlePath') + 1]
+if not (only and scenario.get('crash')):
+    pathlib.Path(bundle).write_text(json.dumps(dict(testNodes=[dict(nodeType='Unit test bundle', children=cases)])))
+raise SystemExit(65 if any(result == 'Failed' for _, result in chosen) else scenario.get('status', 0))
+'''
+
+
+class HostedTestRunTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='steno-hosted-shards-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        for name, text in SOURCES.items():
+            (self.root / 'StenoTests').mkdir(exist_ok=True)
+            (self.root / 'StenoTests' / name).write_text(text)
+        (self.root / 'Products').mkdir()
+        (self.root / 'Products/Steno.xctestrun').write_text('')
+        (self.root / 'bin').mkdir()
+        for tool in ('xcodebuild', 'xcrun'):
+            (self.root / 'bin' / tool).write_text(FAKE.replace('{python}', sys.executable))
+            (self.root / 'bin' / tool).chmod(0o755)
+        # The script reads the timings file beside it, so it runs from a copy.
+        (self.root / 'ci').mkdir()
+        (self.root / 'ci/hosted-tests.py').write_text(SCRIPT.read_text())
+        (self.root / 'ci/hosted-test-timings.json').write_text(json.dumps(TIMINGS))
+
+    def run_shards(self, **scenario):
+        scenario.setdefault('tests', ALL)
+        return subprocess.run(
+            [sys.executable, str(self.root / 'ci/hosted-tests.py'), '--xctestrun-directory', str(self.root / 'Products'),
+             '--output', str(self.root / 'output'), '--renders', str(self.root / 'renders'), '--shards', '2',
+             '--sources', str(self.root / 'StenoTests')],
+            capture_output=True, text=True,
+            env={**os.environ, 'PATH': f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}", 'SCENARIO': json.dumps(scenario)})
+
+    def assert_fails(self, message, **scenario):
+        result = self.run_shards(**scenario)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(message, result.stderr)
+
+    def test_every_declared_test_runs_once(self):
+        result = self.run_shards()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('All 4 declared hosted tests ran once across 2 processes.', result.stdout)
+        # Images from every shard are kept, even when two share a name.
+        self.assertEqual(sorted(path.name for path in (self.root / 'renders').iterdir()), ['shard-2-sheet.txt', 'sheet.txt'])
+
+    def test_skipped_test_is_reported_and_still_counts(self):
+        result = self.run_shards(tests=ALL[:-1] + [('alone()', 'Skipped')])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Skipped: alone()', result.stdout)
+
+    def test_dropped_test_fails(self):
+        self.assert_fails('declared but not run: second (1)', tests=[test for test in ALL if 'second' not in test[0]])
+
+    def test_dropped_test_that_shares_its_name_fails(self):
+        self.assert_fails('declared but not run: first (1)', tests=ALL[1:])
+
+    def test_test_that_ran_in_two_shards_fails(self):
+        self.assert_fails('ran 2 times: SlowTests/first()', extra=[ALL[0]])
+
+    def test_undeclared_test_fails(self):
+        self.assert_fails('run but not declared: stale (1)', extra=[('OldTests/stale()', 'Passed')])
+
+    def test_failed_test_fails(self):
+        self.assert_fails('failed: SlowTests/first()', tests=[('SlowTests/first()', 'Failed')] + ALL[1:])
+
+    def test_unknown_result_fails(self):
+        self.assert_fails('unknown result Cancelled', tests=[('SlowTests/first()', 'Cancelled')] + ALL[1:])
+
+    def test_nonzero_exit_fails_even_when_every_test_passed(self):
+        self.assert_fails('shard 1 exited with status 70', status=70)
+
+    def test_shard_without_a_result_bundle_fails(self):
+        self.assert_fails('shard 2 has no readable result bundle', crash=True)
+
+
+class HostedTestPlanTests(unittest.TestCase):
+    def test_unlisted_suites_stay_in_the_first_shard(self):
+        shards = HOSTED.plan({'unlisted': 1, 'suites': {'A': 9, 'B': 5, 'C': 4, 'Gone': 99}}, {'A', 'B', 'C', 'New'}, 3)
+        # C balances into the first shard, so it is not named; New and a renamed Gone run there too.
+        self.assertEqual(shards, [['A'], ['B']])
+        self.assertEqual(HOSTED.selection(shards, 0),
+                         ['-skip-testing:StenoTests/A', '-skip-testing:StenoTests/B'])
+        self.assertEqual(HOSTED.selection(shards, 2), ['-only-testing:StenoTests/B'])
+
+    def test_suite_types_are_found_with_any_attributes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'T.swift').write_text(
+                '@Suite("Two words") struct Inline {}\n@MainActor\nfinal class Plain {}\n// struct Comment\n'
+                '@Suite("Live", .serialized) @MainActor struct Several {}\n')
+            self.assertEqual(HOSTED.declared_types(Path(directory)), {'Inline', 'Plain', 'Several'})
+
+    def test_a_shard_without_suites_is_refused(self):
+        # With no names to select, Xcode would run every test in that shard.
+        with self.assertRaises(HOSTED.HostedTestError):
+            HOSTED.plan({'unlisted': 1, 'suites': {'A': 9}}, {'A'}, 3)
+
+    def test_checked_in_timings_fill_the_shards_that_ci_uses(self):
+        timings = json.loads(HOSTED.TIMINGS.read_text())
+        shards = HOSTED.plan(timings, HOSTED.declared_types(ROOT / 'StenoTests'), 4)
+        self.assertTrue(all(shards))
+
+    def test_every_declaration_in_the_repository_is_found(self):
+        declared = HOSTED.declared_tests(ROOT / 'StenoTests')
+        lines = sum(line.lstrip().startswith('@Test') for path in (ROOT / 'StenoTests').rglob('*.swift')
+                    for line in path.read_text().splitlines())
+        self.assertEqual(sum(declared.values()), lines)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -45,6 +45,14 @@ The step summary of each classification job lists every changed path with its ru
 
 Documentation-only PRs run local Markdown link-target checks, workflow policy and automation tests, artifact upload/download compatibility, CodeQL Actions, the reviewed-findings source check and dependency review. The local link check covers inline Markdown file targets, not remote URLs, anchors, or the correctness of prose and command examples; reviewers still verify those. Use GitHub check notifications instead of continuously polling a running job. Diagnose a failure before deciding whether a rerun is appropriate.
 
+### Hosted tests run in several processes
+
+The hosted tests spend most of their time waiting for real animations and timers, one after another. `scripts/ci/hosted-tests.py` starts four test hosts on the same runner from one build, so that they wait at the same time. Within each host the tests still run one at a time.
+
+`scripts/ci/hosted-test-timings.json` lists the slowest suites and roughly how long each takes, only to balance the hosts. Three hosts run named suites from that list. The first host runs everything the others do not name, so a new, renamed or unlisted test always runs and nobody has to edit the list when adding one. Refresh the numbers when one host takes much longer than the rest.
+
+When the hosts finish, the script reads each result bundle and compares it with the `@Test` declarations under `StenoTests/`. It fails if a declared test did not run, ran twice, failed, or has an unknown result, if a test ran that the sources do not declare, or if a host stopped or left no result bundle. Skipped tests are listed in the log. Coverage is recorded in each host's result bundle.
+
 ### Runtime and accuracy boundaries
 
 The runtime builder retains a clean upstream checkout and applies the [reviewed native corrections](../scripts/ci/patches/README.md) to isolated source beneath the selected build directory. A manifest records the upstream revision, patch hash and staged file hashes. Every reuse verifies that content; mismatches fail without repairing or deleting existing state. CMake generates its files outside the staged source. Existing CMake caches tied to different source content require a fresh build directory.

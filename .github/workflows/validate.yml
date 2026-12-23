@@ -72,7 +72,6 @@ jobs:
         os: [macos-15, macos-26]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      TEST_RUNNER_STENO_UI_RENDER_OUTPUT: ${{ github.workspace }}/build/ci/renders/app
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,18 +93,19 @@ jobs:
         run: bash scripts/test-whisper-prompt-verification.sh
       - name: Native window recovery policy
         run: bash scripts/test-whisper-window-recovery.sh
-      - name: Build macOS app
+      # One instrumented Debug build of the app and its tests; the test step below
+      # compiles nothing.
+      - name: Build macOS app and hosted tests
         run: |
-          xcodebuild build -project Steno.xcodeproj -scheme Steno \
+          xcodebuild build-for-testing -project Steno.xcodeproj -scheme Steno \
             -configuration Debug -destination 'platform=macOS' -derivedDataPath build/ci/DerivedData \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/ci/app-build.log
+            -enableCodeCoverage YES CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/ci/app-build.log
+      # Several test hosts share this runner, because the tests mostly wait. The
+      # script fails unless every declared test ran exactly once and passed.
       - name: Hosted tests and production-view renders
         run: |
-          xcodebuild test -project Steno.xcodeproj -scheme Steno \
-            -configuration Debug -destination 'platform=macOS' \
-            -derivedDataPath build/ci/DerivedData \
-            -resultBundlePath build/ci/HostedTests.xcresult \
-            -enableCodeCoverage YES CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/ci/hosted-tests.log
+          python3 scripts/ci/hosted-tests.py --xctestrun-directory build/ci/DerivedData/Build/Products \
+            --output build/ci/hosted --renders build/ci/renders/app
           test -s build/ci/renders/app/render-matrix.csv
       - name: Upload test evidence
         if: always()
@@ -116,7 +116,8 @@ jobs:
           path: |
             build/ci/*.log
             build/ci/package-coverage.json
-            build/ci/HostedTests.xcresult
+            build/ci/hosted/*.log
+            build/ci/hosted/*.xcresult
             build/ci/renders/
 
   runtime:
