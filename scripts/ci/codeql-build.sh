@@ -3,8 +3,8 @@
 #
 # CodeQL reads a compiled language by watching the compiler run. Its macOS tracer
 # also forces every universal tool it can see to run translated, so tracing the
-# whole build spends most of its time in Xcode's and CMake's own work, which
-# compiles nothing. Here the build tools run natively, and each compiler call for
+# whole build spends minutes in Xcode's and CMake's own work, which compiles
+# nothing. Here the build tools run natively, and each compiler call for
 # project source goes through CodeQL's own runner. check-codeql-sources.py then
 # proves that the scan read every source file.
 set -euo pipefail
