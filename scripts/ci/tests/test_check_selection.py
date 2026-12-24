@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
@@ -386,12 +387,17 @@ def gate_command(path):
 
 
 def gate_passes(command, cases):
-    lines = ''.join('export ' + ' '.join(f'{key}={shlex.quote(value)}' for key, value in case.items()) + '\n' for case in cases)
-    result = subprocess.run(['bash', '-c', HARNESS], input=lines, capture_output=True, text=True,
-                            env={'PATH': os.environ['PATH'], 'GATE_SCRIPT': command}, check=True)
-    statuses = result.stdout.split()
-    assert len(statuses) == len(cases)
-    return [status == '0' for status in statuses]
+    """Whether the gate passes for each case, in order. Four shells share the cases."""
+    def run(part):
+        lines = ''.join('export ' + ' '.join(f'{key}={shlex.quote(value)}' for key, value in case.items()) + '\n' for case in part)
+        result = subprocess.run(['bash', '-c', HARNESS], input=lines, capture_output=True, text=True,
+                                env={'PATH': os.environ['PATH'], 'GATE_SCRIPT': command}, check=True)
+        statuses = result.stdout.split()
+        assert len(statuses) == len(part)
+        return [status == '0' for status in statuses]
+    size = max(1, -(-len(cases) // 4))
+    with ThreadPoolExecutor(4) as shells:
+        return [passed for part in shells.map(run, [cases[start:start + size] for start in range(0, len(cases), size)]) for passed in part]
 
 
 def possible_classifications():
