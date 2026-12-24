@@ -631,6 +631,15 @@ class GateWiringTests(unittest.TestCase):
                  if job['runs-on'].startswith('macos') and job['needs'] == 'changes']
         self.assertEqual(len(first), 5)
 
+    def test_a_second_try_never_collides_with_an_earlier_upload(self):
+        # A Mac can be lost after an upload, and the action refuses a second one with the same name.
+        jobs = self.workflow('validate.yml')['jobs']
+        for name in ('macos-15', 'macos-26', 'runtime'):
+            uploads = [step['with'] for step in jobs[name]['steps'] if step.get('uses', '').startswith('actions/upload-artifact@')]
+            self.assertEqual(len(uploads), 2 if name == 'runtime' else 1)
+            for upload in uploads:
+                self.assertTrue('${{ github.job }}' in upload['name'] or upload.get('overwrite') == 'true', upload['name'])
+
     def test_both_systems_run_the_same_tests(self):
         source = (ROOT / '.github/workflows/validate.yml').read_text()
         jobs = POLICY.parse_workflow(source)['jobs']
