@@ -245,8 +245,15 @@ class WorkflowPolicyTests(unittest.TestCase):
                 self.assertNotIn('strategy', workflow['jobs'][job])
         self.assertNotIn('native', workflow['jobs'])
         builds = {job: [step.get('run', '') for step in workflow['jobs'][job]['steps']] for job in ('native-swift', 'native-cpp')}
-        self.assertEqual(builds['native-swift'].count('bash scripts/ci/codeql-build.sh swift'), 1)
-        self.assertEqual(builds['native-cpp'].count('bash scripts/ci/codeql-build.sh c-cpp'), 1)
+        self.assertTrue(any('xcodebuild build' in run for run in builds['native-swift']))
+        self.assertTrue(any('build-whisper-runtime-helper.sh' in run for run in builds['native-cpp']))
+        # The tracer must see the whole build. Tracing only the compilers kept every
+        # file in the scan but dropped a finding, so nothing may turn it off.
+        for job in ('native-swift', 'native-cpp'):
+            for step in workflow['jobs'][job]['steps']:
+                self.assertNotIn('DYLD_INSERT_LIBRARIES', str(step))
+                self.assertNotIn('SWIFT_EXEC', str(step))
+                self.assertNotIn('COMPILER_LAUNCHER', str(step))
 
     def test_each_compiled_scan_proves_which_sources_it_read(self):
         workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/security.yml').read_text())
@@ -375,9 +382,7 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertLess(resolve, init)
         self.assertLess(init, build)
         self.assertIn('-derivedDataPath build/codeql-swift', steps[resolve]['run'])
-        script = (Path(__file__).parents[1] / 'codeql-build.sh').read_text()
-        self.assertIn('-derivedDataPath "$ROOT/build/codeql-swift"', script)
-        self.assertEqual(steps[build]['run'], 'bash scripts/ci/codeql-build.sh swift')
+        self.assertIn('-derivedDataPath build/codeql-swift', steps[build]['run'])
         # Resolution must not compile the app; the traced build still does that.
         self.assertNotIn('xcodebuild build', steps[resolve]['run'])
 

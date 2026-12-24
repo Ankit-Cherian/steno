@@ -125,8 +125,8 @@ jobs:
         run: |
           bash scripts/ci/tools.sh xcodegen
           build/ci-tools/xcodegen/xcodegen/bin/xcodegen generate
-      # Package resolution compiles no project source. The analysis build reuses
-      # the same derived data.
+      # Package resolution compiles no project source. Doing it before init keeps
+      # it out of the traced build, which reuses the same derived data.
       - name: Resolve Swift packages before tracing
         run: |
           xcodebuild -resolvePackageDependencies -project Steno.xcodeproj -scheme Steno \
@@ -137,12 +137,13 @@ jobs:
           build-mode: manual
           queries: security-extended
       # A fresh build after init lets CodeQL observe actual compiler invocations.
-      # No compilation cache is restored in this workflow. The empty value keeps
-      # CodeQL's tracer off Xcode itself; the script traces each compiler call.
+      # No compilation cache is restored in this workflow.
       - name: Build Swift app for analysis
-        env:
-          DYLD_INSERT_LIBRARIES: ''
-        run: bash scripts/ci/codeql-build.sh swift
+        run: |
+          xcodebuild build -project Steno.xcodeproj -scheme Steno \
+            -configuration Debug -destination 'generic/platform=macOS' \
+            -derivedDataPath build/codeql-swift \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO
       - id: analyze
         uses: github/codeql-action/analyze@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
         with:
@@ -188,10 +189,12 @@ jobs:
           languages: c-cpp
           build-mode: manual
           queries: security-extended
+      # Trace the whole build. Tracing only the compilers still read every file but
+      # lost a finding. CMake's compile list is for the source check below.
       - name: Build C++ runtime for analysis
         env:
-          DYLD_INSERT_LIBRARIES: ''
-        run: bash scripts/ci/codeql-build.sh c-cpp
+          CMAKE_EXPORT_COMPILE_COMMANDS: 'ON'
+        run: bash scripts/build-whisper-runtime-helper.sh
       - id: analyze
         uses: github/codeql-action/analyze@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
         with:
