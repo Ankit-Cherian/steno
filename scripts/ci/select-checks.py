@@ -20,12 +20,15 @@ KEYS = ('scope', 'runtime_required', 'swift_scan_required', 'cpp_scan_required')
 FULL = {'scope': 'full', 'runtime_required': 'true', 'swift_scan_required': 'true', 'cpp_scan_required': 'true'}
 
 # What each kind of path requires: (runtime job, Swift scan, C/C++ scan).
-# The package and hosted tests run for every tier except an all-docs change.
+# The package and hosted tests run for every change except one made only of
+# 'docs' and 'policy' paths, which no macOS job reads.
 EFFECTS = {
     'infrastructure': (True, True, True),
     'native': (True, False, True),
+    'scans': (False, True, True),
     'runtime': (True, False, False),
     'tests': (False, False, False),
+    'policy': (False, False, False),
     'docs': (False, False, False),
     'unknown': (True, True, True),
 }
@@ -34,8 +37,8 @@ EFFECTS = {
 # specific rule decides a path: an exact path beats a prefix, and a longer
 # prefix beats a shorter one. A path no rule covers is 'unknown'.
 RULES = {
-    # CI definitions, gate scripts and the generated project's source run
-    # everything, including both compiled scans.
+    # CI definitions, the generated project's source and any CI script without a
+    # rule of its own run everything, including both compiled scans.
     'infrastructure': (
         '.github/workflows/',
         '.github/actions/',
@@ -44,17 +47,38 @@ RULES = {
         'scripts/ci/',
         'project.yml',
     ),
-    # Sources the C/C++ scan compiles. The patch and the pinned revision are
-    # under scripts/ci/ and already run everything.
+    # Sources the C/C++ scan compiles, with the patch and revision they come from.
     'native': (
         'runtime-helper/',
         'scripts/build-whisper-runtime-helper.sh',
+        'scripts/ci/patches/whisper-security.patch',
+        'scripts/ci/configure-native-build.sh',
+        'scripts/ci/prepare-patched-runtime.py',
+        'scripts/ci/runtime-lock.json',
+    ),
+    # What judges the results of the two compiled scans.
+    'scans': (
+        'scripts/ci/check-codeql-sources.py',
+        'scripts/ci/check-sarif.py',
     ),
     # Code the runtime and distribution job executes: the native test drivers,
     # the retained-engine tests, the benchmark and its cleanup pipeline, and
     # what the preview bundles.
     'runtime': (
         'scripts/',
+        'scripts/ci/benchmark-manifest.json',
+        'scripts/ci/benchmark.sh',
+        'scripts/ci/diagnose-runtime-inference.py',
+        'scripts/ci/diagnose-vad-runtime.py',
+        'scripts/ci/prepare-runtime.sh',
+        'scripts/ci/preview-with-scoring.sh',
+        # The preview's packaging script calls this one.
+        'scripts/ci/release-guard.py',
+        'scripts/ci/runtime-checks.sh',
+        'scripts/ci/test-backend-discovery.py',
+        'scripts/ci/test-native-cancellation.cpp',
+        'scripts/ci/test-native-cancellation.py',
+        'scripts/ci/test-vendor-allocation-failures.py',
         'research/benchmarks/',
         'Steno/Steno.entitlements',
         'Steno/StenoDistribution.entitlements',
@@ -117,12 +141,28 @@ RULES = {
         # check holds it to the bound files on every pull request, and the
         # compiled C/C++ scan checks it again on main and before signing.
         'scripts/ci/reviewed-findings.json',
+        # How the package and hosted tests are built and run.
+        'scripts/ci/build-tests.sh',
+        'scripts/ci/hosted-tests.py',
+        'scripts/ci/hosted-test-timings.json',
+    ),
+    # Only the policy job runs these on a pull request. The release scripts run
+    # in the release workflows, which no pull request starts.
+    'policy': (
+        'scripts/ci/tests/',
+        'scripts/ci/check-doc-links.py',
+        'scripts/ci/check-policy.py',
+        'scripts/ci/patches/README.md',
+        'scripts/ci/release-publish.py',
+        'scripts/ci/release-recovery.py',
+        'scripts/ci/release-rehearsal-signing.sh',
+        'scripts/ci/release-sign.sh',
     ),
 }
 # A case or Unicode variant of a costly path keeps its cost; a variant of a
 # cheap path falls through to a costlier rule or to 'unknown'.
 FOLDED_TIERS = ('infrastructure', 'native', 'runtime')
-COST = {'docs': 0, 'tests': 1, 'runtime': 2, 'native': 3, 'infrastructure': 4, 'unknown': 5}
+COST = {'docs': 0, 'policy': 1, 'tests': 2, 'runtime': 3, 'scans': 4, 'native': 5, 'infrastructure': 6, 'unknown': 7}
 REGULAR_MODES = {b'100644', b'100755'}
 GIT_ENV = dict(os.environ, GIT_LITERAL_PATHSPECS='1')
 
@@ -154,7 +194,7 @@ def tier(path):
 
 
 def outputs_for(tiers):
-    if all(name == 'docs' for name in tiers):
+    if all(name in {'docs', 'policy'} for name in tiers):
         return {'scope': 'docs', 'runtime_required': 'false', 'swift_scan_required': 'false', 'cpp_scan_required': 'false'}
     runtime, swift, cpp = (any(EFFECTS[name][index] for name in tiers) for index in range(3))
     flag = {True: 'true', False: 'false'}

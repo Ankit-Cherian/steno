@@ -27,6 +27,7 @@ POLICY = load('selection_policy', 'check-policy.py')
 FULL = {'scope': 'full', 'runtime_required': 'true', 'swift_scan_required': 'true', 'cpp_scan_required': 'true'}
 DOCS = {'scope': 'docs', 'runtime_required': 'false', 'swift_scan_required': 'false', 'cpp_scan_required': 'false'}
 TESTS = {'scope': 'full', 'runtime_required': 'false', 'swift_scan_required': 'false', 'cpp_scan_required': 'false'}
+SCANS = {'scope': 'full', 'runtime_required': 'false', 'swift_scan_required': 'true', 'cpp_scan_required': 'true'}
 RUNTIME = {'scope': 'full', 'runtime_required': 'true', 'swift_scan_required': 'false', 'cpp_scan_required': 'false'}
 NATIVE = {'scope': 'full', 'runtime_required': 'true', 'swift_scan_required': 'false', 'cpp_scan_required': 'true'}
 
@@ -123,6 +124,14 @@ class SelectionTests(ScratchRepositoryTest):
             'StenoKit/Sources/StenoKit/Services/LocalCleanupRanker.swift': RUNTIME,
             'runtime-helper/steno_prompt_scoring.h': NATIVE,
             'scripts/ci/select-checks.py': FULL,
+            'scripts/ci/a-new-script.py': FULL,
+            'scripts/ci/tools.sh': FULL,
+            'scripts/ci/check-sarif.py': SCANS,
+            'scripts/ci/runtime-lock.json': NATIVE,
+            'scripts/ci/runtime-checks.sh': RUNTIME,
+            'scripts/ci/hosted-tests.py': TESTS,
+            'scripts/ci/release-sign.sh': DOCS,
+            'scripts/ci/tests/test_release_signing.py': DOCS,
             'unrecognized/file.txt': FULL,
         }
         for path, expected in cases.items():
@@ -141,6 +150,9 @@ class SelectionTests(ScratchRepositoryTest):
         self.assertEqual(change('Steno/ContentView.swift', 'StenoKit/Sources/StenoKit/Services/LocalCleanupRanker.swift'), RUNTIME)
         self.assertEqual(change('StenoKit/Sources/StenoKit/Services/LocalCleanupRanker.swift', 'runtime-helper/steno_prompt_scoring.h'), NATIVE)
         self.assertEqual(change('Steno/ContentView.swift', 'scripts/ci/select-checks.py'), FULL)
+        self.assertEqual(change('README.md', 'scripts/ci/release-sign.sh'), DOCS)
+        self.assertEqual(change('Steno/ContentView.swift', 'scripts/ci/release-sign.sh'), TESTS)
+        self.assertEqual(change('scripts/ci/tests/test_sarif.py', 'scripts/ci/check-sarif.py'), SCANS)
 
     def test_deleting_or_renaming_into_a_runtime_path_selects_runtime(self):
         (self.repo.root / 'StenoKit/Sources/StenoKit/Services/LocalCleanupRanker.swift').unlink()
@@ -170,7 +182,9 @@ class SelectionTests(ScratchRepositoryTest):
     def test_variants_of_costly_paths_never_select_less(self):
         self.assertEqual(SELECT.tier('stenokit/sources/stenokit/services/localcleanupranker.swift'), 'runtime')
         self.assertEqual(SELECT.tier('SCRIPTS/CI/select-checks.py'), 'infrastructure')
-        self.assertEqual(SELECT.tier('scripts/ci/Reviewed-Findings.json'), 'infrastructure')
+        for path in ('scripts/ci/Reviewed-Findings.json', 'scripts/ci/Release-Sign.sh', 'scripts/ci/Tests/test_sarif.py',
+                     'scripts/ci/Check-Sarif.py'):
+            self.assertEqual(SELECT.tier(path), 'infrastructure', path)
         self.assertEqual(SELECT.tier('Runtime-Helper/steno_prompt_scoring.h'), 'native')
         self.assertEqual(SELECT.tier('steno/ContentView.swift'), 'unknown')
         self.assertEqual(SELECT.fold('Caf\u00e9'), SELECT.fold('CAFE\u0301'))
@@ -249,13 +263,13 @@ class StaticSelectionTests(unittest.TestCase):
             workflow = POLICY.parse_workflow((ROOT / '.github/workflows' / path).read_text())
             self.assertEqual(workflow['name'], name)
 
-    def test_ci_definitions_and_gate_scripts_run_everything(self):
-        for path in ('.github/workflows/security.yml', 'scripts/ci/select-checks.py', 'scripts/ci/check-sarif.py',
-                     'scripts/ci/tests/test_check_selection.py', 'scripts/ci/runtime-lock.json',
-                     'scripts/ci/patches/whisper-security.patch', 'project.yml', '.github/dependabot.yml'):
+    def test_named_paths_have_their_tier(self):
+        for path in ('.github/workflows/security.yml', 'scripts/ci/select-checks.py', 'scripts/ci/tools.sh',
+                     'scripts/ci/a-new-script.py', 'project.yml', '.github/dependabot.yml'):
             self.assertEqual(SELECT.tier(path), 'infrastructure', path)
         for path in ('runtime-helper/steno_whisper_runtime.cpp', 'runtime-helper/steno_prompt_verification.h',
-                     'scripts/build-whisper-runtime-helper.sh'):
+                     'scripts/build-whisper-runtime-helper.sh', 'scripts/ci/runtime-lock.json',
+                     'scripts/ci/patches/whisper-security.patch'):
             self.assertEqual(SELECT.tier(path), 'native', path)
         for path in ('scripts/test-whisper-prompt-scoring.sh', 'research/benchmarks/manifest.json',
                      'StenoKit/Sources/StenoBenchmarkCore/BenchmarkRunner.swift', 'Steno/BundledWhisperRuntime.swift',
@@ -264,6 +278,36 @@ class StaticSelectionTests(unittest.TestCase):
         for path in ('Steno/DictationController.swift', 'StenoKit/Sources/StenoKit/Services/HistoryStore.swift',
                      'StenoKit/Tests/StenoKitTests/SessionCoordinatorTests.swift', 'Design/Steno.icon/icon.json'):
             self.assertEqual(SELECT.tier(path), 'tests', path)
+
+    def test_no_macos_job_uses_a_ci_script_its_tier_skips(self):
+        # Follows every use of a CI script from each job's steps, through the scripts they call.
+        # Files that check-sarif.py and the reviewed-findings record name are reviewed evidence.
+        # The source check on Linux holds them to the record on every pull request.
+        evidence = {'scripts/ci/check-sarif.py', 'scripts/ci/reviewed-findings.json'}
+        names = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-z', 'scripts']).decode().split('\0')
+        texts = {path: (ROOT / path).read_text() for path in names if path and not path.startswith('scripts/ci/tests/')
+                 and path != 'scripts/ci/select-checks.py' and not path.endswith('.md')}
+        uses = lambda text: {path for path in texts if re.search(r'(?<![\w.-])' + re.escape(Path(path).name) + r'(?![\w-])', text)}
+        flags = {'runtime': 0, 'native-swift': 1, 'native-cpp': 2}
+        checked = 0
+        for workflow, jobs in (('validate.yml', ('macos-15', 'macos-26', 'runtime')), ('security.yml', ('native-swift', 'native-cpp'))):
+            parsed = POLICY.parse_workflow((ROOT / '.github/workflows' / workflow).read_text())['jobs']
+            for job in jobs:
+                reached, pending = set(), uses(json.dumps(parsed[job]['steps']))
+                while pending:
+                    path = pending.pop()
+                    reached.add(path)
+                    if path not in evidence:
+                        pending |= uses(texts[path]) - reached
+                for path in reached:
+                    if not path.startswith('scripts/ci/') or path == 'scripts/ci/reviewed-findings.json':
+                        continue
+                    checked += 1
+                    name = SELECT.tier(path)
+                    runs = SELECT.EFFECTS[name][flags[job]] if job in flags else name not in {'docs', 'policy'}
+                    with self.subTest(job=job, path=path):
+                        self.assertTrue(runs, f'{job} uses {path}, but a change to it skips that job')
+        self.assertGreater(checked, 20)
 
     def test_every_tracked_path_has_a_rule(self):
         tracked = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-z']).decode().split('\0')
