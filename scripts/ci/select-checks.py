@@ -23,7 +23,9 @@ FULL = {'scope': 'full', 'runtime_required': 'true', 'swift_scan_required': 'tru
 # The package and hosted tests run for every change except one made only of
 # 'docs' and 'policy' paths, which no macOS job reads.
 EFFECTS = {
-    'infrastructure': (True, True, True),
+    'infrastructure': (True, False, True),
+    'swift-scan': (True, True, True),
+    'manifest': (True, True, False),
     'native': (True, False, True),
     'scans': (False, True, True),
     'runtime': (True, False, False),
@@ -37,15 +39,26 @@ EFFECTS = {
 # specific rule decides a path: an exact path beats a prefix, and a longer
 # prefix beats a shorter one. A path no rule covers is 'unknown'.
 RULES = {
-    # CI definitions, the generated project's source and any CI script without a
-    # rule of its own run everything, including both compiled scans.
+    # The Swift scan takes over 20 minutes. On a pull request it runs only for a
+    # change to the scan itself, to what builds the scanned app, or to a path no
+    # rule covers. Main, the weekly run and every release always run it.
+    'swift-scan': (
+        '.github/workflows/security.yml',
+        'project.yml',
+        # Pins the generator that turns project.yml into the scanned project.
+        'scripts/ci/tools.sh',
+    ),
+    'manifest': (
+        'StenoKit/Package.swift',
+    ),
+    # Other CI definitions, and any CI script without a rule of its own, run
+    # everything except the Swift scan.
     'infrastructure': (
         '.github/workflows/',
         '.github/actions/',
         '.github/dependabot.yml',
         '.github/release.yml',
         'scripts/ci/',
-        'project.yml',
     ),
     # Sources the C/C++ scan compiles, with the patch and revision they come from.
     'native': (
@@ -86,7 +99,6 @@ RULES = {
         'Steno/WhisperModelLibrary.swift',
         'Steno/Resources/',
         'Steno/Assets.xcassets/',
-        'StenoKit/Package.swift',
         'StenoKit/Sources/StenoBenchmarkCLI/',
         'StenoKit/Sources/StenoBenchmarkCore/',
         'StenoKit/Sources/StenoKit/Resources/',
@@ -161,8 +173,8 @@ RULES = {
 }
 # A case or Unicode variant of a costly path keeps its cost; a variant of a
 # cheap path falls through to a costlier rule or to 'unknown'.
-FOLDED_TIERS = ('infrastructure', 'native', 'runtime')
-COST = {'docs': 0, 'policy': 1, 'tests': 2, 'runtime': 3, 'scans': 4, 'native': 5, 'infrastructure': 6, 'unknown': 7}
+FOLDED_TIERS = ('swift-scan', 'manifest', 'infrastructure', 'native', 'runtime')
+COST = {'docs': 0, 'policy': 1, 'tests': 2, 'runtime': 3, 'scans': 4, 'native': 5, 'manifest': 6, 'infrastructure': 7, 'swift-scan': 8, 'unknown': 9}
 REGULAR_MODES = {b'100644', b'100755'}
 GIT_ENV = dict(os.environ, GIT_LITERAL_PATHSPECS='1')
 

@@ -23,10 +23,13 @@ def load(name, file):
 
 SELECT = load('select_checks', 'select-checks.py')
 POLICY = load('selection_policy', 'check-policy.py')
+GUARD = load('selection_release_guard', 'release-guard.py')
 
 FULL = {'scope': 'full', 'runtime_required': 'true', 'swift_scan_required': 'true', 'cpp_scan_required': 'true'}
 DOCS = {'scope': 'docs', 'runtime_required': 'false', 'swift_scan_required': 'false', 'cpp_scan_required': 'false'}
 TESTS = {'scope': 'full', 'runtime_required': 'false', 'swift_scan_required': 'false', 'cpp_scan_required': 'false'}
+CI_FILES = {'scope': 'full', 'runtime_required': 'true', 'swift_scan_required': 'false', 'cpp_scan_required': 'true'}
+MANIFEST = {'scope': 'full', 'runtime_required': 'true', 'swift_scan_required': 'true', 'cpp_scan_required': 'false'}
 SCANS = {'scope': 'full', 'runtime_required': 'false', 'swift_scan_required': 'true', 'cpp_scan_required': 'true'}
 RUNTIME = {'scope': 'full', 'runtime_required': 'true', 'swift_scan_required': 'false', 'cpp_scan_required': 'false'}
 NATIVE = {'scope': 'full', 'runtime_required': 'true', 'swift_scan_required': 'false', 'cpp_scan_required': 'true'}
@@ -123,8 +126,13 @@ class SelectionTests(ScratchRepositoryTest):
             'scripts/ci/reviewed-findings.json': TESTS,
             'StenoKit/Sources/StenoKit/Services/LocalCleanupRanker.swift': RUNTIME,
             'runtime-helper/steno_prompt_scoring.h': NATIVE,
-            'scripts/ci/select-checks.py': FULL,
-            'scripts/ci/a-new-script.py': FULL,
+            '.github/workflows/security.yml': FULL,
+            '.github/workflows/Security.yml': FULL,
+            'project.yml': FULL,
+            'StenoKit/Package.swift': MANIFEST,
+            '.github/workflows/validate.yml': CI_FILES,
+            'scripts/ci/select-checks.py': CI_FILES,
+            'scripts/ci/a-new-script.py': CI_FILES,
             'scripts/ci/tools.sh': FULL,
             'scripts/ci/check-sarif.py': SCANS,
             'scripts/ci/runtime-lock.json': NATIVE,
@@ -149,7 +157,8 @@ class SelectionTests(ScratchRepositoryTest):
         self.assertEqual(change('README.md', 'Steno/ContentView.swift'), TESTS)
         self.assertEqual(change('Steno/ContentView.swift', 'StenoKit/Sources/StenoKit/Services/LocalCleanupRanker.swift'), RUNTIME)
         self.assertEqual(change('StenoKit/Sources/StenoKit/Services/LocalCleanupRanker.swift', 'runtime-helper/steno_prompt_scoring.h'), NATIVE)
-        self.assertEqual(change('Steno/ContentView.swift', 'scripts/ci/select-checks.py'), FULL)
+        self.assertEqual(change('Steno/ContentView.swift', 'scripts/ci/select-checks.py'), CI_FILES)
+        self.assertEqual(change('.github/workflows/validate.yml', 'StenoKit/Package.swift'), FULL)
         self.assertEqual(change('README.md', 'scripts/ci/release-sign.sh'), DOCS)
         self.assertEqual(change('Steno/ContentView.swift', 'scripts/ci/release-sign.sh'), TESTS)
         self.assertEqual(change('scripts/ci/tests/test_sarif.py', 'scripts/ci/check-sarif.py'), SCANS)
@@ -264,8 +273,8 @@ class StaticSelectionTests(unittest.TestCase):
             self.assertEqual(workflow['name'], name)
 
     def test_named_paths_have_their_tier(self):
-        for path in ('.github/workflows/security.yml', 'scripts/ci/select-checks.py', 'scripts/ci/tools.sh',
-                     'scripts/ci/a-new-script.py', 'project.yml', '.github/dependabot.yml'):
+        for path in ('.github/workflows/validate.yml', 'scripts/ci/select-checks.py',
+                     'scripts/ci/a-new-script.py', '.github/dependabot.yml'):
             self.assertEqual(SELECT.tier(path), 'infrastructure', path)
         for path in ('runtime-helper/steno_whisper_runtime.cpp', 'runtime-helper/steno_prompt_verification.h',
                      'scripts/build-whisper-runtime-helper.sh', 'scripts/ci/runtime-lock.json',
@@ -558,6 +567,104 @@ class GateTests(unittest.TestCase):
                                 expected.append(False)
             with self.subTest(workflow=path):
                 self.assertEqual(gate_passes(step['run'], cases), expected)
+
+
+def signing_errors(release, security, protected):
+    """Why the job that signs, or publishes, could start without this run's Security workflow passing on its commit."""
+    errors = []
+    sign, caller = release.get(protected, {}), release.get('security', {})
+    if 'security' not in (sign.get('needs') or []) or 'if' in sign or 'continue-on-error' in sign:
+        errors.append(f'{protected} must need the security workflow, with no condition of its own')
+    if caller.get('uses') != './.github/workflows/security.yml' or 'if' in caller or 'with' in caller:
+        errors.append('security must be the whole workflow from the same commit, unconditionally')
+    preflight = release.get('preflight', {})
+    if (preflight.get('env', {}).get('RELEASE_SHA') != '${{ inputs.source_sha }}'
+            or not any('release-guard.py source' in step.get('run', '') for step in preflight.get('steps', []))
+            or 'preflight' not in (sign.get('needs') or []) or caller.get('needs') != 'preflight'):
+        errors.append('the commit being released must be checked before the scan and signing')
+    for name, job in security.items():
+        for step in job['steps']:
+            source = step.get('with', {})
+            if str(step.get('uses', '')).startswith('actions/checkout@') and 'repository' not in source and 'ref' in source:
+                errors.append(f'{name} must check out the commit of the run')
+    return errors
+
+
+class SwiftScanTests(ScratchRepositoryTest):
+    """The Swift scan runs on a pull request only for its own files, and always before signing."""
+    def setUp(self):
+        super().setUp()
+        workflow = lambda path: POLICY.parse_workflow((ROOT / '.github/workflows' / path).read_text())['jobs']
+        self.security = workflow('security.yml')
+        # The second workflow signs nothing; it publishes what the first one signed.
+        self.releases = {path: (workflow(path), protected) for path, protected in (('release.yml', 'sign'), ('publish-release.yml', 'publish'))}
+
+    def outcome(self, *paths):
+        self.repo.git('checkout', '-q', '--detach', self.base)
+        for path in paths:
+            self.repo.write(path, 'edited\n')
+        outputs = self.select(self.repo.commit(), 'Security')
+        required = {}
+        for name, key in (('native-swift', 'swift_scan_required'), ('native-cpp', 'cpp_scan_required')):
+            self.assertEqual(self.security[name]['if'], f"needs.changes.outputs.{key} == 'true'")
+            required[name] = outputs[key] == 'true'
+        return outputs, required
+
+    def gate(self, outputs, swift, cpp, second='skipped', event='pull_request'):
+        return dict(SCOPE=outputs['scope'], SWIFT_REQUIRED=outputs['swift_scan_required'], CPP_REQUIRED=outputs['cpp_scan_required'],
+                    EVENT_NAME=event, SCOPE_RESULT='success', ACTIONS_RESULT='success', REVIEW_SOURCES_RESULT='success',
+                    DEPENDENCY_RESULT='success' if event == 'pull_request' else 'skipped',
+                    SWIFT_RESULT=swift, SWIFT_SECOND=second, CPP_RESULT=cpp, CPP_SECOND='skipped')
+
+    def test_other_ci_changes_skip_the_swift_scan_and_the_gate_still_passes(self):
+        for path in ('.github/workflows/validate.yml', '.github/workflows/release.yml', '.github/dependabot.yml',
+                     'scripts/ci/select-checks.py', 'scripts/ci/a-new-script.py', 'scripts/ci/runtime-lock.json',
+                     'scripts/ci/hosted-tests.py', 'scripts/ci/tests/test_policy.py', 'Steno/ContentView.swift'):
+            with self.subTest(path=path):
+                outputs, required = self.outcome(path)
+                self.assertFalse(required['native-swift'])
+                cpp = 'success' if required['native-cpp'] else 'skipped'
+                results = ('skipped', 'success', 'failure', 'cancelled', 'abandoned')
+                self.assertEqual(gate_passes(gate_command('security.yml'), [self.gate(outputs, swift, cpp) for swift in results]),
+                                 [True, False, False, False, False])
+
+    def test_the_scans_own_files_and_unknown_paths_still_run_it(self):
+        for paths in (('.github/workflows/security.yml',), ('scripts/ci/check-codeql-sources.py',), ('scripts/ci/check-sarif.py',),
+                      ('project.yml',), ('StenoKit/Package.swift',), ('scripts/ci/tools.sh',), ('unrecognized/file.txt',),
+                      ('Steno/ContentView.swift', 'unrecognized/file.txt'), ('README.md', 'project.yml')):
+            with self.subTest(paths=paths):
+                outputs, required = self.outcome(*paths)
+                self.assertTrue(required['native-swift'])
+                cpp = 'success' if required['native-cpp'] else 'skipped'
+                results = ('success', 'skipped', 'failure', 'cancelled', 'abandoned')
+                self.assertEqual(gate_passes(gate_command('security.yml'), [self.gate(outputs, swift, cpp) for swift in results]),
+                                 [True, False, False, False, False])
+
+    def test_a_release_cannot_sign_unless_the_swift_scan_passed_on_its_commit(self):
+        # Every pair of first and second try, and every selection the classifier could
+        # report by mistake. Only a passing scan lets the gate, and so signing, go ahead.
+        cases, expected = [], []
+        for outputs in possible_classifications():
+            for swift, second in itertools.product(RESULTS, RESULTS):
+                cpp = 'success' if outputs['cpp_scan_required'] == 'true' else 'skipped'
+                cases.append(self.gate(outputs, swift, cpp, second, event='workflow_dispatch'))
+                full = (outputs['scope'], outputs['swift_scan_required'], outputs['cpp_scan_required']) == ('full', 'true', 'true')
+                expected.append(full and (swift, second) in {('success', 'skipped'), ('abandoned', 'success')})
+        self.assertEqual(gate_passes(gate_command('security.yml'), cases), expected)
+        for path, (release, protected) in self.releases.items():
+            with self.subTest(workflow=path):
+                self.assertEqual(signing_errors(release, self.security, protected), [])
+                for job, change in ((protected, {'needs': ['preflight', 'validate']}), (protected, {'if': 'always()'}),
+                                    ('security', {'if': 'inputs.scan'}), ('security', {'uses': 'owner/other/.github/workflows/security.yml@main'}),
+                                    ('preflight', {'steps': []})):
+                    self.assertTrue(signing_errors({**release, job: {**release[job], **change}}, self.security, protected), (job, change))
+                moved = {**self.security, 'native-swift': {'steps': [{'uses': 'actions/checkout@x', 'with': {'ref': 'main'}}]}}
+                self.assertTrue(signing_errors(release, moved, protected))
+        # The run's commit, which the scan checks out, must be the commit being released.
+        released, other = 'a' * 40, 'b' * 40
+        GUARD.validate_identity('1.2.0', released, released, 'refs/heads/main', 'true')
+        with self.assertRaises(ValueError):
+            GUARD.validate_identity('1.2.0', released, other, 'refs/heads/main', 'true')
 
 
 # A gate skipped by its own condition reports success to required checks, so
