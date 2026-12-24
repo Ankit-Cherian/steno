@@ -929,30 +929,6 @@ class GateDiagnosticTests(unittest.TestCase):
         self.assertIn("invalid runtime receipt", result.stderr)
         self.assertNotIn("unexpected-later-check", result.stdout)
 
-    def test_split_stages_run_exactly_their_own_suite_once(self):
-        # Scoring runs beside the preview build, so it must never start the timed matrix.
-        self.assertEqual(self.run_gate(0, 0, stage="fast").returncode, 0)
-        scoring = self.run_gate(17, 0, stage="scoring")
-        self.assertEqual(scoring.returncode, 0, scoring.stdout + scoring.stderr)
-        self.assertIn("unexpected-later-check", scoring.stdout)
-        self.assertNotIn("protocol-called", scoring.stdout)
-        protocol = self.run_gate(17, 0, stage="protocol")
-        self.assertEqual(protocol.returncode, 17, protocol.stdout + protocol.stderr)
-        self.assertEqual(protocol.stdout.count("diagnostic-called"), 1)
-        self.assertNotIn("unexpected-later-check", protocol.stdout)
-        self.assertEqual((self.root / "output/completed-stages.txt").read_text(), "fast\nscoring\n")
-        for stage in ("scoring", "slow"):
-            again = self.run_gate(0, 0, stage=stage)
-            self.assertNotEqual(again.returncode, 0)
-            self.assertIn("already ran", again.stderr)
-
-    def test_split_stages_require_a_completed_fast_stage(self):
-        for stage in ("protocol", "scoring"):
-            result = self.run_gate(0, 0, stage=stage)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("completed fast stage", result.stderr)
-            self.assertNotIn("-called", result.stdout)
-
     def test_configuring_runs_the_build_script_only_up_to_the_first_compile(self):
         shutil.copyfile(CI / "configure-native-build.sh", self.scripts / "ci/configure-native-build.sh")
         cmake = self.root / "commands/cmake"
@@ -972,28 +948,6 @@ class GateDiagnosticTests(unittest.TestCase):
         build.write_text("set -e\ncmake -S source -B build\ncmake --build build\n")
         (self.root / "broken").touch()
         self.assertNotEqual(run().returncode, 0)
-
-    def test_preview_and_scoring_must_both_pass(self):
-        shutil.copyfile(CI / "preview-with-scoring.sh", self.scripts / "ci/preview-with-scoring.sh")
-        output = self.root / "evidence"
-        command = ["bash", str(self.scripts / "ci/preview-with-scoring.sh"), str(self.runtime), str(output)]
-        missing = subprocess.run(command, capture_output=True, text=True)
-        self.assertNotEqual(missing.returncode, 0)
-        output.mkdir()
-        for preview, scoring in ((0, 0), (3, 0), (0, 4), (3, 4)):
-            with self.subTest(preview=preview, scoring=scoring):
-                # Each waits for the other, so this passes only when they run at the same time.
-                meet = lambda own, other: (f"touch {self.root}/{own}\nfor _ in $(seq 100); do [ -e {self.root}/{other} ] && break; "
-                                           f"sleep 0.05; done\n[ -e {self.root}/{other} ] || exit 9\n")
-                (self.scripts / "release-dmg.sh").write_text(meet("p", "s") + f"echo \"preview $*\"\nexit {preview}\n")
-                (self.scripts / "ci/runtime-checks.sh").write_text(meet("s", "p") + f"echo \"checks $*\"\nexit {scoring}\n")
-                result = subprocess.run(command, capture_output=True, text=True)
-                self.assertEqual(result.returncode == 0, preview == scoring == 0, result.stdout)
-                self.assertIn("preview --unsigned-preview", result.stdout)
-                self.assertIn("checks --stage scoring --backend cpu ", result.stdout)
-                self.assertIn(f"exit status: {preview}. Prompt scoring exit status: {scoring}.", result.stdout)
-                for name in ("p", "s"):
-                    (self.root / name).unlink()
 
     def test_slow_stage_requires_a_completed_fast_stage(self):
         missing = self.run_gate(0, 0, stage="slow")
@@ -1026,7 +980,7 @@ class GateDiagnosticTests(unittest.TestCase):
     def test_unknown_stage_is_rejected_before_work(self):
         result = self.run_gate(0, 0, stage="smoke")
         self.assertEqual(result.returncode, 2)
-        self.assertIn("--stage must be all, fast, protocol, scoring or slow", result.stderr)
+        self.assertIn("--stage must be all, fast or slow", result.stderr)
         self.assertFalse((self.root / "output").exists())
 
     def test_passing_protocol_does_not_run_diagnostic(self):

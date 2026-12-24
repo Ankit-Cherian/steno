@@ -96,8 +96,6 @@ If the protocol suite fails, the runtime lane keeps that failure and checks the 
 
 The public benchmark is a **single-fixture smoke regression**, not a general recognition-accuracy score or a comparison against the previous release. It compares raw recognition against Steno's cleanup pipeline on that fixture. The existing broader benchmark manifest and release evaluation remain separate requirements for relevant changes. Some historical fixtures are local-only and are deliberately not uploaded by CI.
 
-Prompt scoring runs beside the preview build, because it has no time limits and packaging never rebuilds the libraries it reads. `scripts/ci/preview-with-scoring.sh` waits for both and fails if either fails. The protocol matrix has the short deadlines above and uses the helper that packaging relinks, so it still runs alone afterwards. Locally, `--stage slow` runs both suites one after the other.
-
 The normal package suite includes opt-in runtime integration tests. CI activates the retained-helper contract explicitly in the native lane, on generated silence and on the public speech sample, and also streams that sample through the Swift live-transcription client to one final transcript. There it sets `STENO_TEST_REQUIRE_RETAINED_HELPER=1`, so a request answered by the command-line fallback instead of the real helper fails the check. Ordinary package-test success alone is not proof that a real model or helper executed. Real microphone behavior, actual editor insertion, permissions, supported media applications, native Metal inference, and macOS 13 acceptance remain in the [release checklist](release/1.0-checklist.md).
 
 ## Contributor experience

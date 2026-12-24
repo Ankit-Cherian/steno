@@ -84,7 +84,6 @@ RULES = {
         'scripts/ci/diagnose-runtime-inference.py',
         'scripts/ci/diagnose-vad-runtime.py',
         'scripts/ci/prepare-runtime.sh',
-        'scripts/ci/preview-with-scoring.sh',
         # The preview's packaging script calls this one.
         'scripts/ci/release-guard.py',
         'scripts/ci/runtime-checks.sh',

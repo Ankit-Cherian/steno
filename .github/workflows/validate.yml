@@ -162,7 +162,7 @@ jobs:
           bash scripts/ci/tools.sh xcodegen
           echo "$GITHUB_WORKSPACE/build/ci-tools/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
           bash scripts/ci/prepare-runtime.sh
-      # The preview is built before the protocol matrix so it is available sooner.
+      # The preview is built before the slow suites so it is available sooner.
       # The gate still requires every step, including the slow suites, to pass.
       - name: Native runtime build and contracts
         run: bash scripts/ci/runtime-checks.sh --stage fast --backend cpu --root "$GITHUB_WORKSPACE/vendor/whisper.cpp" --output "$GITHUB_WORKSPACE/build/ci/runtime"
@@ -170,14 +170,14 @@ jobs:
         env:
           STENO_WHISPER_BUILD_DIR: ${{ github.workspace }}/build/ci/runtime/build-steno
         run: bash scripts/ci/benchmark.sh
-      - name: Build self-contained preview DMG without release credentials, beside prompt scoring
+      - name: Build self-contained preview DMG without release credentials
         env:
           STENO_BUNDLED_WHISPER_ROOT: ${{ github.workspace }}/vendor/whisper.cpp
           STENO_BUNDLED_WHISPER_BUILD_DIR: ${{ github.workspace }}/build/ci/runtime/build-steno
           STENO_BUNDLED_MODEL_PATH: ${{ github.workspace }}/vendor/whisper.cpp/models/ggml-small.en.bin
           STENO_BUNDLED_VAD_MODEL_PATH: ${{ github.workspace }}/vendor/whisper.cpp/models/ggml-silero-v6.2.0.bin
           STENO_DIST_DIR: ${{ github.workspace }}/build/ci/distribution
-        run: bash scripts/ci/preview-with-scoring.sh "$GITHUB_WORKSPACE/vendor/whisper.cpp" "$GITHUB_WORKSPACE/build/ci/runtime"
+        run: bash scripts/release-dmg.sh --unsigned-preview
       - name: Upload preview for manual testing
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -188,9 +188,8 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           path: build/ci/distribution/*-preview.dmg
-      # The matrix has its own time limits, so nothing else runs beside it.
-      - name: Native protocol matrix
-        run: bash scripts/ci/runtime-checks.sh --stage protocol --backend cpu --root "$GITHUB_WORKSPACE/vendor/whisper.cpp" --output "$GITHUB_WORKSPACE/build/ci/runtime"
+      - name: Native protocol matrix and prompt scoring
+        run: bash scripts/ci/runtime-checks.sh --stage slow --backend cpu --root "$GITHUB_WORKSPACE/vendor/whisper.cpp" --output "$GITHUB_WORKSPACE/build/ci/runtime"
       - name: Upload runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

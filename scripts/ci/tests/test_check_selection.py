@@ -859,12 +859,12 @@ class GateWiringTests(unittest.TestCase):
              "      - name: Build Swift app for analysis\n        if: needs.changes.outputs.swift_scan_required == 'true'\n"),
             ('security.yml', 'changes', '      - name: Build C++ runtime for analysis\n',
              "      - name: Build C++ runtime for analysis\n        if: github.event_name != 'pull_request'\n"),
-            ('validate.yml', 'changes', '      - name: Native protocol matrix\n',
-             "      - name: Native protocol matrix\n        if: needs.changes.outputs.scope == 'full'\n"),
-            ('validate.yml', 'changes', '      - name: Native protocol matrix\n',
-             '      - name: Native protocol matrix\n        continue-on-error: true\n'),
-            ('validate.yml', 'changes', '      - name: Native protocol matrix\n',
-             '      - name: Native protocol matrix\n        env:\n          SKIP: ${{ needs.changes.outputs.runtime_required }}\n'),
+            ('validate.yml', 'changes', '      - name: Native protocol matrix and prompt scoring\n',
+             "      - name: Native protocol matrix and prompt scoring\n        if: needs.changes.outputs.scope == 'full'\n"),
+            ('validate.yml', 'changes', '      - name: Native protocol matrix and prompt scoring\n',
+             '      - name: Native protocol matrix and prompt scoring\n        continue-on-error: true\n'),
+            ('validate.yml', 'changes', '      - name: Native protocol matrix and prompt scoring\n',
+             '      - name: Native protocol matrix and prompt scoring\n        env:\n          SKIP: ${{ needs.changes.outputs.runtime_required }}\n'),
             ('security.yml', 'changes', '    name: CodeQL (c-cpp)\n', '    name: CodeQL (c-cpp)\n    continue-on-error: true\n'),
         ]
         for path, classifier, old, new in mutations:
