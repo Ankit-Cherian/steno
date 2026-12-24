@@ -9,6 +9,7 @@ files that the build had to compile.
 import argparse
 import json
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import zipfile
@@ -43,7 +44,10 @@ def expected_cpp(root, build):
     expected = {'runtime-helper/steno_whisper_runtime.cpp'}
     for entry in json.loads((build / 'compile_commands.json').read_text()):
         source = Path(entry['file'])
-        output = Path(entry['directory']) / entry['output']
+        # The compiler's own -o is relative to the entry's directory. CMake's
+        # 'output' field is not: it starts at the top of the build.
+        command = shlex.split(entry['command'])
+        output = Path(entry['directory']) / command[command.index('-o') + 1]
         # Objective-C is outside CodeQL's C and C++ analysis. A target that this
         # build does not need has an entry but no object.
         if source.suffix in C_SUFFIXES and output.is_file():

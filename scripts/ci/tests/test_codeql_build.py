@@ -134,10 +134,15 @@ class ScannedSourcesTests(Fixture):
         self.build.mkdir(parents=True)
         entries = []
         for name, built in (('main.cpp', True), ('quants.c', True), ('metal.m', True), ('unused.cpp', False)):
+            # As CMake writes it for a target in a subdirectory: the command runs
+            # there, and 'output' starts at the top of the build.
             source = self.write(f'vendor/source/{name}')
+            (self.build / 'src/library.dir').mkdir(parents=True, exist_ok=True)
             if built:
-                (self.build / f'{name}.o').write_text('')
-            entries.append({'directory': str(self.build), 'file': str(source), 'output': f'{name}.o'})
+                (self.build / f'src/library.dir/{name}.o').write_text('')
+            entries.append({'directory': str(self.build / 'src'), 'file': str(source),
+                            'command': f'/usr/bin/cc -O3 -o library.dir/{name}.o -c {source}',
+                            'output': f'src/library.dir/{name}.o'})
         (self.build / 'compile_commands.json').write_text(json.dumps(entries))
 
     def check(self, language, sources, databases=None):
