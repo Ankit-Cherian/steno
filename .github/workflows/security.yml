@@ -167,6 +167,9 @@ jobs:
       security-events: write
     env: &cpp-env
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      # CMake reads this once, when it first configures. The source check below
+      # needs the list of compiled files it writes.
+      CMAKE_EXPORT_COMPILE_COMMANDS: 'ON'
     steps: &cpp-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -184,16 +187,18 @@ jobs:
           ref: 764482c3175d9c3bc6089c1ec84df7d1b9537d83
           path: vendor/whisper.cpp
           persist-credentials: false
+      # CMake's compiler probes contain no project source, and the tracer makes each
+      # one slow. The traced build below reuses them and compiles every file.
+      - name: Configure the native build before tracing
+        run: bash scripts/ci/configure-native-build.sh
       - uses: github/codeql-action/init@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
         with:
           languages: c-cpp
           build-mode: manual
           queries: security-extended
       # Trace the whole build. Tracing only the compilers still read every file but
-      # lost a finding. CMake's compile list is for the source check below.
+      # lost a finding.
       - name: Build C++ runtime for analysis
-        env:
-          CMAKE_EXPORT_COMPILE_COMMANDS: 'ON'
         run: bash scripts/build-whisper-runtime-helper.sh
       - id: analyze
         uses: github/codeql-action/analyze@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4

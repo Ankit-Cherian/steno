@@ -264,7 +264,14 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertNotIn('native', workflow['jobs'])
         builds = {job: [step.get('run', '') for step in workflow['jobs'][job]['steps']] for job in ('native-swift', 'native-cpp')}
         self.assertTrue(any('xcodebuild build' in run for run in builds['native-swift']))
-        self.assertTrue(any('build-whisper-runtime-helper.sh' in run for run in builds['native-cpp']))
+        # CMake may configure before tracing starts. The complete build comes after it.
+        cpp = workflow['jobs']['native-cpp']
+        helper = 'bash scripts/build-whisper-runtime-helper.sh'
+        position = next(index for index, step in enumerate(cpp['steps'])
+                        if str(step.get('uses', '')).startswith('github/codeql-action/init@'))
+        native = [(index > position, run) for index, run in enumerate(builds['native-cpp']) if 'native-build' in run or helper in run]
+        self.assertEqual(native, [(False, 'bash scripts/ci/configure-native-build.sh'), (True, helper)])
+        self.assertEqual(cpp['env']['CMAKE_EXPORT_COMPILE_COMMANDS'], 'ON')
         # The tracer must see the whole build. Tracing only the compilers kept every
         # file in the scan but dropped a finding, so nothing may turn it off.
         for job in ('native-swift', 'native-cpp'):
