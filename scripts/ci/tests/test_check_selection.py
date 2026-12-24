@@ -311,9 +311,20 @@ class StaticSelectionTests(unittest.TestCase):
 # Runs a gate script once per environment in one shell, each in a subshell
 # where `set -e` applies, and prints one exit status per line.
 HARNESS = 'set +e\nwhile IFS= read -r assignments; do\n  ( eval "$assignments"; set -e; eval "$GATE_SCRIPT" ) >/dev/null 2>&1\n  echo "$?"\ndone\n'
-# 'abandoned' is what GitHub reports for a job that no machine ever picked up.
+# 'abandoned' is what GitHub reports for a job that no machine picked up, or whose machine was lost.
 RESULTS = ('success', 'failure', 'skipped', 'cancelled', 'abandoned')
 EVENTS = ('pull_request', 'push', 'workflow_dispatch', 'schedule', 'merge_group')
+# Every macOS job has one second try, with its own result.
+FIRST = {'validate.yml': {'MACOS_15': 'Package and hosted tests (macos-15)', 'MACOS_26': 'Package and hosted tests (macos-26)',
+                          'RUNTIME': 'Runtime and distribution preview'},
+         'security.yml': {'SWIFT': 'CodeQL (swift)', 'CPP': 'CodeQL (c-cpp)'}}
+SECOND = "${{ !cancelled() && needs.%s.result == 'abandoned' }}"
+
+
+def ci_case(**values):
+    return {**dict(SCOPE='full', RUNTIME_REQUIRED='true', EVENT_NAME='pull_request', SCOPE_RESULT='success', POLICY_RESULT='success',
+                   MACOS_15_RESULT='success', MACOS_15_SECOND='skipped', MACOS_26_RESULT='success', MACOS_26_SECOND='skipped',
+                   RUNTIME_RESULT='success', RUNTIME_SECOND='skipped'), **values}
 
 
 def gate_command(path):
@@ -341,8 +352,7 @@ def possible_classifications():
 class GateTests(unittest.TestCase):
     def test_harness_matches_a_separate_shell(self):
         command = gate_command('validate.yml')
-        cases = [dict(SCOPE=scope, RUNTIME_REQUIRED=flag, EVENT_NAME='pull_request', SCOPE_RESULT='success', POLICY_RESULT='success',
-                      MACOS_RESULT='success', RUNTIME_RESULT=runtime)
+        cases = [ci_case(SCOPE=scope, RUNTIME_REQUIRED=flag, RUNTIME_RESULT=runtime)
                  for scope, flag, runtime in itertools.product(('docs', 'full'), ('true', 'false'), ('success', 'skipped'))]
         separate = [subprocess.run(['bash', '-e', '-c', command], env={**os.environ, **case}, capture_output=True).returncode == 0
                     for case in cases]
@@ -352,19 +362,39 @@ class GateTests(unittest.TestCase):
     def test_ci_gate_matches_an_independent_oracle(self):
         allowed = {'pull_request': {('docs', 'false'), ('full', 'false'), ('full', 'true')}}
         cases, expected = [], []
-        for scope, flag, event, policy, macos, runtime in itertools.product(
-                ('docs', 'full', '', 'other'), ('true', 'false', '', 'other'), EVENTS, RESULTS, RESULTS, RESULTS):
-            cases.append(dict(SCOPE=scope, RUNTIME_REQUIRED=flag, EVENT_NAME=event, SCOPE_RESULT='success', POLICY_RESULT=policy,
-                              MACOS_RESULT=macos, RUNTIME_RESULT=runtime))
+        for scope, flag, event, policy, (older, newer), runtime in itertools.product(
+                ('docs', 'full', '', 'other'), ('true', 'false', '', 'other'), EVENTS, RESULTS,
+                [('success', 'success'), ('skipped', 'skipped'), ('failure', 'success'), ('success', 'failure'),
+                 ('abandoned', 'success')], RESULTS):
+            cases.append(ci_case(SCOPE=scope, RUNTIME_REQUIRED=flag, EVENT_NAME=event, POLICY_RESULT=policy,
+                                 MACOS_15_RESULT=older, MACOS_26_RESULT=newer, RUNTIME_RESULT=runtime))
             expected.append(policy == 'success' and (scope, flag) in allowed.get(event, {('full', 'true')})
-                            and macos == {'docs': 'skipped', 'full': 'success'}[scope]
+                            and older == newer == {'docs': 'skipped', 'full': 'success'}[scope]
                             and runtime == {'true': 'success', 'false': 'skipped'}[flag])
         self.assertEqual(gate_passes(gate_command('validate.yml'), cases), expected)
+
+    def test_a_second_try_counts_only_after_a_job_without_a_machine(self):
+        for path, base in (('validate.yml', ci_case()), ('security.yml', self.security_case())):
+            cases, expected = [], []
+            for name in FIRST[path]:
+                for first, second in itertools.product((*RESULTS, 'other', ''), repeat=2):
+                    cases.append(dict(base, **{f'{name}_RESULT': first, f'{name}_SECOND': second}))
+                    expected.append((first, second) in {('success', 'skipped'), ('abandoned', 'success')})
+            with self.subTest(workflow=path):
+                self.assertEqual(gate_passes(gate_command(path), cases), expected)
+        # One system's second try cannot stand in for the other's failure.
+        dropped = dict(MACOS_15_RESULT='abandoned', MACOS_15_SECOND='success')
+        self.assertEqual(gate_passes(gate_command('validate.yml'), [
+            ci_case(**dropped), ci_case(**dropped, MACOS_26_RESULT='failure'),
+            ci_case(MACOS_15_RESULT='abandoned', MACOS_26_SECOND='success'),
+            ci_case(SCOPE='docs', RUNTIME_REQUIRED='false', RUNTIME_RESULT='skipped', MACOS_26_RESULT='skipped', **dropped),
+        ]), [True, False, False, False])
 
     def security_case(self, **values):
         case = dict(SCOPE='full', SWIFT_REQUIRED='true', CPP_REQUIRED='true', EVENT_NAME='push',
                     SCOPE_RESULT='success', ACTIONS_RESULT='success', REVIEW_SOURCES_RESULT='success',
-                    DEPENDENCY_RESULT='skipped', SWIFT_RESULT='success', CPP_RESULT='success')
+                    DEPENDENCY_RESULT='skipped', SWIFT_RESULT='success', SWIFT_SECOND='skipped',
+                    CPP_RESULT='success', CPP_SECOND='skipped')
         case.update(values)
         return case
 
@@ -392,24 +422,25 @@ class GateTests(unittest.TestCase):
         self.assertEqual(gate_passes(gate_command('security.yml'), cases), expected)
 
     def test_gates_block_and_explain_a_job_without_a_result(self):
-        validate = dict(SCOPE='full', RUNTIME_REQUIRED='true', EVENT_NAME='push', SCOPE_RESULT='success', POLICY_RESULT='success',
-                        MACOS_RESULT='success', RUNTIME_RESULT='success')
+        validate = ci_case(EVENT_NAME='push')
         security = self.security_case(EVENT_NAME='push')
-        phrases = {'abandoned': 'GitHub never provided a machine', 'cancelled': 'was stopped before it finished'}
-        for path, base, jobs in (
-                ('validate.yml', validate, {'MACOS_RESULT': 'Package and hosted tests', 'RUNTIME_RESULT': 'Runtime and distribution preview'}),
-                ('security.yml', security, {'SWIFT_RESULT': 'CodeQL (swift)', 'CPP_RESULT': 'CodeQL (c-cpp)'})):
+        phrases = {'abandoned': 'GitHub never provided a machine, or lost it', 'cancelled': 'was stopped before it finished'}
+        for path, base in (('validate.yml', validate), ('security.yml', security)):
             def run(case):
                 return subprocess.run(['bash', '-e', '-c', gate_command(path)], capture_output=True, text=True,
-                                      env={'PATH': os.environ['PATH'], **case})
+                                      env={'PATH': os.environ['PATH'], 'GITHUB_SERVER_URL': 'https://github.com', 'GITHUB_REPOSITORY': 'owner/repo',
+                                           'GITHUB_RUN_ID': '7', 'GITHUB_RUN_ATTEMPT': '2', **case})
             passed = run(base)
             self.assertEqual((passed.returncode, passed.stdout), (0, ''), path)
-            for variable, job in jobs.items():
-                for result in RESULTS[1:]:
-                    with self.subTest(workflow=path, job=job, result=result):
-                        blocked = run(dict(base, **{variable: result}))
+            for name, job in FIRST[path].items():
+                for result, second in [(result, 'skipped') for result in RESULTS[1:]] + [('abandoned', 'abandoned'), ('abandoned', 'cancelled')]:
+                    with self.subTest(workflow=path, job=job, result=result, second=second):
+                        blocked = run(dict(base, **{f'{name}_RESULT': result, f'{name}_SECOND': second}))
+                        result = result if second == 'skipped' else second
                         self.assertNotEqual(blocked.returncode, 0)
                         lines = blocked.stdout.splitlines()
+                        if second == 'cancelled':
+                            self.assertTrue(lines.pop(0).startswith('::warning '))
                         if result in phrases:
                             self.assertEqual(len(lines), 1)
                             self.assertTrue(lines[0].startswith('::error '))
@@ -417,15 +448,23 @@ class GateTests(unittest.TestCase):
                             self.assertIn(phrases[result], lines[0])
                         else:
                             self.assertEqual(lines, [])
+                # A second try never passes quietly, because our own tests could have crashed the Mac.
+                for second, status in (('success', 0), ('failure', 1)):
+                    with self.subTest(workflow=path, job=job, second=second):
+                        used = run(dict(base, **{f'{name}_RESULT': 'abandoned', f'{name}_SECOND': second}))
+                        self.assertEqual(used.returncode, status)
+                        self.assertEqual(len(used.stdout.splitlines()), 1)
+                        self.assertTrue(used.stdout.startswith('::warning '))
+                        self.assertIn(f'::{job}: GitHub never provided a Mac, or lost it partway', used.stdout)
+                        self.assertIn('https://github.com/owner/repo/actions/runs/7/attempts/2', used.stdout)
 
     def test_named_failures(self):
         ci = gate_command('validate.yml')
-        base = dict(SCOPE='full', RUNTIME_REQUIRED='true', EVENT_NAME='pull_request', SCOPE_RESULT='success', POLICY_RESULT='success',
-                    MACOS_RESULT='success', RUNTIME_RESULT='success')
+        base = ci_case()
         failing = [dict(base, RUNTIME_RESULT=result) for result in ('skipped', 'cancelled', 'failure')]
         failing += [dict(base, RUNTIME_REQUIRED='false', RUNTIME_RESULT='success'),
                     dict(base, EVENT_NAME='push', RUNTIME_REQUIRED='false', RUNTIME_RESULT='skipped'),
-                    dict(base, SCOPE='docs', MACOS_RESULT='skipped')]
+                    dict(base, SCOPE='docs', MACOS_15_RESULT='skipped', MACOS_26_RESULT='skipped')]
         self.assertEqual(gate_passes(ci, [base] + failing), [True] + [False] * len(failing))
         security = gate_command('security.yml')
         failing = [self.security_case(EVENT_NAME='workflow_dispatch', CPP_REQUIRED='false', CPP_RESULT='skipped'),
@@ -446,6 +485,8 @@ class GateTests(unittest.TestCase):
             return outputs[match.group(2)] == match.group(3)
         if condition == "github.event_name == 'pull_request'":
             return event == 'pull_request'
+        if re.fullmatch(re.escape(SECOND).replace('%s', '[a-z0-9-]+'), condition):
+            return False  # Here every first try gets a machine.
         self.fail(f'unsupported job condition: {condition}')
 
     def test_job_conditions_agree_with_the_gates(self):
@@ -527,6 +568,12 @@ def gate_wiring_errors(workflow, classifier):
     for name in others:
         job = jobs[name]
         condition = job.get('if')
+        first = name.removesuffix('-second')
+        if first != name:
+            # The gate reads both results, so this is the one other condition it can judge.
+            if job.get('needs') != first or condition != SECOND % first:
+                errors.append(f'{name} must run only when {first} was abandoned')
+            condition = None
         # A job can also skip its work inside itself: a step condition, a value
         # read from another job, or an allowed failure would let it report
         # success without doing what the gate assumes.
@@ -558,12 +605,44 @@ def gate_wiring_errors(workflow, classifier):
 class GateWiringTests(unittest.TestCase):
     def test_macos_jobs_wait_only_for_the_classifier(self):
         # The policy job has no place before them; the gate requires it instead.
-        for path, names in (('validate.yml', ('macos', 'runtime')), ('security.yml', ('native-swift', 'native-cpp'))):
+        for path, names in (('validate.yml', ('macos-15', 'macos-26', 'runtime')), ('security.yml', ('native-swift', 'native-cpp'))):
             jobs = self.workflow(path)['jobs']
             self.assertNotIn('needs', jobs['changes'])
             for name in names:
                 self.assertEqual(jobs[name]['needs'], 'changes')
         self.assertNotIn('needs', self.workflow('validate.yml')['jobs']['policy'])
+
+    def test_every_second_try_is_the_same_job(self):
+        for path, names in (('validate.yml', {'macos-15', 'macos-26', 'runtime'}), ('security.yml', {'native-swift', 'native-cpp'})):
+            jobs = self.workflow(path)['jobs']
+            self.assertEqual({name for name, job in jobs.items() if job['runs-on'].startswith('macos') and not name.endswith('-second')}, names)
+            self.assertEqual({name for name in jobs if name.endswith('-second')}, {f'{name}-second' for name in names})
+            for name in names:
+                with self.subTest(workflow=path, job=name):
+                    first, second = dict(jobs[name]), dict(jobs[f'{name}-second'])
+                    self.assertEqual(second.pop('name'), f"{first.pop('name')}, second try")
+                    for job in (first, second):
+                        del job['if'], job['needs']
+                    self.assertEqual(second, first)
+
+    def test_a_full_run_never_asks_for_more_than_five_macs(self):
+        # GitHub's limit. A second try waits for its own first try to end.
+        first = [name for path in GATES for name, job in self.workflow(path)['jobs'].items()
+                 if job['runs-on'].startswith('macos') and job['needs'] == 'changes']
+        self.assertEqual(len(first), 5)
+
+    def test_both_systems_run_the_same_tests(self):
+        source = (ROOT / '.github/workflows/validate.yml').read_text()
+        jobs = POLICY.parse_workflow(source)['jobs']
+        self.assertEqual(json.loads(json.dumps(jobs['macos-15']).replace('macos-15', 'macos-26')), jobs['macos-26'])
+
+    def test_second_try_with_a_wider_condition_is_rejected(self):
+        for old, new in (("needs.runtime.result == 'abandoned'", "needs.runtime.result != 'success'"),
+                         ("needs.runtime.result == 'abandoned'", "needs.macos-15.result == 'abandoned'"),
+                         ("needs.runtime.result == 'abandoned'", "needs.runtime.result == 'failure'")):
+            with self.subTest(change=new):
+                workflow = self.workflow('validate.yml', [(old, new)])
+                self.assertIn('runtime-second must run only when runtime was abandoned', gate_wiring_errors(workflow, 'changes'))
 
     def workflow(self, path, replacements=()):
         source = (ROOT / '.github/workflows' / path).read_text()
@@ -584,15 +663,14 @@ class GateWiringTests(unittest.TestCase):
                 self.assertIn('gate must run with exactly if: always()', gate_wiring_errors(workflow, classifier))
 
     def test_job_missing_from_gate_needs_is_rejected(self):
-        validate = self.workflow('validate.yml', [('needs: [changes, policy, macos, runtime]', 'needs: [changes, macos, runtime]')])
+        validate = self.workflow('validate.yml', [('needs: [changes, policy, macos-15,', 'needs: [changes, macos-15,')])
         self.assertTrue(any('gate needs' in error for error in gate_wiring_errors(validate, 'changes')))
-        security = self.workflow('security.yml', [('needs: [changes, dependency-review, actions, review-sources, native-swift, native-cpp]',
-                                                   'needs: [changes, dependency-review, actions, review-sources, native-swift]')])
+        security = self.workflow('security.yml', [('native-swift, native-cpp, native-swift-second, native-cpp-second]', 'native-swift, native-cpp, native-swift-second]')])
         self.assertTrue(any('gate needs' in error for error in gate_wiring_errors(security, 'changes')))
 
     def test_result_variable_pointing_at_the_wrong_job_is_rejected(self):
-        validate = self.workflow('validate.yml', [('MACOS_RESULT: ${{ needs.macos.result }}', 'MACOS_RESULT: ${{ needs.runtime.result }}')])
-        self.assertTrue(any('macos result' in error for error in gate_wiring_errors(validate, 'changes')))
+        validate = self.workflow('validate.yml', [('MACOS_15_RESULT: ${{ needs.macos-15.result }}', 'MACOS_15_RESULT: ${{ needs.macos-26.result }}')])
+        self.assertTrue(any('macos-15 result' in error for error in gate_wiring_errors(validate, 'changes')))
         security = self.workflow('security.yml', [('CPP_RESULT: ${{ needs.native-cpp.result }}', 'CPP_RESULT: ${{ needs.native-swift.result }}')])
         self.assertTrue(any('native-cpp result' in error for error in gate_wiring_errors(security, 'changes')))
 

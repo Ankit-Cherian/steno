@@ -64,6 +64,24 @@ class WorkflowPolicyTests(unittest.TestCase):
             with self.subTest(declaration=declaration):
                 self.assert_rejected(VALID.replace('on:\n  pull_request:', declaration), 'forbidden workflow trigger')
 
+    def test_a_reused_job_body_is_checked_in_full(self):
+        steps = VALID.index('    steps:\n')
+        shared = VALID[:steps] + '    steps: &checks\n' + VALID[steps + len('    steps:\n'):]
+        reuse = '  again:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    steps: *checks\n'
+        self.assertEqual(POLICY.check_workflow(shared + reuse), [])
+        jobs = POLICY.parse_workflow(shared + reuse)['jobs']
+        self.assertEqual(jobs['again']['steps'], jobs['test']['steps'])
+        self.assertIsNot(jobs['again']['steps'], jobs['test']['steps'])
+        unpinned = POLICY.check_workflow((shared + reuse).replace('1' * 40, 'v4'))
+        self.assertEqual(sum('full commit SHA' in error for error in unpinned), 2)
+        for change in (reuse.replace('*checks', '*other'), reuse.replace('steps: *checks', 'env: *checks'),
+                       reuse.replace('timeout-minutes: 10', 'timeout-minutes: *checks'), reuse + '      - run: echo extra\n',
+                       reuse.replace('*checks', '&checks\n      - run: echo again')):
+            with self.subTest(change=change):
+                self.assertNotEqual(POLICY.check_workflow(shared + change), [])
+        # An alias cannot come before its anchor.
+        self.assertNotEqual(POLICY.check_workflow(shared.replace('jobs:\n', 'jobs:\n' + reuse)), [])
+
     def test_workflow_run_is_not_privileged_pr_escape_hatch(self):
         self.assert_rejected(VALID.replace('pull_request:', 'workflow_run:'), 'forbidden workflow trigger')
 
@@ -316,7 +334,9 @@ class WorkflowPolicyTests(unittest.TestCase):
                     self.assertEqual(result.returncode, status)
             for name, job in jobs.items():
                 if job['runs-on'] != 'ubuntu-24.04':
-                    self.assertEqual(job['needs'], 'changes', name)
+                    first = name.removesuffix('-second')
+                    self.assertEqual(job['needs'], 'changes' if first == name else first, name)
+                    self.assertEqual(jobs[first]['needs'], 'changes', name)
 
     def test_runtime_job_uploads_preview_before_slow_suites_and_runs_both_stages(self):
         workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())
@@ -345,8 +365,7 @@ class WorkflowPolicyTests(unittest.TestCase):
                          '${{ github.workspace }}/StenoKit/.build')
 
     def test_hosted_tests_build_once_and_run_through_the_shard_guard(self):
-        job = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())['jobs']['macos']
-        self.assertEqual(job['strategy']['matrix']['os'], ['macos-15', 'macos-26'])
+        job = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())['jobs']['macos-15']
         steps = [step.get('run', '') for step in job['steps']]
         runs = '\n'.join(steps)
         # Every test starts after both builds, and nothing else compiles the app.

@@ -78,19 +78,15 @@ jobs:
           sha256sum --check SHA256SUMS
           test "$(find . -type f | wc -l)" -eq 2
 
-  macos:
+  macos-15:
     needs: changes
     if: needs.changes.outputs.scope == 'full'
-    name: Package and hosted tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Package and hosted tests (macos-15)
+    runs-on: macos-15
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    env:
+    env: &tests-env
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-    steps:
+    steps: &tests-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -125,7 +121,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: tests-${{ matrix.os }}-${{ github.sha }}
+          name: tests-${{ github.job }}-${{ github.sha }}
           retention-days: 14
           path: |
             build/ci/*.log
@@ -134,20 +130,29 @@ jobs:
             build/ci/hosted/*.xcresult
             build/ci/renders/
 
+  macos-26:
+    needs: changes
+    if: needs.changes.outputs.scope == 'full'
+    name: Package and hosted tests (macos-26)
+    runs-on: macos-26
+    timeout-minutes: 45
+    env: *tests-env
+    steps: *tests-steps
+
   runtime:
     needs: changes
     if: needs.changes.outputs.runtime_required == 'true'
     name: Runtime and distribution preview
     runs-on: macos-15
     timeout-minutes: 75
-    env:
+    env: &runtime-env
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       GGML_METAL_DEVICES: '0'
       STENO_TEST_WHISPER_THREADS: '3'
       # The package's default build directory, which the preview's bundled-runtime
       # test also uses, so the job compiles the Swift package once.
       STENO_SWIFT_SCRATCH_PATH: ${{ github.workspace }}/StenoKit/.build
-    steps:
+    steps: &runtime-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -196,10 +201,40 @@ jobs:
             build/ci/benchmark/*.json
             build/ci/benchmark/*.md
 
+  # One second try for each macOS job, only when GitHub reports the first as
+  # "abandoned": no machine picked it up, or the machine was lost. A job that
+  # passed, failed or was stopped keeps its result. The steps are the same ones.
+  macos-15-second:
+    needs: macos-15
+    if: ${{ !cancelled() && needs.macos-15.result == 'abandoned' }}
+    name: Package and hosted tests (macos-15), second try
+    runs-on: macos-15
+    timeout-minutes: 45
+    env: *tests-env
+    steps: *tests-steps
+
+  macos-26-second:
+    needs: macos-26
+    if: ${{ !cancelled() && needs.macos-26.result == 'abandoned' }}
+    name: Package and hosted tests (macos-26), second try
+    runs-on: macos-26
+    timeout-minutes: 45
+    env: *tests-env
+    steps: *tests-steps
+
+  runtime-second:
+    needs: runtime
+    if: ${{ !cancelled() && needs.runtime.result == 'abandoned' }}
+    name: Runtime and distribution preview, second try
+    runs-on: macos-15
+    timeout-minutes: 75
+    env: *runtime-env
+    steps: *runtime-steps
+
   gate:
     name: CI Gate
     if: always()
-    needs: [changes, policy, macos, runtime]
+    needs: [changes, policy, macos-15, macos-26, runtime, macos-15-second, macos-26-second, runtime-second]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -210,19 +245,35 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           SCOPE_RESULT: ${{ needs.changes.result }}
           POLICY_RESULT: ${{ needs.policy.result }}
-          MACOS_RESULT: ${{ needs.macos.result }}
+          MACOS_15_RESULT: ${{ needs.macos-15.result }}
+          MACOS_15_SECOND: ${{ needs.macos-15-second.result }}
+          MACOS_26_RESULT: ${{ needs.macos-26.result }}
+          MACOS_26_SECOND: ${{ needs.macos-26-second.result }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
+          RUNTIME_SECOND: ${{ needs.runtime-second.result }}
         run: |
+          # A second try counts only after "abandoned". Any other pair fails.
+          outcome() {
+            if [ "$2" = skipped ]; then echo "$1"
+            elif [ "$1" = abandoned ]; then echo "$2"
+            else echo "unexpected second try"; fi
+          }
+          macos_15="$(outcome "$MACOS_15_RESULT" "$MACOS_15_SECOND")"
+          macos_26="$(outcome "$MACOS_26_RESULT" "$MACOS_26_SECOND")"
+          runtime="$(outcome "$RUNTIME_RESULT" "$RUNTIME_SECOND")"
           # Say why when a job has no result. This only prints; the checks below decide.
-          # GitHub reports a job that no machine ever picked up as "abandoned".
           explain() {
-            case "$2" in
-              abandoned) echo "::error title=No Mac available::$1: GitHub never provided a machine for at least one job, so its checks did not run. That is not a test failure and not a pass. Re-run the failed jobs." ;;
-              cancelled) echo "::error title=Stopped early::$1: at least one job was stopped before it finished, by its time limit or a cancelled run. That is not a pass." ;;
+            if [ "$2" = abandoned ] && [ "$3" != abandoned ]; then
+              echo "::warning title=Second try used::$1: GitHub never provided a Mac, or lost it partway, so its checks started again. If a Mac was lost, our own tests may be the cause. Look at the first try in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+            fi
+            case "$3" in
+              abandoned) echo "::error title=No Mac available::$1: GitHub never provided a machine, or lost it, on both tries, so its checks did not finish. That is not a test failure and not a pass. Re-run the failed jobs." ;;
+              cancelled) echo "::error title=Stopped early::$1: it was stopped before it finished, by its time limit or a cancelled run. That is not a pass." ;;
             esac
           }
-          explain "Package and hosted tests" "$MACOS_RESULT"
-          explain "Runtime and distribution preview" "$RUNTIME_RESULT"
+          explain "Package and hosted tests (macos-15)" "$MACOS_15_RESULT" "$macos_15"
+          explain "Package and hosted tests (macos-26)" "$MACOS_26_RESULT" "$macos_26"
+          explain "Runtime and distribution preview" "$RUNTIME_RESULT" "$runtime"
           test "$SCOPE_RESULT" = success
           test "$POLICY_RESULT" = success
           case "$SCOPE" in docs|full) ;; *) exit 1 ;; esac
@@ -240,5 +291,6 @@ jobs:
             macos_expected=success
           fi
           if [ "$RUNTIME_REQUIRED" = true ]; then runtime_expected=success; else runtime_expected=skipped; fi
-          test "$MACOS_RESULT" = "$macos_expected"
-          test "$RUNTIME_RESULT" = "$runtime_expected"
+          test "$macos_15" = "$macos_expected"
+          test "$macos_26" = "$macos_expected"
+          test "$runtime" = "$runtime_expected"
