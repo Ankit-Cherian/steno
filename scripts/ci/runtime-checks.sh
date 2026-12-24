@@ -13,17 +13,18 @@ while [[ $# -gt 0 ]]; do
     --output) OUTPUT="${2:?--output requires a path}"; shift 2 ;;
     --backend) BACKEND="${2:?--backend requires cpu or metal}"; shift 2 ;;
     --verify-receipt) RECEIPT="${2:?--verify-receipt requires a path}"; shift 2 ;;
-    --stage) STAGE="${2:?--stage requires all, fast or slow}"; shift 2 ;;
+    --stage) STAGE="${2:?--stage requires all, fast, protocol, scoring or slow}"; shift 2 ;;
     *) echo "Usage: $0 [--root PATH] [--backend cpu|metal] [--stage all|fast] --output NEW_DIRECTORY
-       $0 [--root PATH] [--backend cpu|metal] --stage slow --output FAST_STAGE_OUTPUT
+       $0 [--root PATH] [--backend cpu|metal] --stage protocol|scoring|slow --output FAST_STAGE_OUTPUT
        $0 [--backend cpu|metal] --verify-receipt RECEIPT_JSON" >&2; exit 2 ;;
   esac
 done
-# The fast stage builds the runtime and runs the short contract checks; the slow
-# stage runs the protocol matrix and prompt scoring against that same build.
+# The fast stage builds the runtime and runs the short contract checks. The
+# protocol matrix and prompt scoring then run against that same build, either
+# as two stages in any order or together as the slow stage.
 case "$STAGE" in
-  all|fast|slow) ;;
-  *) echo "Error: --stage must be all, fast or slow" >&2; exit 2 ;;
+  all|fast|protocol|scoring|slow) ;;
+  *) echo "Error: --stage must be all, fast, protocol, scoring or slow" >&2; exit 2 ;;
 esac
 case "$BACKEND" in
   cpu) export GGML_METAL_DEVICES=0 ;;
@@ -98,11 +99,14 @@ if any(x.is_symlink() for x in [p, *p.parents]):
     raise SystemExit("Error: runtime check output must not contain symlinks")
 if p == runtime or runtime in p.parents or p in runtime.parents:
     raise SystemExit("Error: runtime check output must not overlap runtime sources")
-if stage == "slow":
+later = {"protocol": ["protocol"], "scoring": ["scoring"], "slow": ["protocol", "scoring"]}
+if stage in later:
     stages = p / "completed-stages.txt"
     completed = stages.read_text().split() if stages.is_file() and not stages.is_symlink() else []
-    if completed != ["fast"]:
-        raise SystemExit("Error: the slow stage requires the output of a completed fast stage")
+    if completed[:1] != ["fast"]:
+        raise SystemExit(f"Error: the {stage} stage requires the output of a completed fast stage")
+    if set(completed) & set(later[stage]):
+        raise SystemExit(f"Error: the {stage} stage already ran against this output")
 else:
     if p.exists():
         raise SystemExit("Error: runtime check output must be a new directory")
@@ -162,7 +166,7 @@ PY
   echo fast > "$OUTPUT/completed-stages.txt"
 }
 
-run_slow_checks() {
+run_protocol_checks() {
   if run_check helper-protocol bash "$ROOT_DIR/scripts/test-whisper-runtime-helper-v2.sh" \
     --vad-model "$STENO_TEST_WHISPER_VAD" --receipt "$OUTPUT/helper-protocol.json"; then
     :
@@ -182,18 +186,25 @@ run_slow_checks() {
     exit "$protocol_status"
   fi
   verify_receipt "$OUTPUT/helper-protocol.json" | tee "$OUTPUT/backend-verification.log"
-  run_check prompt-scoring bash "$ROOT_DIR/scripts/test-whisper-prompt-scoring.sh"
-  echo slow >> "$OUTPUT/completed-stages.txt"
+  echo protocol >> "$OUTPUT/completed-stages.txt"
 }
 
-if [[ "$STAGE" != slow ]]; then
-  run_fast_checks
-fi
+run_scoring_checks() {
+  run_check prompt-scoring bash "$ROOT_DIR/scripts/test-whisper-prompt-scoring.sh"
+  echo scoring >> "$OUTPUT/completed-stages.txt"
+}
+
+case "$STAGE" in all|fast) run_fast_checks ;; esac
 if [[ "$STAGE" == fast ]]; then
-  echo "Fast native runtime checks passed with $BACKEND inference. Run --stage slow with the same output to finish."
+  echo "Fast native runtime checks passed with $BACKEND inference. Run the later stages with the same output to finish."
   exit 0
 fi
-run_slow_checks
+case "$STAGE" in all|slow|protocol) run_protocol_checks ;; esac
+case "$STAGE" in all|slow|scoring) run_scoring_checks ;; esac
+if [[ "$STAGE" == protocol || "$STAGE" == scoring ]]; then
+  echo "The $STAGE stage passed with $BACKEND inference. Evidence: $OUTPUT"
+  exit 0
+fi
 echo "All native runtime checks passed with $BACKEND inference. Evidence: $OUTPUT"
 if [[ "$BACKEND" == cpu ]]; then
   echo "CPU checks do not qualify production Metal performance or manual app acceptance."

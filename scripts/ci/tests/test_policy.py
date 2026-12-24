@@ -345,7 +345,7 @@ class WorkflowPolicyTests(unittest.TestCase):
                     self.assertEqual(job['needs'], 'changes' if first == name else first, name)
                     self.assertEqual(jobs[first]['needs'], 'changes', name)
 
-    def test_runtime_job_uploads_preview_before_slow_suites_and_runs_both_stages(self):
+    def test_runtime_job_uploads_preview_before_the_matrix_and_runs_every_stage(self):
         workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())
         steps = workflow['jobs']['runtime']['steps']
         runs = [step.get('run', '') for step in steps]
@@ -355,15 +355,17 @@ class WorkflowPolicyTests(unittest.TestCase):
             return matches[0]
         fast = position('runtime-checks.sh --stage fast ')
         benchmark = position('scripts/ci/benchmark.sh')
-        preview = position('release-dmg.sh --unsigned-preview')
+        preview = position('scripts/ci/preview-with-scoring.sh ')
         upload = next(index for index, step in enumerate(steps)
                       if step.get('name') == 'Upload preview for manual testing')
-        slow = position('runtime-checks.sh --stage slow ')
-        self.assertEqual(sorted([fast, benchmark, preview, upload, slow]), [fast, benchmark, preview, upload, slow])
-        # Both stages share one output directory and neither can be skipped by its own condition.
+        protocol = position('runtime-checks.sh --stage protocol ')
+        self.assertEqual(sorted([fast, benchmark, preview, upload, protocol]), [fast, benchmark, preview, upload, protocol])
+        # Every stage shares one output directory and none can be skipped by its own condition.
         output = '--output "$GITHUB_WORKSPACE/build/ci/runtime"'
-        for index in (fast, slow):
+        self.assertTrue(runs[preview].endswith(' "$GITHUB_WORKSPACE/build/ci/runtime"'))
+        for index in (fast, protocol):
             self.assertIn(output, runs[index])
+        for index in (fast, preview, protocol):
             self.assertNotIn('if', steps[index])
             self.assertNotIn('continue-on-error', steps[index])
         self.assertEqual(sum('runtime-checks.sh' in run for run in runs), 2)
