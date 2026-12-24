@@ -35,6 +35,12 @@ jobs:
       swift_scan_required: ${{ steps.changes.outputs.swift_scan_required }}
       cpp_scan_required: ${{ steps.changes.outputs.cpp_scan_required }}
     steps:
+      # Standard runners are free only while the repository is public. If it is ever
+      # made private, stop here, before any macOS job can start and cost money.
+      - name: Refuse to run where runners are billed
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+        run: test "$PRIVATE" != true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -103,9 +109,9 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    env:
+    env: &swift-env
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-    steps:
+    steps: &swift-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -138,10 +144,15 @@ jobs:
             -configuration Debug -destination 'generic/platform=macOS' \
             -derivedDataPath build/codeql-swift \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO
-      - uses: github/codeql-action/analyze@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
+      - id: analyze
+        uses: github/codeql-action/analyze@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
         with:
           category: /language:swift
           output: build/codeql-results
+      - name: Require every app and package source in the scan
+        env:
+          DATABASES: ${{ steps.analyze.outputs.db-locations }}
+        run: python3 scripts/ci/check-codeql-sources.py --language swift --databases "$DATABASES"
       - name: Block high and critical findings
         run: python3 scripts/ci/check-sarif.py --directory build/codeql-results --category /language:swift
 
@@ -154,9 +165,12 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    env:
+    env: &cpp-env
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-    steps:
+      # CMake reads this once, when it first configures. The source check below
+      # needs the list of compiled files it writes.
+      CMAKE_EXPORT_COMPILE_COMMANDS: 'ON'
+    steps: &cpp-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -173,26 +187,64 @@ jobs:
           ref: 764482c3175d9c3bc6089c1ec84df7d1b9537d83
           path: vendor/whisper.cpp
           persist-credentials: false
+      # CMake's compiler probes contain no project source, and the tracer makes each
+      # one slow. The traced build below reuses them and compiles every file.
+      - name: Configure the native build before tracing
+        run: bash scripts/ci/configure-native-build.sh
       - uses: github/codeql-action/init@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
         with:
           languages: c-cpp
           build-mode: manual
           queries: security-extended
+      # Trace the whole build. Tracing only the compilers still read every file but
+      # lost a finding.
       - name: Build C++ runtime for analysis
         run: bash scripts/build-whisper-runtime-helper.sh
-      - uses: github/codeql-action/analyze@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
+      - id: analyze
+        uses: github/codeql-action/analyze@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
         with:
           category: /language:c-cpp
           output: build/codeql-results
+      - name: Require every compiled native source in the scan
+        env:
+          DATABASES: ${{ steps.analyze.outputs.db-locations }}
+        run: python3 scripts/ci/check-codeql-sources.py --language cpp --databases "$DATABASES" --build vendor/whisper.cpp/build-steno
       - name: Block high and critical findings
         run: |
           python3 scripts/ci/check-sarif.py --directory build/codeql-results --category /language:c-cpp \
             --reviewed-dispositions scripts/ci/reviewed-findings.json --source-root .
 
+  # One second try for each macOS job, only when GitHub reports the first as
+  # "abandoned": no machine picked it up, or the machine was lost. A job that
+  # passed, failed or was stopped keeps its result. The steps are the same ones.
+  native-swift-second:
+    needs: native-swift
+    if: ${{ !cancelled() && needs.native-swift.result == 'abandoned' }}
+    name: CodeQL (swift), second try
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
+    env: *swift-env
+    steps: *swift-steps
+
+  native-cpp-second:
+    needs: native-cpp
+    if: ${{ !cancelled() && needs.native-cpp.result == 'abandoned' }}
+    name: CodeQL (c-cpp), second try
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
+    env: *cpp-env
+    steps: *cpp-steps
+
   gate:
     name: Security Gate
     if: always()
-    needs: [changes, dependency-review, actions, review-sources, native-swift, native-cpp]
+    needs: [changes, dependency-review, actions, review-sources, native-swift, native-cpp, native-swift-second, native-cpp-second]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -206,9 +258,31 @@ jobs:
           ACTIONS_RESULT: ${{ needs.actions.result }}
           REVIEW_SOURCES_RESULT: ${{ needs.review-sources.result }}
           SWIFT_RESULT: ${{ needs.native-swift.result }}
+          SWIFT_SECOND: ${{ needs.native-swift-second.result }}
           CPP_RESULT: ${{ needs.native-cpp.result }}
+          CPP_SECOND: ${{ needs.native-cpp-second.result }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
+          # A second try counts only after "abandoned". Any other pair fails.
+          outcome() {
+            if [ "$2" = skipped ]; then echo "$1"
+            elif [ "$1" = abandoned ]; then echo "$2"
+            else echo "unexpected second try"; fi
+          }
+          swift="$(outcome "$SWIFT_RESULT" "$SWIFT_SECOND")"
+          cpp="$(outcome "$CPP_RESULT" "$CPP_SECOND")"
+          # Say why when a job has no result. This only prints; the checks below decide.
+          explain() {
+            if [ "$2" = abandoned ] && [ "$3" != abandoned ]; then
+              echo "::warning title=Second try used::$1: GitHub never provided a Mac, or lost it partway, so its checks started again. If a Mac was lost, our own tests may be the cause. Look at the first try in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+            fi
+            case "$3" in
+              abandoned) echo "::error title=No Mac available::$1: GitHub never provided a machine, or lost it, on both tries, so its checks did not finish. That is not a test failure and not a pass. Re-run the failed jobs." ;;
+              cancelled) echo "::error title=Stopped early::$1: it was stopped before it finished, by its time limit or a cancelled run. That is not a pass." ;;
+            esac
+          }
+          explain "CodeQL (swift)" "$SWIFT_RESULT" "$swift"
+          explain "CodeQL (c-cpp)" "$CPP_RESULT" "$cpp"
           test "$ACTIONS_RESULT" = success
           test "$SCOPE_RESULT" = success
           test "$REVIEW_SOURCES_RESULT" = success
@@ -231,5 +305,5 @@ jobs:
           fi
           if [ "$SWIFT_REQUIRED" = true ]; then swift_expected=success; else swift_expected=skipped; fi
           if [ "$CPP_REQUIRED" = true ]; then cpp_expected=success; else cpp_expected=skipped; fi
-          test "$SWIFT_RESULT" = "$swift_expected"
-          test "$CPP_RESULT" = "$cpp_expected"
+          test "$swift" = "$swift_expected"
+          test "$cpp" = "$cpp_expected"

@@ -3,12 +3,14 @@
 
 This is intentionally a restricted YAML reader, not a general YAML implementation
 or a replacement for actionlint/CodeQL. Unsupported structural syntax fails closed:
-block maps/sequences and scalar flow lists are supported; aliases, tags, duplicate
-keys, flow maps (except {}), and multiline quoted scalars are not. Keep workflow
-structure explicit so security checks cannot silently miss YAML indirection.
+block maps/sequences and scalar flow lists are supported; tags, merge keys, duplicate
+keys, flow maps (except {}), and multiline quoted scalars are not. One form of
+indirection is: a job's whole env or steps may carry an anchor, and a later job may
+reuse it for the same key. It is expanded here, so every check sees the full job.
 """
 
 import argparse
+import copy
 import json
 from pathlib import Path
 import re
@@ -105,6 +107,7 @@ def parse_workflow(source):
         tokens.append((indent, text, number, body))
 
     position = 0
+    anchors = {}
 
     def read(depth):
         nonlocal position
@@ -131,6 +134,20 @@ def parse_workflow(source):
             key = scalar(match.group(1))
             if key in result:
                 raise PolicyError(f"line {number}: duplicate key {key}")
+            nested = position < len(tokens) and tokens[position][0] > depth
+            shared = re.fullmatch(r'([&*])([a-z-]+)', match.group(2)) if depth == 4 and key in ('env', 'steps') else None
+            if shared:
+                sign, name = shared.groups()
+                if sign == '&':
+                    if not nested or name in anchors:
+                        raise PolicyError(f"line {number}: anchor {name} must mark one block, once")
+                    result[key] = read(tokens[position][0])
+                    anchors[name] = (key, result[key])
+                elif nested or anchors.get(name, (None,))[0] != key:
+                    raise PolicyError(f"line {number}: alias {name} must reuse an earlier job's {key}")
+                else:
+                    result[key] = copy.deepcopy(anchors[name][1])
+                continue
             value = body if body is not None else scalar(match.group(2))
             if position < len(tokens) and tokens[position][0] > depth:
                 if value is not None:

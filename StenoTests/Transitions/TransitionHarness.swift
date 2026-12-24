@@ -608,7 +608,9 @@ enum TransitionFixtures {
 
     static func entry(_ text: String, minutesAgo: Double = 0, status: InsertionStatus = .inserted, id: UUID = UUID(),
                       raw: String? = nil, original: String? = nil) -> TranscriptEntry {
-        var entry = TranscriptEntry(id: id, createdAt: Date().addingTimeInterval(-minutesAgo * 60), appBundleID: "com.example.preview",
+        // Relative examples must stay on the same day even when the suite runs just after midnight.
+        let noon = Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 60 * 60)
+        var entry = TranscriptEntry(id: id, createdAt: noon.addingTimeInterval(-minutesAgo * 60), appBundleID: "com.example.preview",
                                     rawText: raw ?? text, cleanText: text, durationMS: 12_000, audioURL: nil, insertionStatus: status)
         entry.originalCleanText = original
         return entry

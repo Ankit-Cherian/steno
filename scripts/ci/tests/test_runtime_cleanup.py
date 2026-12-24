@@ -929,6 +929,26 @@ class GateDiagnosticTests(unittest.TestCase):
         self.assertIn("invalid runtime receipt", result.stderr)
         self.assertNotIn("unexpected-later-check", result.stdout)
 
+    def test_configuring_runs_the_build_script_only_up_to_the_first_compile(self):
+        shutil.copyfile(CI / "configure-native-build.sh", self.scripts / "ci/configure-native-build.sh")
+        cmake = self.root / "commands/cmake"
+        cmake.write_text(f'#!/bin/sh\necho "real-cmake $*" >> {self.root}/calls\n[ ! -e {self.root}/broken ]\n')
+        cmake.chmod(0o755)
+        build = self.scripts / "build-whisper-runtime-helper.sh"
+        run = lambda: subprocess.run(["bash", str(self.scripts / "ci/configure-native-build.sh")],
+                                     env=self.environment, capture_output=True, text=True)
+        build.write_text("set -e\ncmake -S source -B build\ncmake --build build\necho compiled\n")
+        result = run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("compiled\n", result.stdout.replace("Nothing was compiled.\n", ""))
+        self.assertEqual((self.root / "calls").read_text(), "real-cmake -S source -B build\n")
+        # A build script that finishes, or a configuration that fails, is an error.
+        build.write_text("set -e\ncmake -S source -B build\n")
+        self.assertNotEqual(run().returncode, 0)
+        build.write_text("set -e\ncmake -S source -B build\ncmake --build build\n")
+        (self.root / "broken").touch()
+        self.assertNotEqual(run().returncode, 0)
+
     def test_slow_stage_requires_a_completed_fast_stage(self):
         missing = self.run_gate(0, 0, stage="slow")
         self.assertNotEqual(missing.returncode, 0)

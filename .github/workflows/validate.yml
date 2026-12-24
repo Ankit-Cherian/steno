@@ -11,14 +11,22 @@ defaults:
     shell: bash
 
 jobs:
-  policy:
-    name: Workflow and release contracts
+  # Only this seconds-long job comes before the macOS jobs. The policy job runs
+  # beside them, and the gate still requires it.
+  changes:
+    name: Classify validation scope
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     outputs:
       scope: ${{ steps.changes.outputs.scope }}
       runtime_required: ${{ steps.changes.outputs.runtime_required }}
     steps:
+      # Standard runners are free only while the repository is public. If it is ever
+      # made private, stop here, before any macOS job can start and cost money.
+      - name: Refuse to run where runners are billed
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+        run: test "$PRIVATE" != true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -26,6 +34,16 @@ jobs:
       - name: Classify changed files
         id: changes
         run: python3 scripts/ci/select-checks.py
+
+  policy:
+    name: Workflow and release contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - name: Validate automation policy and regression tests
         run: |
           test -z "$(git ls-files 'Steno.xcodeproj/*')" || { echo 'Xcode project must remain generated and untracked.' >&2; exit 1; }
@@ -60,20 +78,15 @@ jobs:
           sha256sum --check SHA256SUMS
           test "$(find . -type f | wc -l)" -eq 2
 
-  macos:
-    needs: policy
-    if: needs.policy.outputs.scope == 'full'
-    name: Package and hosted tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  macos-15:
+    needs: changes
+    if: needs.changes.outputs.scope == 'full'
+    name: Package and hosted tests (macos-15)
+    runs-on: macos-15
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    env:
+    env: &tests-env
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      TEST_RUNNER_STENO_UI_RENDER_OUTPUT: ${{ github.workspace }}/build/ci/renders/app
-    steps:
+    steps: &tests-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -84,55 +97,62 @@ jobs:
           swift --version
           bash scripts/ci/tools.sh xcodegen
           build/ci-tools/xcodegen/xcodegen/bin/xcodegen generate
+      # Compiles everything the test steps below run. The tests start only after
+      # both builds have finished.
+      - name: Build package tests, macOS app and hosted tests
+        run: bash scripts/ci/build-tests.sh
       - name: Package tests with coverage
         run: |
-          mkdir -p build/ci
-          swift test --package-path StenoKit --enable-code-coverage 2>&1 | tee build/ci/package-tests.log
+          swift test --package-path StenoKit --enable-code-coverage --disable-index-store 2>&1 | tee build/ci/package-tests.log
           swift test --package-path StenoKit --show-codecov-path > build/ci/coverage-path.txt
           cp "$(cat build/ci/coverage-path.txt)" build/ci/package-coverage.json
       - name: Native prompt verification policy
         run: bash scripts/test-whisper-prompt-verification.sh
       - name: Native window recovery policy
         run: bash scripts/test-whisper-window-recovery.sh
-      - name: Build macOS app
-        run: |
-          xcodebuild build -project Steno.xcodeproj -scheme Steno \
-            -configuration Debug -destination 'platform=macOS' -derivedDataPath build/ci/DerivedData \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/ci/app-build.log
+      # Several test hosts share this runner, because the tests mostly wait. The
+      # script fails unless every declared test ran exactly once and passed.
       - name: Hosted tests and production-view renders
         run: |
-          xcodebuild test -project Steno.xcodeproj -scheme Steno \
-            -configuration Debug -destination 'platform=macOS' \
-            -derivedDataPath build/ci/DerivedData \
-            -resultBundlePath build/ci/HostedTests.xcresult \
-            -enableCodeCoverage YES CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/ci/hosted-tests.log
+          python3 scripts/ci/hosted-tests.py --xctestrun-directory build/ci/DerivedData/Build/Products \
+            --output build/ci/hosted --renders build/ci/renders/app
           test -s build/ci/renders/app/render-matrix.csv
       - name: Upload test evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: tests-${{ matrix.os }}-${{ github.sha }}
+          name: tests-${{ github.job }}-${{ github.sha }}
           retention-days: 14
           path: |
             build/ci/*.log
             build/ci/package-coverage.json
-            build/ci/HostedTests.xcresult
+            build/ci/hosted/*.log
+            build/ci/hosted/*.xcresult
             build/ci/renders/
 
+  macos-26:
+    needs: changes
+    if: needs.changes.outputs.scope == 'full'
+    name: Package and hosted tests (macos-26)
+    runs-on: macos-26
+    timeout-minutes: 45
+    env: *tests-env
+    steps: *tests-steps
+
   runtime:
-    needs: policy
-    if: needs.policy.outputs.runtime_required == 'true'
+    needs: changes
+    if: needs.changes.outputs.runtime_required == 'true'
     name: Runtime and distribution preview
     runs-on: macos-15
     timeout-minutes: 75
-    env:
+    env: &runtime-env
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       GGML_METAL_DEVICES: '0'
       STENO_TEST_WHISPER_THREADS: '3'
       # The package's default build directory, which the preview's bundled-runtime
       # test also uses, so the job compiles the Swift package once.
       STENO_SWIFT_SCRATCH_PATH: ${{ github.workspace }}/StenoKit/.build
-    steps:
+    steps: &runtime-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -162,6 +182,8 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: unsigned-preview-arm64-${{ github.sha }}
+          # A Mac lost after this step leaves its upload behind for the second try.
+          overwrite: true
           retention-days: 7
           if-no-files-found: error
           compression-level: 0
@@ -173,6 +195,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: runtime-evidence-${{ github.sha }}
+          overwrite: true
           retention-days: 14
           path: |
             build/ci/runtime/*.json
@@ -181,22 +204,80 @@ jobs:
             build/ci/benchmark/*.json
             build/ci/benchmark/*.md
 
+  # One second try for each macOS job, only when GitHub reports the first as
+  # "abandoned": no machine picked it up, or the machine was lost. A job that
+  # passed, failed or was stopped keeps its result. The steps are the same ones.
+  macos-15-second:
+    needs: macos-15
+    if: ${{ !cancelled() && needs.macos-15.result == 'abandoned' }}
+    name: Package and hosted tests (macos-15), second try
+    runs-on: macos-15
+    timeout-minutes: 45
+    env: *tests-env
+    steps: *tests-steps
+
+  macos-26-second:
+    needs: macos-26
+    if: ${{ !cancelled() && needs.macos-26.result == 'abandoned' }}
+    name: Package and hosted tests (macos-26), second try
+    runs-on: macos-26
+    timeout-minutes: 45
+    env: *tests-env
+    steps: *tests-steps
+
+  runtime-second:
+    needs: runtime
+    if: ${{ !cancelled() && needs.runtime.result == 'abandoned' }}
+    name: Runtime and distribution preview, second try
+    runs-on: macos-15
+    timeout-minutes: 75
+    env: *runtime-env
+    steps: *runtime-steps
+
   gate:
     name: CI Gate
     if: always()
-    needs: [policy, macos, runtime]
+    needs: [changes, policy, macos-15, macos-26, runtime, macos-15-second, macos-26-second, runtime-second]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every validation job to succeed
         env:
-          SCOPE: ${{ needs.policy.outputs.scope }}
-          RUNTIME_REQUIRED: ${{ needs.policy.outputs.runtime_required }}
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          RUNTIME_REQUIRED: ${{ needs.changes.outputs.runtime_required }}
           EVENT_NAME: ${{ github.event_name }}
+          SCOPE_RESULT: ${{ needs.changes.result }}
           POLICY_RESULT: ${{ needs.policy.result }}
-          MACOS_RESULT: ${{ needs.macos.result }}
+          MACOS_15_RESULT: ${{ needs.macos-15.result }}
+          MACOS_15_SECOND: ${{ needs.macos-15-second.result }}
+          MACOS_26_RESULT: ${{ needs.macos-26.result }}
+          MACOS_26_SECOND: ${{ needs.macos-26-second.result }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
+          RUNTIME_SECOND: ${{ needs.runtime-second.result }}
         run: |
+          # A second try counts only after "abandoned". Any other pair fails.
+          outcome() {
+            if [ "$2" = skipped ]; then echo "$1"
+            elif [ "$1" = abandoned ]; then echo "$2"
+            else echo "unexpected second try"; fi
+          }
+          macos_15="$(outcome "$MACOS_15_RESULT" "$MACOS_15_SECOND")"
+          macos_26="$(outcome "$MACOS_26_RESULT" "$MACOS_26_SECOND")"
+          runtime="$(outcome "$RUNTIME_RESULT" "$RUNTIME_SECOND")"
+          # Say why when a job has no result. This only prints; the checks below decide.
+          explain() {
+            if [ "$2" = abandoned ] && [ "$3" != abandoned ]; then
+              echo "::warning title=Second try used::$1: GitHub never provided a Mac, or lost it partway, so its checks started again. If a Mac was lost, our own tests may be the cause. Look at the first try in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+            fi
+            case "$3" in
+              abandoned) echo "::error title=No Mac available::$1: GitHub never provided a machine, or lost it, on both tries, so its checks did not finish. That is not a test failure and not a pass. Re-run the failed jobs." ;;
+              cancelled) echo "::error title=Stopped early::$1: it was stopped before it finished, by its time limit or a cancelled run. That is not a pass." ;;
+            esac
+          }
+          explain "Package and hosted tests (macos-15)" "$MACOS_15_RESULT" "$macos_15"
+          explain "Package and hosted tests (macos-26)" "$MACOS_26_RESULT" "$macos_26"
+          explain "Runtime and distribution preview" "$RUNTIME_RESULT" "$runtime"
+          test "$SCOPE_RESULT" = success
           test "$POLICY_RESULT" = success
           case "$SCOPE" in docs|full) ;; *) exit 1 ;; esac
           case "$RUNTIME_REQUIRED" in true|false) ;; *) exit 1 ;; esac
@@ -213,5 +294,6 @@ jobs:
             macos_expected=success
           fi
           if [ "$RUNTIME_REQUIRED" = true ]; then runtime_expected=success; else runtime_expected=skipped; fi
-          test "$MACOS_RESULT" = "$macos_expected"
-          test "$RUNTIME_RESULT" = "$runtime_expected"
+          test "$macos_15" = "$macos_expected"
+          test "$macos_26" = "$macos_expected"
+          test "$runtime" = "$runtime_expected"

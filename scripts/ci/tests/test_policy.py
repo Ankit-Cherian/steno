@@ -64,6 +64,24 @@ class WorkflowPolicyTests(unittest.TestCase):
             with self.subTest(declaration=declaration):
                 self.assert_rejected(VALID.replace('on:\n  pull_request:', declaration), 'forbidden workflow trigger')
 
+    def test_a_reused_job_body_is_checked_in_full(self):
+        steps = VALID.index('    steps:\n')
+        shared = VALID[:steps] + '    steps: &checks\n' + VALID[steps + len('    steps:\n'):]
+        reuse = '  again:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    steps: *checks\n'
+        self.assertEqual(POLICY.check_workflow(shared + reuse), [])
+        jobs = POLICY.parse_workflow(shared + reuse)['jobs']
+        self.assertEqual(jobs['again']['steps'], jobs['test']['steps'])
+        self.assertIsNot(jobs['again']['steps'], jobs['test']['steps'])
+        unpinned = POLICY.check_workflow((shared + reuse).replace('1' * 40, 'v4'))
+        self.assertEqual(sum('full commit SHA' in error for error in unpinned), 2)
+        for change in (reuse.replace('*checks', '*other'), reuse.replace('steps: *checks', 'env: *checks'),
+                       reuse.replace('timeout-minutes: 10', 'timeout-minutes: *checks'), reuse + '      - run: echo extra\n',
+                       reuse.replace('*checks', '&checks\n      - run: echo again')):
+            with self.subTest(change=change):
+                self.assertNotEqual(POLICY.check_workflow(shared + change), [])
+        # An alias cannot come before its anchor.
+        self.assertNotEqual(POLICY.check_workflow(shared.replace('jobs:\n', 'jobs:\n' + reuse)), [])
+
     def test_workflow_run_is_not_privileged_pr_escape_hatch(self):
         self.assert_rejected(VALID.replace('pull_request:', 'workflow_run:'), 'forbidden workflow trigger')
 
@@ -246,7 +264,36 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertNotIn('native', workflow['jobs'])
         builds = {job: [step.get('run', '') for step in workflow['jobs'][job]['steps']] for job in ('native-swift', 'native-cpp')}
         self.assertTrue(any('xcodebuild build' in run for run in builds['native-swift']))
-        self.assertTrue(any('build-whisper-runtime-helper.sh' in run for run in builds['native-cpp']))
+        # CMake may configure before tracing starts. The complete build comes after it.
+        cpp = workflow['jobs']['native-cpp']
+        helper = 'bash scripts/build-whisper-runtime-helper.sh'
+        position = next(index for index, step in enumerate(cpp['steps'])
+                        if str(step.get('uses', '')).startswith('github/codeql-action/init@'))
+        native = [(index > position, run) for index, run in enumerate(builds['native-cpp']) if 'native-build' in run or helper in run]
+        self.assertEqual(native, [(False, 'bash scripts/ci/configure-native-build.sh'), (True, helper)])
+        self.assertEqual(cpp['env']['CMAKE_EXPORT_COMPILE_COMMANDS'], 'ON')
+        # The tracer must see the whole build. Tracing only the compilers kept every
+        # file in the scan but dropped a finding, so nothing may turn it off.
+        for job in ('native-swift', 'native-cpp'):
+            for step in workflow['jobs'][job]['steps']:
+                self.assertNotIn('DYLD_INSERT_LIBRARIES', str(step))
+                self.assertNotIn('SWIFT_EXEC', str(step))
+                self.assertNotIn('COMPILER_LAUNCHER', str(step))
+
+    def test_each_compiled_scan_proves_which_sources_it_read(self):
+        workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/security.yml').read_text())
+        for job, language, build in (('native-swift', 'swift', []), ('native-cpp', 'cpp', ['--build', 'vendor/whisper.cpp/build-steno'])):
+            with self.subTest(job=job):
+                steps = workflow['jobs'][job]['steps']
+                analyze = [index for index, step in enumerate(steps) if step.get('id') == 'analyze']
+                self.assertEqual(len(analyze), 1)
+                self.assertTrue(steps[analyze[0]]['uses'].startswith('github/codeql-action/analyze@'))
+                check = steps[analyze[0] + 1]
+                self.assertEqual(check['env'], {'DATABASES': '${{ steps.analyze.outputs.db-locations }}'})
+                command = check['run'].replace('"$DATABASES"', "'locations'")
+                for status in (0, 1):
+                    self.assertEqual(self.run_with_fake_python(command, status),
+                                     ['scripts/ci/check-codeql-sources.py', '--language', language, '--databases', 'locations', *build])
 
     def test_reviewed_sources_are_checked_on_every_event(self):
         workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/security.yml').read_text())
@@ -273,6 +320,31 @@ class WorkflowPolicyTests(unittest.TestCase):
                 self.assertEqual(concurrency['group'], prefix + "${{ github.event_name == 'pull_request' && "
                                  "format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}")
 
+    def test_no_job_can_use_a_billed_runner(self):
+        # Larger runners cost money even in a public repository.
+        source = (Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text()
+        for runner in ('macos-15-xlarge', 'macos-15-large', 'macos-latest-xlarge', 'ubuntu-24.04-16core', 'self-hosted'):
+            with self.subTest(runner=runner):
+                changed = source.replace('    runs-on: macos-15\n', f'    runs-on: {runner}\n', 1)
+                self.assertNotEqual(changed, source)
+                self.assertTrue(any('approved GitHub-hosted runner' in error for error in POLICY.check_workflow(changed)))
+
+    def test_a_private_repository_stops_before_any_macos_job(self):
+        # Standard runners are billed there. Every macOS job needs this one.
+        for path in ('validate.yml', 'security.yml'):
+            jobs = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows' / path).read_text())['jobs']
+            step = jobs['changes']['steps'][0]
+            self.assertEqual(step['env'], {'PRIVATE': '${{ github.event.repository.private }}'})
+            for private, status in (('true', 1), ('false', 0)):
+                with self.subTest(workflow=path, private=private):
+                    result = subprocess.run(['bash', '-e', '-c', step['run']], env={**os.environ, 'PRIVATE': private})
+                    self.assertEqual(result.returncode, status)
+            for name, job in jobs.items():
+                if job['runs-on'] != 'ubuntu-24.04':
+                    first = name.removesuffix('-second')
+                    self.assertEqual(job['needs'], 'changes' if first == name else first, name)
+                    self.assertEqual(jobs[first]['needs'], 'changes', name)
+
     def test_runtime_job_uploads_preview_before_slow_suites_and_runs_both_stages(self):
         workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())
         steps = workflow['jobs']['runtime']['steps']
@@ -298,6 +370,30 @@ class WorkflowPolicyTests(unittest.TestCase):
         # One Swift build: the package default, which the preview's bundled-runtime test also uses.
         self.assertEqual(workflow['jobs']['runtime']['env']['STENO_SWIFT_SCRATCH_PATH'],
                          '${{ github.workspace }}/StenoKit/.build')
+
+    def test_hosted_tests_build_once_and_run_through_the_shard_guard(self):
+        job = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())['jobs']['macos-15']
+        steps = [step.get('run', '') for step in job['steps']]
+        runs = '\n'.join(steps)
+        # Every test starts after both builds, and nothing else compiles the app.
+        build = steps.index('bash scripts/ci/build-tests.sh')
+        first_test = min(index for index, run in enumerate(steps) if 'swift test ' in run or 'hosted-tests.py' in run)
+        self.assertLess(build, first_test)
+        self.assertNotIn('xcodebuild build', runs)
+        script = (Path(__file__).parents[1] / 'build-tests.sh').read_text()
+        self.assertEqual(script.count('xcodebuild build-for-testing '), 1)
+        self.assertIn('-enableCodeCoverage YES', script)
+        # The same options as the build, and the whole package suite.
+        self.assertIn('swift build --package-path StenoKit --build-tests --enable-code-coverage --disable-index-store', script)
+        self.assertIn('swift test --package-path StenoKit --enable-code-coverage --disable-index-store 2>&1', runs)
+        self.assertNotIn('--filter', runs)
+        self.assertNotIn('--skip', runs)
+        self.assertEqual(runs.count('scripts/ci/hosted-tests.py '), 1)
+        self.assertNotIn('--no-coverage', runs)
+        # Every hosted run goes through the script that compares it with the sources.
+        for direct in ('xcodebuild test ', 'test-without-building', '-only-testing', '-skip-testing'):
+            self.assertNotIn(direct, runs)
+        self.assertIn('test -s build/ci/renders/app/render-matrix.csv', runs)
 
     def test_swift_analysis_resolves_packages_before_tracing_the_same_build(self):
         workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/security.yml').read_text())
