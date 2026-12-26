@@ -210,7 +210,9 @@ struct DayLineTransitionTests {
             let seen = rows()
             #expect(seen.count >= 10, "\(seen.count) rows at \(part)")
             let numbers = seen.compactMap { node in node.name.components(separatedBy: "Note number ").last?.split(separator: " ").first.flatMap { Int($0) } }
-            #expect(numbers == Array((numbers.first ?? 0)..<((numbers.first ?? 0) + numbers.count)), "\(numbers)")
+            let first: Int = numbers.first ?? 0
+            let unbroken: [Int] = Array(first..<(first + numbers.count))
+            #expect(numbers == unbroken, "\(numbers)")
         }
     }
 

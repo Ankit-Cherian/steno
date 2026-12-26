@@ -202,8 +202,13 @@ struct OverlayWindowTests {
                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
             for y in 0..<200 {
                 for x in 0..<40 {
-                    let noise = Double((x * 2 + y * 3) % 5) - 2, lift = lineHeight.map { (70..<70 + $0).contains(y) } == true ? 3.0 : 0
-                    let level = { (high: Double, low: Double) in CGFloat((high + (low - high) * Double(y) / 200 + noise + lift) / 255) }
+                    let noise = Double((x * 2 + y * 3) % 5) - 2
+                    let onLine = y >= 70 && y < 70 + (lineHeight ?? 0)
+                    let added: Double = noise + (onLine ? 3 : 0), depth: Double = Double(y) / 200
+                    let level = { (high: Double, low: Double) -> CGFloat in
+                        let value: Double = high + (low - high) * depth + added
+                        return CGFloat(value / 255)
+                    }
                     context.setFillColor(CGColor(srgbRed: level(31, 18), green: level(74, 40), blue: level(53, 29), alpha: 1))
                     context.fill(CGRect(x: x, y: 199 - y, width: 1, height: 1))
                 }

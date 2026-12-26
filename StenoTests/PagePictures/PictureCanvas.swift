@@ -264,7 +264,8 @@ enum PictureCanvas {
                 top.move(to: .zero)
                 for step in 0...240 {
                     let u = CGFloat(step) / 240
-                    let y = hill.height + hill.swing * (sin(u * 4.4 + hill.turn) + 0.35 * sin(u * 9.1 + hill.turn * 1.7))
+                    let wide: CGFloat = sin(u * 4.4 + hill.turn), narrow: CGFloat = sin(u * 9.1 + hill.turn * 1.7)
+                    let y: CGFloat = hill.height + hill.swing * (wide + 0.35 * narrow)
                     top.addLine(to: CGPoint(x: u * size.width, y: y * size.height))
                 }
                 top.addLine(to: CGPoint(x: size.width, y: 0))

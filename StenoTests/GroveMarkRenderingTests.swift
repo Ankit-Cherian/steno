@@ -79,8 +79,11 @@ struct GroveMarkRenderingTests {
             let box = BrandMark.box(inTile: BrandIconArtwork.tileRect(px: CGFloat(px)))
             let k = box.width / 100
             // On the rachis curve (nib 10,94, bend 30,30, tip 92,6) at t = 0.18.
-            let t: CGFloat = 0.18, u = 1 - t
-            let calamus = CGPoint(x: u * u * 10 + 2 * u * t * 30 + t * t * 92, y: u * u * 94 + 2 * u * t * 30 + t * t * 6)
+            let t: CGFloat = 0.18, u: CGFloat = 1 - t
+            let nib: CGFloat = u * u, bend: CGFloat = 2 * u * t, tip: CGFloat = t * t
+            let across: CGFloat = nib * 10 + bend * 30 + tip * 92
+            let down: CGFloat = nib * 94 + bend * 30 + tip * 6
+            let calamus = CGPoint(x: across, y: down)
             let at = CGPoint(x: box.minX + calamus.x * k, y: box.minY + calamus.y * k)
             #expect(BrandMark.shaft(in: box, cut: .full).contains(at))
             let probe = try #require(rep.colorAt(x: Int(at.x), y: Int(at.y))?.usingColorSpace(.sRGB))
