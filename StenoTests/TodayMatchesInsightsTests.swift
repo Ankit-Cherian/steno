@@ -101,7 +101,9 @@ struct TodayMatchesInsightsTests {
     func anyTextMatches() {
         let pieces = ["word", "well-known", "3.5", "1,000", "我们明天开会", "ありがとう", "สวัสดีครับ", "🎉", "—", "it’s", "a@b.com", "\n", "  ", "“quoted”", "…"]
         for seed in 0..<2_000 {
-            let text = (0..<(seed % 7)).map { pieces[(seed * 31 + $0 * 17 + seed / 7) % pieces.count] }.joined(separator: seed % 3 == 0 ? "" : " ")
+            let start: Int = seed * 31 + seed / 7
+            let words: [String] = (0..<(seed % 7)).map { (index: Int) -> String in pieces[(start + index * 17) % pieces.count] }
+            let text: String = words.joined(separator: seed % 3 == 0 ? "" : " ")
             for clean in [text, "", " \n"] {
                 let entry = TranscriptEntry(appBundleID: "com.apple.Notes", rawText: "raw words here", cleanText: clean, audioURL: nil, insertionStatus: .inserted)
                 #expect(UsageEvent.live(from: entry, captureDurationMS: 1_000, edits: []).finalWordCount == entry.wordCount)
