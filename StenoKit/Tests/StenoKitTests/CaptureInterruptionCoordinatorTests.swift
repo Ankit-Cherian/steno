@@ -46,6 +46,7 @@ func completeCaptureCarriesNoMessage() async throws {
 }
 
 private struct InterruptedCaptureFixture {
+    private let files: TestDirectory
     let audioURL: URL
     let coordinator: SessionCoordinator
     let history: HistoryStore
@@ -53,10 +54,8 @@ private struct InterruptedCaptureFixture {
     let transcribedURLs = URLLog()
 
     init(transcript: String, interruption: CaptureInterruption?) throws {
-        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("CaptureInterruption-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        audioURL = directory.appendingPathComponent("audio.wav")
+        files = try TestDirectory()
+        audioURL = files.url.appendingPathComponent("audio.wav")
         try Data().write(to: audioURL)
 
         let transcribedURLs = self.transcribedURLs
@@ -65,9 +64,7 @@ private struct InterruptedCaptureFixture {
             return RawTranscript(text: transcript, avgConfidence: 0.93)
         }
         let inserted = self.inserted
-        history = HistoryStore(
-            storageURL: directory.appendingPathComponent("history.json")
-        )
+        history = HistoryStore(storageURL: files.url.appendingPathComponent("history.json"))
         coordinator = SessionCoordinator(
             captureService: InterruptingCaptureService(audioURL: audioURL, interruption: interruption),
             transcriptionEngine: transcription,

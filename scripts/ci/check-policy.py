@@ -168,6 +168,55 @@ PINNED_ACTION = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-fA-F]{40}')
 ALLOWED_EVENTS = {'push', 'pull_request', 'merge_group', 'schedule', 'workflow_dispatch', 'workflow_call'}
 
 
+# Every job that may write to the repository, sign in to another service or use a
+# protected environment, with exactly what it may use. Any other job is read-only.
+SCAN_UPLOAD = (None, {'security-events'})
+PRIVILEGED = {
+    'security.yml': dict.fromkeys(('actions', 'native-swift', 'native-cpp', 'native-swift-second', 'native-cpp-second'), SCAN_UPLOAD),
+    'release.yml': {
+        'security': SCAN_UPLOAD,
+        'sign': ('release', {'id-token', 'attestations'}),
+        'draft': ('release-draft', {'contents'}),
+        'publish': ('release-publish', {'contents'}),
+    },
+    'publish-release.yml': {
+        'security': SCAN_UPLOAD,
+        'publish': ('release-publish', {'contents'}),
+    },
+    'release-rehearsal.yml': {
+        'rehearse': ('release', set()),
+    },
+    'recover-release.yml': {
+        'sign': ('release', {'id-token', 'attestations'}),
+        'draft': ('release-draft', {'contents'}),
+        'publish': ('release-publish', {'contents'}),
+    },
+}
+
+
+def check_privileges(name, source):
+    """Compare each job's write permissions, environment and secrets with PRIVILEGED."""
+    try:
+        jobs = parse_workflow(source).get('jobs')
+    except PolicyError:
+        return []  # check_workflow reports it.
+    errors = []
+    for job_name, job in (jobs.items() if isinstance(jobs, dict) else ()):
+        if not isinstance(job, dict):
+            continue
+        environment, allowed = PRIVILEGED.get(name, {}).get(job_name, (None, set()))
+        grant = job.get('permissions', {})
+        writes = {scope for scope, value in grant.items() if value == 'write'} if isinstance(grant, dict) else set()
+        if writes != allowed:
+            errors.append(f'{job_name}: write permissions {sorted(writes)} differ from the approved {sorted(allowed)}')
+        if job.get('environment') != environment:
+            errors.append(f'{job_name}: environment {job.get("environment")} differs from the approved {environment}')
+        # Only the approved signing environment holds secrets.
+        if environment != 'release' and re.search(r'\bsecrets\b', json.dumps(job)):
+            errors.append(f'{job_name}: only a job in the release environment may use secrets')
+    return errors
+
+
 def check_workflow(source):
     try:
         workflow = parse_workflow(source)
@@ -267,7 +316,8 @@ def main():
         return 1
     count = 0
     for path in paths:
-        for error in check_workflow(path.read_text()):
+        source = path.read_text()
+        for error in check_workflow(source) + check_privileges(path.name, source):
             print(f'{path}: {error}', file=sys.stderr)
             count += 1
     if count:

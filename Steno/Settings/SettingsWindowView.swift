@@ -50,7 +50,7 @@ struct SettingsView: View {
     /// An inset sidebar panel, the page on the plain ground, and the drafts bar, which stays on
     /// every page so Save Changes and Discard are always reachable.
     private var window: some View {
-        GroveSettingsContent(accent: controller.preferences.appearance.accent) {
+        GroveSettingsContent(color: controller.preferences.appearance.color) {
             HStack(spacing: 0) {
                 GroveSettingsSidebar(session: session, changedSections: changedSections)
                 VStack(spacing: 0) {
@@ -88,7 +88,10 @@ private struct SettingsPage: View {
                 preferences: draft,
                 hotkeyRegistrationMessage: controller.hotkeyRegistrationMessage,
                 pasteLastMessage: draft.wrappedValue.recording.pasteLastShortcut == controller.preferences.recording.pasteLastShortcut
-                    ? controller.pasteLastShortcutMessage : ""
+                    ? controller.pasteLastShortcutMessage : "",
+                escapeDiscards: controller.inputMonitoringPermissionStatus != .denied && controller.accessibilityPermissionStatus != .denied,
+                recordsWithoutLiveWords: controller.recordsWithoutLiveWords,
+                resetOverlay: controller.preferences.recording.overlayArrangement == nil ? nil : { controller.resetOverlay() }
             )
         case .microphone:
             MicrophoneSettingsSection(preferences: draft, model: session.microphone)
@@ -96,7 +99,7 @@ private struct SettingsPage: View {
             EngineSettingsSection(
                 preferences: draft,
                 controller: controller,
-                hasUnsavedChanges: session.preferences != controller.preferences
+                hasUnsavedChanges: session.draft.hasEdits(comparedWith: controller.preferences)
             )
         case .media:
             MediaSettingsSection(preferences: draft)

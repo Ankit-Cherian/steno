@@ -1,8 +1,9 @@
 import Foundation
+import StenoKit
 import Testing
 @testable import Steno
 
-/// New installs start on System appearance and the cobalt accent; every saved, missing or
+/// New installs start on System appearance and the forest color; every saved, missing or
 /// unknown value keeps decoding exactly as in 1.0, and 1.0.x can still read what 1.1 writes.
 @Suite("Appearance defaults and saved accents")
 struct QuillAppearanceDefaultsTests {
@@ -66,6 +67,22 @@ struct QuillAppearanceDefaultsTests {
         #expect(current.accent == .citron)
         #expect(current.mode == .dark)
         #expect(current.atmosphereIntensity == 40)
+    }
+
+    @Test("A saved accent never picks a color: everyone starts on forest", arguments: StenoAccentStyle.allCases)
+    func accentPicksNoColor(accent: StenoAccentStyle) throws {
+        let data = Data(#"{"accent":"\#(accent.rawValue)","mode":"light"}"#.utf8)
+        #expect(try JSONDecoder().decode(AppPreferences.Appearance.self, from: data).color == .forest)
+    }
+
+    @Test("A color round-trips beside the accent, 1.0.0 still reads the file, and an unknown one is forest", arguments: StenoColor.allCases)
+    func colorRoundTrips(color: StenoColor) throws {
+        let data = try JSONEncoder().encode(AppPreferences.Appearance(mode: .light, accent: .rose, color: color))
+        let current = try JSONDecoder().decode(AppPreferences.Appearance.self, from: data)
+        #expect(current.color == color && current.accent == .rose)
+        #expect(try JSONDecoder().decode(Released100Preferences.Preferences.Appearance.self, from: data).accent.rawValue == "rose")
+        let unknown = Data(#"{"accent":"rose","color":"teal"}"#.utf8)
+        #expect(try JSONDecoder().decode(AppPreferences.Appearance.self, from: unknown).color == .forest)
     }
 
     @Test("Explicit choices round-trip unchanged", arguments: StenoAppearanceMode.allCases, StenoAccentStyle.allCases)

@@ -8,9 +8,23 @@ import SwiftUI
 @MainActor
 final class SettingsRouter: ObservableObject {
     static let shared = SettingsRouter()
-    static let windowID = "settings"
+    static let windowID = sceneID("settings", keepsPlace: keepsWindowPlaces)
     /// The main window's scene ID, so the menu bar can reopen it after it was closed.
-    static let mainWindowID = "main"
+    static let mainWindowID = sceneID("main", keepsPlace: keepsWindowPlaces)
+
+    /// Whether windows open where they were left. The test host and previews share Steno's saved
+    /// settings, and must not move its windows.
+    static let keepsWindowPlaces: Bool = {
+        #if DEBUG
+        !(IsolatedAppPreview.isTestHost || IsolatedAppPreview.isRequested || PipelineBenchmark.isRequested)
+        #else
+        true
+        #endif
+    }()
+
+    /// SwiftUI saves a window's place under its scene ID and applies it before the app has the
+    /// window, so a copy that must not have Steno's place needs another ID.
+    static func sceneID(_ name: String, keepsPlace: Bool) -> String { keepsPlace ? name : "\(name)-copy" }
 
     /// The section the next opening should show. The Settings window clears it after reading.
     @Published var requestedSection: SettingsSection?
@@ -35,12 +49,16 @@ final class SettingsRouter: ObservableObject {
         requestedSection = section
         openWindow?(id: Self.windowID)
     }
+
+    /// Opens the main window without bringing the app forward, for the same reason.
+    func openMainWindowWithoutActivating() { openWindow?(id: Self.mainWindowID) }
     #endif
 
     /// Brings the main window forward, opening it again if it was closed.
     func openMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
         if let window = NSApp.windows.first(where: Self.isMainWindow) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         } else {
             openWindow?(id: Self.mainWindowID)

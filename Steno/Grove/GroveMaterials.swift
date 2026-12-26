@@ -17,18 +17,20 @@ struct ForestGlass<S: InsettableShape>: View {
 
     var body: some View {
         let rim = rimOpacity
-        shape
+        // Gradients cut to a shape, not shapes painted with a gradient: those are painted again for
+        // every frame of a change in height.
+        Rectangle()
             .fill(reduceTransparency ? AnyShapeStyle(theme.forestMid.color) : AnyShapeStyle(theme.forestGradient))
+            .clipShape(shape)
             .overlay(
                 // The 1 pt highlight: bright at the top edge, gone by a third of the way down.
-                shape.strokeBorder(
-                    LinearGradient(
-                        stops: [
-                            .init(color: theme.cream.opacity(theme.increaseContrast ? 0.34 : 0.2).color, location: 0),
-                            .init(color: .clear, location: 0.35)
-                        ],
-                        startPoint: .top, endPoint: .bottom),
-                    lineWidth: 1)
+                LinearGradient(
+                    stops: [
+                        .init(color: theme.cream.opacity(theme.increaseContrast ? 0.34 : 0.2).color, location: 0),
+                        .init(color: .clear, location: 0.35)
+                    ],
+                    startPoint: .top, endPoint: .bottom)
+                    .mask(shape.strokeBorder(lineWidth: 1))
             )
             .overlay(shape.strokeBorder(theme.mint.opacity(rim).color, lineWidth: 1))
     }
@@ -146,7 +148,7 @@ struct GroveButtonStyle: ButtonStyle {
             let shape = RoundedRectangle(cornerRadius: size.height / 2, style: .circular)
             configuration.label
                 .labelStyle(GroveLabelStyle(spacing: size == .large ? 7 : 6))
-                .font(.system(size: size.fontSize, weight: kind == .primary || kind == .cream ? .semibold : .medium))
+                .groveFont(size.fontSize, kind == .primary || kind == .cream ? .semibold : .medium)
                 .lineLimit(1)
                 .foregroundStyle(foreground)
                 .padding(.horizontal, size.horizontalPadding)
@@ -240,7 +242,7 @@ struct GroveKeycap: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
         Text(key)
-            .font(.system(size: 11, weight: .medium))
+            .groveFont(11, .medium)
             .foregroundStyle(theme.ink2Color)
             .padding(.horizontal, 5)
             .frame(minWidth: 18, minHeight: 18)
@@ -256,11 +258,23 @@ struct GroveKeycap: View {
 @MainActor
 enum GroveAppIcons {
     private static var cache: [String: NSImage] = [:]
+    /// Apps that are not installed are remembered for a minute, as `AppNames` does, so a list of
+    /// them does not ask Launch Services for every row it draws.
+    private static var misses: [String: CFAbsoluteTime] = [:]
+    private static let missLifetime: CFAbsoluteTime = 60
+    /// Replaceable in tests.
+    static var findApplication: (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
 
     static func image(for bundleID: String) -> NSImage? {
         if let cached = cache[bundleID] { return cached }
-        guard !bundleID.isEmpty,
-              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
+        guard !bundleID.isEmpty else { return nil }
+        let now = CFAbsoluteTimeGetCurrent()
+        if let miss = misses[bundleID], now - miss < missLifetime { return nil }
+        guard let url = findApplication(bundleID) else {
+            misses[bundleID] = now
+            return nil
+        }
+        misses[bundleID] = nil
         let image = NSWorkspace.shared.icon(forFile: url.path)
         cache[bundleID] = image
         return image

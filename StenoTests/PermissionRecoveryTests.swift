@@ -10,6 +10,7 @@ final class CountingHotkeyService: HotkeyService {
     var onPressToTalkStop: (() -> Void)?
     var onToggleHandsFree: (() -> Void)?
     var onRegistrationStatusChanged: ((HotkeyRegistrationStatus) -> Void)?
+    var onPasteLastShortcutStatusChanged: ((HotkeyRegistrationStatus) -> Void)?
     var isOptionPressToTalkEnabled = true
     var globalToggleKeyCode: UInt16?
     private(set) var startCount = 0
@@ -88,6 +89,21 @@ struct PermissionRefreshTests {
         #expect(fixture.hotkey.startCount == starts + 1)
     }
 
+    @Test("A failed Paste Last Dictation shortcut retries on activation until it recovers")
+    func activationRetriesFailedPasteShortcut() async {
+        let fixture = PermissionFixture()
+        defer { fixture.controller.teardown() }
+        fixture.controller.refreshPermissionStatuses()
+        fixture.hotkey.onPasteLastShortcutStatusChanged?(.unavailable(reason: "Shortcut unavailable"))
+        let starts = fixture.hotkey.startCount
+        await fixture.becomeActive()
+        #expect(fixture.hotkey.startCount == starts + 1)
+        fixture.hotkey.onPasteLastShortcutStatusChanged?(.registered)
+        await fixture.becomeActive()
+        #expect(fixture.hotkey.startCount == starts + 1)
+        #expect(fixture.controller.pasteLastShortcutMessage.isEmpty)
+    }
+
     @Test("Activation retries a hotkey registration that failed")
     func activationRetriesFailedRegistration() async {
         let fixture = PermissionFixture()
@@ -116,7 +132,6 @@ struct SettingsRecoveryRoutingTests {
     private func context(
         microphone: PermissionDiagnostics.AccessStatus = .granted,
         accessibility: PermissionDiagnostics.AccessStatus = .granted,
-        inputMonitoring: PermissionDiagnostics.AccessStatus = .granted,
         lastError: String = "",
         target: ErrorRecoveryTarget? = nil,
         hotkeyMessage: String = ""
@@ -124,7 +139,6 @@ struct SettingsRecoveryRoutingTests {
         .init(
             microphone: microphone,
             accessibility: accessibility,
-            inputMonitoring: inputMonitoring,
             lastError: lastError,
             lastErrorTarget: target,
             hotkeyMessage: hotkeyMessage
@@ -136,16 +150,10 @@ struct SettingsRecoveryRoutingTests {
         #expect(SettingsRecovery.section(for: context(microphone: .denied, lastError: "x")) == .permissions)
     }
 
-    @Test("A hotkey that needs Accessibility or Input Monitoring opens Permissions")
-    func hotkeyPermissionOpensPermissions() {
-        let message = "Accessibility permission required for global hotkey."
-        #expect(SettingsRecovery.section(for: context(accessibility: .denied, hotkeyMessage: message)) == .permissions)
-        #expect(SettingsRecovery.section(for: context(inputMonitoring: .denied, hotkeyMessage: message)) == .permissions)
-    }
-
-    @Test("A hotkey problem with permissions granted opens Recording, where the key is chosen")
-    func hotkeyProblemOpensRecording() {
-        #expect(SettingsRecovery.section(for: context(hotkeyMessage: "The key is in use.")) == .recording)
+    @Test("A failed shortcut registration opens Permissions, where Check Again retries it")
+    func shortcutRetry() {
+        #expect(SettingsRecovery.section(for: context(accessibility: .denied, hotkeyMessage: "Hands-free key unavailable.")) == .permissions)
+        #expect(SettingsRecovery.section(for: context(hotkeyMessage: "Hands-free key unavailable.")) == .permissions)
     }
 
     @Test("A model failure opens Speech model")
@@ -186,4 +194,54 @@ func modelDownloadFailureRoutesToSpeechModel() async throws {
 
     #expect(controller.lastError == controller.modelDownloadMessage)
     #expect(controller.recoverySection == .engine)
+}
+
+@MainActor
+@Suite("Microphone message after the fix", .serialized)
+struct MicrophoneMessageTests {
+    private func eventually(_ condition: @MainActor () async -> Bool) async -> Bool {
+        for _ in 0..<400 {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return await condition()
+    }
+
+    @Test("Turning the microphone back on takes away the message that it is off")
+    func microphoneMessageEndsWithTheFix() async throws {
+        let access = TestInput(PermissionDiagnostics.AccessStatus.denied)
+        let controller = makeTestDictationController(
+            hotkey: ConfirmingHotkey(), coordinator: DictationOutcomeCoordinator(),
+            permissionStatusReader: {
+                PermissionStatusSnapshot(microphone: access.value, accessibility: .granted, inputMonitoring: .granted)
+            }
+        )
+        controller.microphoneAccessProvider = { access.value }
+        controller.pressToTalkStart()
+        controller.pressToTalkConfirmed()
+        let refused = await eventually { controller.lastError.contains("Microphone access is off") }
+        controller.pressToTalkStop()
+
+        // The person turns it on in System Settings and comes back to Steno.
+        access.value = .granted
+        controller.refreshPermissionStatuses(reinstallHotkeysOnlyIfChanged: true)
+        let granted = await eventually { controller.microphonePermissionStatus == .granted }
+        try? await Task.sleep(for: .milliseconds(100))
+        let message = controller.lastError
+        await controller.teardownAndWait()
+        try #require(refused && granted)
+        #expect(message.isEmpty, "still says: \(message)")
+    }
+
+    @Test("A denied microphone is named by one strip, on Today and elsewhere")
+    func namedOnce() {
+        let context = RecoveryStrips.Context(
+            status: WindowStatusInputs(microphone: .denied), lastError: DictationController.microphoneAccessOffError
+        )
+        #expect(RecoveryStrips.strips(for: context, onToday: false).map(\.kind) == [.microphoneOff])
+        #expect(RecoveryStrips.strips(for: context, onToday: true).isEmpty)
+        var other = context
+        other.lastError = "The model could not be loaded."
+        #expect(RecoveryStrips.strips(for: other, onToday: true).map(\.kind) == [.attention])
+    }
 }

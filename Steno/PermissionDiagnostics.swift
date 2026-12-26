@@ -3,6 +3,61 @@ import AVFoundation
 import ApplicationServices
 import Foundation
 
+enum StenoPermission: Hashable, CaseIterable {
+    case microphone, accessibility, inputMonitoring
+
+    var title: String {
+        switch self {
+        case .microphone: "Microphone"
+        case .accessibility: "Accessibility"
+        case .inputMonitoring: "Input Monitoring"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .microphone: "mic"
+        case .accessibility: "accessibility"
+        case .inputMonitoring: "keyboard"
+        }
+    }
+
+    var reason: String {
+        switch self {
+        case .microphone: "To hear you while you dictate."
+        case .accessibility: "To insert your words where you’re typing. Nearby text is used only if you turn on continuation."
+        case .inputMonitoring: "To recognize shortcuts in any app. Steno matches key codes for hands-free, Paste Last Dictation and Escape, without reading typed text."
+        }
+    }
+
+    @MainActor
+    func status(in controller: DictationController) -> PermissionDiagnostics.AccessStatus {
+        switch self {
+        case .microphone: controller.microphonePermissionStatus
+        case .accessibility: controller.accessibilityPermissionStatus
+        case .inputMonitoring: controller.inputMonitoringPermissionStatus
+        }
+    }
+
+    @MainActor
+    func request(using controller: DictationController) {
+        switch self {
+        case .microphone: controller.requestMicrophonePermission()
+        case .accessibility: controller.requestAccessibilityPermission()
+        case .inputMonitoring: controller.requestInputMonitoringPermission()
+        }
+    }
+
+    @MainActor
+    func openSettings(using controller: DictationController) {
+        switch self {
+        case .microphone: controller.openMicrophoneSettings()
+        case .accessibility: controller.openAccessibilitySettings()
+        case .inputMonitoring: controller.openInputMonitoringSettings()
+        }
+    }
+}
+
 struct PermissionStatusSnapshot: Equatable {
     var microphone: PermissionDiagnostics.AccessStatus
     var accessibility: PermissionDiagnostics.AccessStatus

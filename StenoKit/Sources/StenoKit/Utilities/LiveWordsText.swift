@@ -3,7 +3,7 @@ import Foundation
 /// Shared rules for showing words while someone is still speaking, used by the window's live
 /// stage and by the island: runs of whitespace read as one space, only the newest words are kept
 /// (a wide character counts double), and right-to-left text is recognised by its first letter.
-/// Each call reads only the end of the words, so an hour's dictation costs the same as a
+/// Each call reads only the end of the words, so a long dictation costs the same as a
 /// sentence.
 public enum LiveWordsText {
     /// Runs of spaces, tabs and line breaks become one space; a leading one is kept unless
@@ -55,7 +55,7 @@ public enum LiveWordsText {
     /// whitespace collapsed, cut from the front on a word boundary and led by an ellipsis when
     /// something was cut.
     public static func newest(stable: String, tail: String, limit: Int) -> (stable: String, tail: String) {
-        // Only the end can be shown, and an hour's words arrive here a few times a second.
+        // Only the end can be shown, and a long dictation's words arrive here a few times a second.
         let stableStart = stable.index(stable.endIndex, offsetBy: -4 * limit, limitedBy: stable.startIndex) ?? stable.startIndex
         let tailStart = tail.index(tail.endIndex, offsetBy: -4 * limit, limitedBy: tail.startIndex) ?? tail.startIndex
         let shownStable = collapsed(stable[stableStart...], trimsLeading: true)

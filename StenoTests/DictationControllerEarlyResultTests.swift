@@ -64,8 +64,7 @@ struct DictationControllerEarlyResultTests {
         try #require(await cancelTestEventually { @MainActor in controller.recordingLifecycleState == .idle })
         #expect(insertedResults() == 1)
         #expect(controller.lastTranscript == "First dictation.")
-        controller.teardown()
-        await coordinator.shutdown()
+        await controller.teardownAndWait()
     }
 
     @Test("Nothing recognized as speech still shows its result after the completion returns")
@@ -99,12 +98,13 @@ struct DictationControllerEarlyResultTests {
 
         controller.pressToTalkStart()
         try #require(await cancelTestEventually { await capture.startedCount() == 1 })
+        // Released any sooner, it says that the microphone wasn't on yet.
+        try #require(await cancelTestEventually { @MainActor in controller.isRecording })
         controller.pressToTalkStop()
         try #require(await cancelTestEventually { @MainActor in controller.recordingLifecycleState == .idle })
         #expect(presenter.hostedEvidenceRequestedStates().filter { $0 == .noSpeechDetected }.count == 1)
         #expect(await history.recent(limit: 5).isEmpty)
-        controller.teardown()
-        await coordinator.shutdown()
+        await controller.teardownAndWait()
     }
 }
 

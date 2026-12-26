@@ -6,33 +6,6 @@ import StenoKitTestSupport
 // Drives the production SessionCoordinator and RetainedWhisperTranscriptionEngine.
 // Only the helper-process runtime session and the capture service are faked.
 
-private func liveRuntimeWAV(seconds: Double) throws -> URL {
-    let sampleCount = Int(seconds * 16_000)
-    var pcm = Data(capacity: sampleCount * 2)
-    for index in 0..<sampleCount {
-        let sample: Int16 = index.isMultiple(of: 2) ? 2_400 : -2_400
-        var little = sample.littleEndian
-        withUnsafeBytes(of: &little) { pcm.append(contentsOf: $0) }
-    }
-    var wav = Data()
-    func ascii(_ value: String) { wav.append(contentsOf: value.utf8) }
-    func u16(_ value: UInt16) {
-        var little = value.littleEndian
-        withUnsafeBytes(of: &little) { wav.append(contentsOf: $0) }
-    }
-    func u32(_ value: UInt32) {
-        var little = value.littleEndian
-        withUnsafeBytes(of: &little) { wav.append(contentsOf: $0) }
-    }
-    ascii("RIFF"); u32(UInt32(36 + pcm.count)); ascii("WAVEfmt "); u32(16)
-    u16(1); u16(1); u32(16_000); u32(32_000); u16(2); u16(16)
-    ascii("data"); u32(UInt32(pcm.count)); wav.append(pcm)
-    let url = FileManager.default.temporaryDirectory
-        .appendingPathComponent("steno-live-runtime-\(UUID().uuidString).wav")
-    try wav.write(to: url)
-    return url
-}
-
 /// Hands out a fresh WAV per session, as the production capture service does.
 private actor LiveRuntimeCapture: AudioCaptureService {
     let seconds: Double
@@ -43,7 +16,7 @@ private actor LiveRuntimeCapture: AudioCaptureService {
     }
 
     func beginCapture(sessionID: SessionID) async throws {
-        urls[sessionID] = try liveRuntimeWAV(seconds: seconds)
+        urls[sessionID] = try makeCoordinatorWAV(sampleCount: Int(seconds * 16_000))
     }
 
     func canonicalCaptureURL(sessionID: SessionID) async -> URL? {
@@ -51,12 +24,14 @@ private actor LiveRuntimeCapture: AudioCaptureService {
     }
 
     func endCapture(sessionID: SessionID) async throws -> URL {
-        guard let url = urls[sessionID] else { throw CancellationError() }
+        guard let url = urls.removeValue(forKey: sessionID) else { throw CancellationError() }
         return url
     }
 
     func cancelCapture(sessionID: SessionID) async {
-        _ = sessionID
+        if let url = urls.removeValue(forKey: sessionID) {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }
 
@@ -228,10 +203,7 @@ private func makeLiveCoordinator(
         insertionService: InsertionService(transports: [
             ClosureInsertionTransport(method: .direct) { text, _ in await events.noteInserted(text) }
         ]),
-        historyStore: HistoryStore(
-            storageURL: FileManager.default.temporaryDirectory
-                .appendingPathComponent("steno-live-runtime-history-\(UUID().uuidString).json")
-        ),
+        historyStore: CoordinatorHistory(),
         lexiconService: PersonalLexiconService(),
         styleProfileService: StyleProfileService(),
         liveSnapshotHandler: { _ in await events.noteSnapshot() },

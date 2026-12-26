@@ -21,7 +21,9 @@ enum InsightsDuration {
 
     /// "1 minute, 51 seconds" or "2 hours, 5 minutes": a duration in words, for VoiceOver.
     static func spokenText(_ milliseconds: Int) -> String {
-        let seconds = Int((Double(milliseconds) / 1_000).rounded())
+        var seconds = Int((Double(milliseconds) / 1_000).rounded())
+        // Past an hour the screen rounds to the minute. The formatter would only drop the seconds.
+        if seconds >= 3_600 { seconds = Int((Double(milliseconds) / 60_000).rounded()) * 60 }
         let formatter = DateComponentsFormatter()
         formatter.unitsStyle = .full
         formatter.allowedUnits = seconds < 3_600 ? [.minute, .second] : [.hour, .minute]

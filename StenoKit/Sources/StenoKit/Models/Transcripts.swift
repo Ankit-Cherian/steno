@@ -22,6 +22,12 @@ public struct RawTranscript: Sendable, Codable, Equatable {
     public var avgConfidence: Double?
     public var durationMS: Int
 
+    /// A bad probability can make an average look plausible. Treat the affected score as unknown.
+    static func meanConfidence(_ values: [Double]) -> Double? {
+        guard !values.isEmpty, values.allSatisfy({ (0...1).contains($0) }) else { return nil }
+        return values.reduce(0, +) / Double(values.count)
+    }
+
     public init(
         text: String,
         segments: [TranscriptSegment] = [],
@@ -111,6 +117,20 @@ public enum InsertionStatus: String, Sendable, Codable, Equatable {
     }
 }
 
+/// The receipt Steno can show. A successful Accessibility write is acknowledged.
+/// Sending keystrokes alone only tells us what Steno sent.
+public enum DictationDelivery: String, Sendable {
+    case inserted
+    case sent
+    case pasteSent = "pasted"
+    case copied
+    case notPasted
+    /// Part of the text may already be in the editor. Never suggest a blind retry.
+    case unconfirmed
+    case failed
+    case noSpeech
+}
+
 public enum CleanupSource: String, Sendable, Codable, Equatable {
     case localOnly
     case localSuccess
@@ -146,14 +166,43 @@ public struct InsertResult: Sendable, Codable, Equatable {
     public var captureWarning: String? = nil
     /// True when a `.copiedOnly` clipboard insertion also sent the paste
     /// keystroke. Steno can't confirm the paste landed, so the status stays
-    /// `.copiedOnly`; this flag lets the UI say it was pasted.
+    /// `.copiedOnly`. Use `delivery` when presenting the result.
     public var pasteAttempted: Bool?
+
+    public var delivery: DictationDelivery {
+        switch status {
+        case .noSpeech: return .noSpeech
+        case .failed:
+            // An exhausted chain reports .none. A terminal editor write keeps
+            // its method because it may have committed before losing focus.
+            return method == .direct || method == .accessibility ? .unconfirmed : .failed
+        case .inserted, .copiedOnly:
+            if copyReason == .clipboardChanged { return .notPasted }
+            if pasteAttempted == true { return .pasteSent }
+            if status == .copiedOnly { return .copied }
+            switch method {
+            case .accessibility: return .inserted
+            case .clipboardPaste: return .pasteSent
+            case .direct, .none: return .sent
+            }
+        }
+    }
+
     /// Why a `.copiedOnly` result was copied instead of inserted. Nil when
     /// the copy was a sent paste or the configured method.
     public var copyReason: InsertionCopyReason?
     /// True when the text was copied with the concealed marker, because it
     /// was meant for a secure field. Copies made of it later stay concealed.
     public var copyIsConcealed: Bool?
+    #if os(macOS)
+    /// Finds where the words landed, for the overlay. It belongs to this run and is never saved.
+    public var landing: InsertionLanding?
+    #endif
+
+    private enum CodingKeys: String, CodingKey {
+        case status, method, insertedText, errorMessage, cleanupOutcome, usageAnalyticsWarning, historyWarning
+        case captureWarning, pasteAttempted, copyReason, copyIsConcealed
+    }
 
     public init(
         status: InsertionStatus,

@@ -20,7 +20,7 @@ final class OverlayReviewPlayer: ObservableObject {
         case handsFreeWaits = "Hands-free waits"
         case inserted = "Inserted"
         case insertedSayingWhere = "Inserted into Mail"
-        case pasted = "Pasted into Terminal"
+        case pasted = "Paste sent to Terminal"
         case copiedPassword = "Copied: password field"
         case copiedAppChanged = "Copied: app changed"
         case noSpeech = "No speech"
@@ -39,19 +39,7 @@ final class OverlayReviewPlayer: ObservableObject {
         var id: String { rawValue }
     }
 
-    /// The two forms of the Grove overlay. A notch shows only on a built-in display with a
-    /// notch; the review forces either so every state can be seen in both.
-    enum Form: String, CaseIterable, Identifiable {
-        case notch = "Notch"
-        case capsule = "Capsule"
-
-        var id: String { rawValue }
-    }
-
     @Published private(set) var isRunning = false
-    @Published var form: Form = .notch {
-        didSet { presenter.placementOverride = form == .notch ? .notch : .capsule }
-    }
     private let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: true)
     private var playbackTask: Task<Void, Never>?
     private var levelTimer: Timer?
@@ -62,9 +50,8 @@ final class OverlayReviewPlayer: ObservableObject {
         presenter.setStopAction { [weak self] in self?.finish() }
         presenter.onCopyResult = {}
         presenter.onUndoDiscard = { [weak self] in self?.show(.transcribing) }
+        presenter.onTryAgain = { [weak self] in self?.show(.transcribing) }
         presenter.onOpenSettings = { _ in }
-        presenter.placementOverride = .notch
-        presenter.appearance = .grove
     }
 
     func show(_ sample: Sample) {
@@ -83,8 +70,8 @@ final class OverlayReviewPlayer: ObservableObject {
         case .handsFree:
             listen(handsFree: true, elapsed: 130)
         case .lastMinute:
-            listen(handsFree: true, elapsed: 3_558)
-            presenter.showRecordingLimitWarning(limitSeconds: 3_600)
+            listen(handsFree: true, elapsed: 1_758)
+            presenter.showRecordingLimitWarning(limitSeconds: 1_800)
         case .transcribing:
             presenter.show(state: .listening(handsFree: false, elapsedSeconds: 4))
             presenter.show(state: .transcribing)
@@ -117,7 +104,7 @@ final class OverlayReviewPlayer: ObservableObject {
         case .microphoneDisconnected:
             presenter.show(state: .result(.microphoneDisconnected(insertedPartial: true), showsWords: true))
         case .couldNotTranscribe:
-            presenter.show(state: .result(.transcriptionFailed, showsWords: true))
+            presenter.show(state: .result(.transcriptionFailed(recordingKept: true), showsWords: true))
         case .notReady:
             presenter.show(state: .busy(.modelLoading))
         case .liveWaiting:
@@ -154,8 +141,7 @@ final class OverlayReviewPlayer: ObservableObject {
         case .dark: nativeAppearance = NSAppearance(named: .darkAqua)
         }
         presenter.updateAppearance(nativeAppearance)
-        let theme = StenoDesign.theme(for: appearance)
-        presenter.updateAccentColor(NSColor(theme.accent))
+        presenter.color = appearance.color
     }
 
     // MARK: - Playback

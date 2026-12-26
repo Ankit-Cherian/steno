@@ -30,7 +30,9 @@ struct WindowConfigurator: NSViewRepresentable {
                 window.setIfChanged(\.title, IsolatedAppPreview.windowTitle)
             }
             #endif
-            if savesWindowFrame, window.frameAutosaveName.isEmpty {
+            if !savesWindowFrame {
+                window.stopSavingFrame()
+            } else if window.frameAutosaveName.isEmpty {
                 window.setFrameAutosaveName("StenoRedesignWindow")
             }
         }
@@ -78,6 +80,11 @@ extension NSWindow {
         ]
         for constraint in constraints { constraint.identifier = Self.minimumFrameID }
         NSLayoutConstraint.activate(constraints)
+    }
+
+    /// SwiftUI names its windows for saving once their content is in, so call this after that.
+    func stopSavingFrame() {
+        if !frameAutosaveName.isEmpty { setFrameAutosaveName("") }
     }
 
     /// Writes a setting only when it differs, so observers hear of real changes only.

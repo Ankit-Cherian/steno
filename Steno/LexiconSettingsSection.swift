@@ -9,7 +9,6 @@ struct LexiconSettingsSection: View {
     @State private var rejectionMessage: String?
     @State private var pendingEntry: LexiconEntry?
     @State private var pendingReview: LexiconEntryReview?
-    @Environment(\.quillTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -19,9 +18,8 @@ struct LexiconSettingsSection: View {
             )
             SettingsCard {
                 addRow
-                ForEach(Array(preferences.lexiconEntries.enumerated()), id: \.offset) { index, entry in
-                    entryRow(entry, index: index)
-                }
+                LexiconEntryRows(entries: preferences.lexiconEntries) { preferences.lexiconEntries.remove(at: $0) }
+                    .equatable()
             }
             if let rejectionMessage {
                 SettingsCautionLine(text: rejectionMessage).padding(.top, 8)
@@ -55,7 +53,7 @@ struct LexiconSettingsSection: View {
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Misheard word, with other ways it's heard separated by commas")
                 .onSubmit(addCorrection)
-            arrow
+            SettingsArrow()
             TextField("Correct word", text: $newPreferred, prompt: Text("Correct word"))
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Correct word")
@@ -70,77 +68,11 @@ struct LexiconSettingsSection: View {
         .settingsRowInset(vertical: 11)
     }
 
-    private var arrow: some View {
-        Image(systemName: "arrow.right")
-            .font(.system(size: 11.5))
-            .foregroundStyle(theme.ink3)
-            .frame(width: 18)
-            .accessibilityHidden(true)
-    }
-
-    private func entryRow(_ entry: LexiconEntry, index: Int) -> some View {
-        let status = statusDescription(LexiconEntryValidator.status(of: entry, in: preferences.lexiconEntries))
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(entry.term).font(.system(size: 13))
-                    if !entry.aliases.isEmpty {
-                        Text("also \(entry.aliases.joined(separator: ", "))")
-                            .settingsFont(.caption)
-                            .foregroundStyle(theme.ink3)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                arrow
-                Text(entry.preferred)
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                // An app that is not installed is named by its bundle ID, whose end is the part
-                // that differs, so a long one is cut in the middle and shown in full on hover.
-                Text(AppIdentity.scopeTitle(entry.scope))
-                    .settingsFont(.caption)
-                    .foregroundStyle(theme.ink3)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .frame(width: Self.columns.scope, alignment: .leading)
-                    .help(AppIdentity.scopeTitle(entry.scope))
-                Button("Remove") {
-                    preferences.lexiconEntries.remove(at: index)
-                }
-                .settingsButton(.quiet)
-                .accessibilityLabel("Remove \(entry.term)")
-                .frame(width: Self.columns.action, alignment: .trailing)
-            }
-            .foregroundStyle(theme.ink)
-            if let problem = status {
-                SettingsCautionLine(text: problem)
-            }
-        }
-        .settingsRowInset(vertical: 11)
-        .accessibilityElement(children: .contain)
-    }
-
     private var knownBundleIDs: [String] {
         var seen: Set<String> = []
         return (preferences.lexiconEntries.map(\.scope) + preferences.snippets.map(\.scope)).compactMap { scope in
             guard case .app(let bundleID) = scope, !bundleID.isEmpty, seen.insert(bundleID).inserted else { return nil }
             return bundleID
-        }
-    }
-
-    /// A problem that stops an entry from applying; nil when it works.
-    private func statusDescription(_ status: LexiconEntryStatus) -> String? {
-        switch status {
-        case .active(let kept) where kept.isEmpty:
-            return nil
-        case .active(let kept):
-            return "Steno keeps \(quotedList(kept)) as spoken."
-        case .keptAsSpoken(let forms):
-            return "Never applies: Steno always keeps \(quotedList(forms)) as spoken."
-        case .missingApp:
-            return "Never applies: no app is set. Remove it and add it again for an app."
-        case .conflict(let winner):
-            return "Not used: “\(winner.term)” → “\(winner.preferred)” already corrects the same words."
         }
     }
 
@@ -223,12 +155,6 @@ struct LexiconSettingsSection: View {
         return sentences.joined(separator: " ")
     }
 
-    private func quotedList(_ words: [String]) -> String {
-        let quoted = words.map { "“\($0)”" }
-        guard quoted.count > 1, let last = quoted.last else { return quoted.first ?? "" }
-        return quoted.dropLast().joined(separator: ", ") + " and " + last
-    }
-
     private func trimmed(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -242,6 +168,87 @@ struct LexiconSettingsSection: View {
             .filter { !$0.isEmpty }
             .filter { seen.insert($0.lowercased()).inserted }
     }
+}
+
+/// The saved corrections. They redraw when the corrections change, and not for each letter typed
+/// into the fields above them; only the rows on screen are built.
+private struct LexiconEntryRows: View, @preconcurrency Equatable {
+    let entries: [LexiconEntry]
+    /// Not compared: it acts on the row it is given.
+    let onRemove: (Int) -> Void
+    @Environment(\.quillTheme) private var theme
+
+    static func == (a: Self, b: Self) -> Bool { a.entries.sharesBuffer(with: b.entries) }
+
+    var body: some View {
+        let statuses = LexiconEntryValidator.statuses(of: entries)
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(entries.enumerated()), id: \.offset) { index, entry in
+                entryRow(entry, index: index, problem: statusDescription(statuses[index]))
+            }
+        }
+    }
+
+    private func entryRow(_ entry: LexiconEntry, index: Int, problem: String?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(entry.term).groveFont(13)
+                    if !entry.aliases.isEmpty {
+                        Text("also \(entry.aliases.joined(separator: ", "))")
+                            .settingsFont(.caption)
+                            .foregroundStyle(theme.ink3)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                SettingsArrow()
+                Text(entry.preferred)
+                    .groveFont(13, .medium)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                // An app that is not installed is named by its bundle ID, whose end is the part
+                // that differs, so a long one is cut in the middle and shown in full on hover.
+                Text(AppIdentity.scopeTitle(entry.scope))
+                    .settingsFont(.caption)
+                    .foregroundStyle(theme.ink3)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .frame(width: LexiconSettingsSection.columns.scope, alignment: .leading)
+                    .help(AppIdentity.scopeTitle(entry.scope))
+                Button("Remove") { onRemove(index) }
+                    .settingsButton(.quiet)
+                    .accessibilityLabel("Remove \(entry.term)")
+                    .frame(width: LexiconSettingsSection.columns.action, alignment: .trailing)
+            }
+            .foregroundStyle(theme.ink)
+            if let problem {
+                SettingsCautionLine(text: problem)
+            }
+        }
+        .settingsRowInset(vertical: 11)
+        .accessibilityElement(children: .contain)
+    }
+
+    /// A problem that stops an entry from applying; nil when it works.
+    private func statusDescription(_ status: LexiconEntryStatus) -> String? {
+        switch status {
+        case .active(let kept) where kept.isEmpty:
+            return nil
+        case .active(let kept):
+            return "Steno keeps \(quotedList(kept)) as spoken."
+        case .keptAsSpoken(let forms):
+            return "Never applies: Steno always keeps \(quotedList(forms)) as spoken."
+        case .missingApp:
+            return "Never applies: no app is set. Remove it and add it again for an app."
+        case .conflict(let winner):
+            return "Not used: “\(winner.term)” → “\(winner.preferred)” already corrects the same words."
+        }
+    }
+}
+
+private func quotedList(_ words: [String]) -> String {
+    let quoted = words.map { "“\($0)”" }
+    guard quoted.count > 1, let last = quoted.last else { return quoted.first ?? "" }
+    return quoted.dropLast().joined(separator: ", ") + " and " + last
 }
 
 /// All Apps, an app already used elsewhere in these settings, or another app chosen from disk.

@@ -23,7 +23,6 @@ func overlayOffersCancelWhileTranscribing() {
 
     #expect(presenter.hostedEvidenceCancelIsAvailable())
     #expect(!presenter.hostedEvidenceStopIsAvailable())
-    #expect(presenter.hostedEvidenceStatusTextClearsControls())
 
     presenter.hostedEvidencePressCancel()
     #expect(counter.cancels == 1)

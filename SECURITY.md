@@ -4,10 +4,10 @@
 
 | Version | Supported |
 | --- | --- |
-| 1.1.x | Yes |
-| 1.0.x and earlier | No |
+| 1.2.x | Yes |
+| 1.1.x and earlier | No |
 
-Security fixes ship in the next 1.1.x release.
+Security fixes ship in the next 1.2.x release.
 
 ## Scope
 
@@ -30,7 +30,7 @@ If private reporting is unavailable:
 ## Response Targets
 
 - A report is acknowledged within 7 days.
-- Fixes ship in the next 1.1.x release.
+- Fixes ship in the next 1.2.x release.
 
 ## Disclosure
 

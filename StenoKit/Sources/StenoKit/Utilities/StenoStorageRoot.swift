@@ -45,6 +45,11 @@ public struct StenoStorageRoot: Sendable, Equatable {
         dataDirectory.appendingPathComponent("usage-analytics.json")
     }
 
+    /// Recordings that couldn't be turned into text and can be tried again.
+    public var keptRecordingsDirectory: URL {
+        dataDirectory.appendingPathComponent("KeptRecordings", isDirectory: true)
+    }
+
     public var legacyHistoryURL: URL {
         legacyDataDirectory.appendingPathComponent("transcript-history.json")
     }

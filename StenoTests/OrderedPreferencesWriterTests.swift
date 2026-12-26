@@ -1,4 +1,5 @@
 import Foundation
+import StenoKit
 import Testing
 @testable import Steno
 
@@ -7,6 +8,23 @@ import Testing
 @MainActor
 @Suite("Ordered preference writes")
 struct OrderedPreferencesWriterTests {
+    @Test("Quitting immediately after a save waits for the last settings on disk")
+    func quitAfterSave() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("preferences.json")
+        let controller = makeTestDictationController(
+            hotkey: TransitionHotkey(),
+            preferencesStore: AppPreferencesStore(storageURL: url)
+        )
+        controller.saveAppearance(.init(mode: .light))
+        controller.saveAppearance(.init(mode: .dark))
+        await controller.teardownAndWait()
+
+        let saved = try JSONDecoder().decode(AppPreferences.self, from: Data(contentsOf: url))
+        #expect(saved.appearance.mode == .dark)
+    }
+
     @Test("A slow earlier write still lands before a later one")
     func writesLandInRequestOrder() async {
         let recorder = WriteRecorder()
@@ -46,6 +64,30 @@ struct OrderedPreferencesWriterTests {
         let written = await recorder.written()
         #expect(written.last?.dictation.threadCount == 6)
         #expect(written.last?.general.successNoticesShown == 5)
+    }
+
+    @Test("The overlay's place is written on the last saved settings, never on a draft whose save failed")
+    func placeBuildsOnSavedSettings() async {
+        let recorder = WriteRecorder()
+        var saved = AppPreferences.default
+        saved.dictation.threadCount = 6
+        let writer = OrderedPreferencesWriter(persisted: saved) { snapshot in
+            await recorder.write(snapshot)
+        }
+        var draft = saved
+        draft.dictation.threadCount = 2
+        await recorder.failNextWrite()
+        _ = await writer.enqueue(draft).value
+
+        let places = ["A": OverlayPlace(across: 0.1, inward: 0.2, isLow: true)]
+        let arrangement = OverlayArrangement(places: places, size: OverlaySize(width: 0.5), display: "A")
+        _ = await writer.enqueueOverlayArrangement(arrangement, fallback: draft).value
+        #expect(await recorder.written().last?.recording.overlayArrangement == arrangement)
+        _ = await writer.enqueueOverlayArrangement(nil, fallback: draft).value
+
+        let written = await recorder.written()
+        #expect(written.last?.dictation.threadCount == 6)
+        #expect(written.last?.recording.overlayArrangement == nil)
     }
 
     @Test("A settings save requested after a count keeps the count and its own settings")

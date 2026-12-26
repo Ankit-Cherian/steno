@@ -5,50 +5,49 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
-MANIFEST="$REPO_ROOT/research/benchmarks/manifest.json"
-LEXICON="$REPO_ROOT/research/benchmarks/lexicon.json"
-SMOKE_WORKSPACE="$(mktemp -d "${TMPDIR:-/tmp}/steno-smoke.XXXXXX")"
-python3 "$SCRIPT_DIR/prepare-smoke-fixtures.py" "$MANIFEST" "$SMOKE_WORKSPACE/inputs"
-MANIFEST="$SMOKE_WORKSPACE/inputs/manifest.json"
-FAKE_CLI="$SMOKE_WORKSPACE/inputs/fake-whisper-cli.sh"
-FAKE_MODEL="$SMOKE_WORKSPACE/inputs/fake-model.bin"
-RAW_OUT="$REPO_ROOT/research/benchmarks/results/raw_engine.json"
-PIPELINE_OUT="$REPO_ROOT/research/benchmarks/results/steno_pipeline.json"
-MAC_SANITY="$REPO_ROOT/research/benchmarks/results/mac_sanity.json"
-REPORT_OUT="$REPO_ROOT/research/benchmarks/REPORT.md"
+if (( $# > 1 )); then
+  echo "Usage: scripts/run-smoke-benchmark.sh [new-output-directory]" >&2
+  exit 2
+fi
 
-mkdir -p "$REPO_ROOT/research/benchmarks/results"
+# Never replace a recognition run with scripted transcripts.
+if (( $# )); then
+  OUTPUT="$1"
+  mkdir -- "$OUTPUT"
+else
+  mkdir -p research/benchmarks/generated
+  OUTPUT="$(mktemp -d research/benchmarks/generated/synthetic.XXXXXXXX)"
+fi
+cleanup() {
+  if [[ -n "$WORKSPACE" ]]; then rm -rf -- "$WORKSPACE"; fi
+  # Keep any evidence already written, including a failed validation.
+  rmdir -- "$OUTPUT" 2>/dev/null || true
+}
+WORKSPACE=""
+trap cleanup EXIT
+WORKSPACE="$(mktemp -d "${TMPDIR:-/tmp}/steno-smoke.XXXXXX")"
+"${PYTHON_BIN:-python3}" "$SCRIPT_DIR/prepare-smoke-fixtures.py" research/benchmarks/manifest.json "$WORKSPACE/inputs"
+MANIFEST="$WORKSPACE/inputs/manifest.json"
+LEXICON=research/benchmarks/lexicon.json
+cp "$MANIFEST" "$OUTPUT/manifest.json"
 
-[[ -f "$MANIFEST" ]] || { echo "Missing manifest: $MANIFEST" >&2; exit 1; }
-[[ -f "$LEXICON" ]] || { echo "Missing lexicon: $LEXICON" >&2; exit 1; }
-[[ -x "$FAKE_CLI" ]] || { echo "Missing or non-executable fake whisper CLI: $FAKE_CLI" >&2; exit 1; }
-[[ -f "$FAKE_MODEL" ]] || { echo "Missing fake model: $FAKE_MODEL" >&2; exit 1; }
+SWIFT_ARGS=(--package-path StenoKit)
+if [[ -n "${STENO_SWIFT_SCRATCH_PATH:-}" ]]; then
+  SWIFT_ARGS+=(--scratch-path "$STENO_SWIFT_SCRATCH_PATH")
+fi
+benchmark() { swift run "${SWIFT_ARGS[@]}" StenoBenchmarkCLI "$@"; }
 
-echo "==> smoke benchmark"
-swift run --package-path StenoKit StenoBenchmarkCLI run-all \
-  --manifest "$MANIFEST" \
-  --raw-output "$RAW_OUT" \
-  --pipeline-output "$PIPELINE_OUT" \
-  --mac-sanity "$MAC_SANITY" \
-  --report-output "$REPORT_OUT" \
-  --whisper-cli "$FAKE_CLI" \
-  --model "$FAKE_MODEL" \
-  --default-language en \
-  --lexicon "$LEXICON"
+echo "==> Synthetic cleanup check using scripted transcripts"
+benchmark run-all \
+  --manifest "$MANIFEST" --lexicon "$LEXICON" \
+  --raw-output "$OUTPUT/raw_engine.json" --pipeline-output "$OUTPUT/steno_pipeline.json" \
+  --mac-sanity "$OUTPUT/mac_sanity.json" --report-output "$OUTPUT/REPORT.md" \
+  --whisper-cli "$WORKSPACE/inputs/fake-whisper-cli.sh" --model "$WORKSPACE/inputs/fake-model.bin" \
+  --default-language en
+benchmark validate-report --report "$OUTPUT/REPORT.md"
+benchmark validate-pipeline \
+  --pipeline "$OUTPUT/steno_pipeline.json" --manifest "$MANIFEST" --lexicon "$LEXICON" \
+  --max-wer-delta 0 --max-cer-delta 0 --max-regressed-samples 0
 
-echo "==> validate report"
-swift run --package-path StenoKit StenoBenchmarkCLI validate-report \
-  --report "$REPORT_OUT"
-
-echo "==> validate pipeline"
-swift run --package-path StenoKit StenoBenchmarkCLI validate-pipeline \
-  --pipeline "$PIPELINE_OUT" \
-  --max-wer-delta 0 \
-  --max-cer-delta 0 \
-  --max-regressed-samples 0
-
-echo "Smoke benchmark complete."
-echo "Raw: $RAW_OUT"
-echo "Pipeline: $PIPELINE_OUT"
-echo "Mac sanity: $MAC_SANITY"
-echo "Report: $REPORT_OUT"
+echo "Synthetic cleanup check passed. Speech recognition was not measured."
+echo "Report: $OUTPUT/REPORT.md"

@@ -111,15 +111,60 @@ func entryStatusReportsEachState() async {
     let mailAlias = LexiconEntry(term: "gee mail", preferred: "Gmail", scope: .global, aliases: ["mail"])
     let entries = [steno, rival, code, cloudCasing, noApp, appOverride, mailAlias]
 
-    #expect(LexiconEntryValidator.status(of: steno, in: entries) == .active(keptSpokenForms: []))
-    #expect(LexiconEntryValidator.status(of: rival, in: entries) == .conflict(with: steno))
-    #expect(LexiconEntryValidator.status(of: code, in: entries) == .keptAsSpoken(spokenForms: ["code"]))
-    #expect(LexiconEntryValidator.status(of: cloudCasing, in: entries) == .keptAsSpoken(spokenForms: ["cloud"]))
-    #expect(LexiconEntryValidator.status(of: noApp, in: entries) == .missingApp)
-    #expect(LexiconEntryValidator.status(of: appOverride, in: entries) == .active(keptSpokenForms: []))
-    #expect(LexiconEntryValidator.status(of: mailAlias, in: entries) == .active(keptSpokenForms: ["mail"]))
+    #expect(LexiconEntryValidator.statuses(of: entries) == [
+        .active(keptSpokenForms: []),
+        .conflict(with: steno),
+        .keptAsSpoken(spokenForms: ["code"]),
+        .keptAsSpoken(spokenForms: ["cloud"]),
+        .missingApp,
+        .active(keptSpokenForms: []),
+        .active(keptSpokenForms: ["mail"]),
+    ])
 
     // The reported winner is the entry cleanup actually uses.
     let lexicon = await PersonalLexiconService(entries: entries).snapshot(for: nil)
     #expect(LexiconMatcher(lexicon: lexicon).apply(to: "open stenoh").text == "open Steno")
+}
+
+@Test("Checking a whole list gives every entry the answer that checking it alone gives")
+func statusesMatchCheckingEachEntryAlone() {
+    /// Each entry against all the others, as Settings used to work it out.
+    func alone(_ entry: LexiconEntry, in entries: [LexiconEntry]) -> LexiconEntryStatus {
+        if case .app(let bundleID) = entry.scope, bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .missingApp }
+        let variants = LexiconMatcher.spokenVariants(for: entry)
+        let kept = variants.filter { LexiconSafety.shouldSkipLiteralReplacement(entry: entry, variant: $0) }
+        if !variants.isEmpty, kept.count == variants.count { return .keptAsSpoken(spokenForms: kept) }
+        let sameScope = LexiconMatcher.precedenceOrder(entries.filter { $0.scope == entry.scope })
+        guard let position = sameScope.firstIndex(of: entry) else { return .active(keptSpokenForms: kept) }
+        let forms = Set(variants.map(LexiconMatcher.normalizedSpokenForm))
+        let winner = sameScope[..<position].first { other in
+            other.preferred != entry.preferred
+                && LexiconMatcher.spokenVariants(for: other).contains { forms.contains(LexiconMatcher.normalizedSpokenForm($0)) }
+        }
+        return winner.map { .conflict(with: $0) } ?? .active(keptSpokenForms: kept)
+    }
+
+    // Few words, so lists are full of repeats, clashes, kept words and blanks.
+    let words = ["steno", "Steno", "stenno", "steno kit", "StenoKit", "Steno-Kit", "code", "mail", "Cloud", "cloud", " ", "", "gee  mail", "Café", "café"]
+    let scopes: [Scope] = [.global, .global, .app(bundleID: "com.example.a"), .app(bundleID: "com.example.b"), .app(bundleID: " "), .app(bundleID: "")]
+    var random = SeededGenerator(seed: 20_261_224)
+    var conflicts = 0, repeats = 0
+    for _ in 0..<2_000 {
+        var entries: [LexiconEntry] = []
+        for _ in 0..<Int.random(in: 0...14, using: &random) {
+            if let earlier = entries.randomElement(using: &random), Int.random(in: 0..<5, using: &random) == 0 {
+                entries.append(earlier)
+                repeats += 1
+                continue
+            }
+            entries.append(LexiconEntry(
+                term: words.randomElement(using: &random)!, preferred: words.randomElement(using: &random)!,
+                scope: scopes.randomElement(using: &random)!,
+                aliases: (0..<Int.random(in: 0...2, using: &random)).map { _ in words.randomElement(using: &random)! }))
+        }
+        let statuses = LexiconEntryValidator.statuses(of: entries)
+        #expect(statuses == entries.map { alone($0, in: entries) }, "\(entries)")
+        conflicts += statuses.count { if case .conflict = $0 { true } else { false } }
+    }
+    #expect(conflicts > 1_000 && repeats > 1_000)
 }

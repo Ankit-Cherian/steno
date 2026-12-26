@@ -34,6 +34,11 @@ MANIFEST = {'scope': 'full', 'runtime_required': 'true', 'swift_scan_required': 
 SCANS = {'scope': 'full', 'runtime_required': 'false', 'swift_scan_required': 'true', 'cpp_scan_required': 'true'}
 RUNTIME = {'scope': 'full', 'runtime_required': 'true', 'swift_scan_required': 'false', 'cpp_scan_required': 'false'}
 NATIVE = {'scope': 'full', 'runtime_required': 'true', 'swift_scan_required': 'false', 'cpp_scan_required': 'true'}
+REVIEWED = {'scope': 'full', 'runtime_required': 'false', 'swift_scan_required': 'false', 'cpp_scan_required': 'true'}
+
+
+def review_record(*paths):
+    return json.dumps({'findings': [{'source_sha256': dict.fromkeys(paths, '0' * 64)}]})
 
 
 def pull_request(before, after, ref='main'):
@@ -87,8 +92,9 @@ class ScratchRepositoryTest(unittest.TestCase):
                      'StenoKit/Sources/StenoKit/Services/LocalCleanupRanker.swift',
                      'StenoKit/Sources/StenoKit/Services/SessionCoordinator.swift',
                      'runtime-helper/steno_prompt_scoring.h', 'scripts/ci/select-checks.py',
-                     'scripts/ci/reviewed-findings.json', 'program.py'):
+                     'Steno/DictationController.swift', 'program.py'):
             self.repo.write(path)
+        self.repo.write(SELECT.REVIEW_RECORD, review_record('Steno/DictationController.swift'))
         self.base = self.repo.commit('baseline')
 
     def select(self, head, workflow='CI', base=None, ref='main'):
@@ -124,7 +130,9 @@ class SelectionTests(ScratchRepositoryTest):
             'Steno/ContentView.swift': TESTS,
             'StenoTests/ViewTests.swift': TESTS,
             'StenoKit/Sources/StenoKit/Services/SessionCoordinator.swift': TESTS,
-            'scripts/ci/reviewed-findings.json': TESTS,
+            'Steno/DictationController.swift': REVIEWED,
+            'LICENSE': RUNTIME,
+            'THIRD_PARTY_NOTICES.md': RUNTIME,
             'StenoKit/Sources/StenoKit/Services/LocalCleanupRanker.swift': RUNTIME,
             'runtime-helper/steno_prompt_scoring.h': NATIVE,
             '.github/workflows/security.yml': FULL,
@@ -163,6 +171,48 @@ class SelectionTests(ScratchRepositoryTest):
         self.assertEqual(change('README.md', 'scripts/ci/release-sign.sh'), DOCS)
         self.assertEqual(change('Steno/ContentView.swift', 'scripts/ci/release-sign.sh'), TESTS)
         self.assertEqual(change('scripts/ci/tests/test_sarif.py', 'scripts/ci/check-sarif.py'), SCANS)
+
+    def test_the_review_record_and_every_file_it_binds_run_the_c_scan(self):
+        bound, other = 'Steno/DictationController.swift', 'Steno/ContentView.swift'
+        cases = {
+            'only the record': ({SELECT.REVIEW_RECORD: review_record(bound) + '\n'}, REVIEWED),
+            'a bound file with its refreshed record': ({SELECT.REVIEW_RECORD: review_record(bound) + '\n', bound: 'edited\n'}, REVIEWED),
+            'a bound file among other changes': ({bound: 'edited\n', 'README.md': 'edited\n'}, REVIEWED),
+            'a bound file dropped from the record': ({SELECT.REVIEW_RECORD: review_record(other), bound: 'edited\n'}, REVIEWED),
+            'a file newly added to the record': ({SELECT.REVIEW_RECORD: review_record(bound, other), other: 'edited\n'}, REVIEWED),
+            'a bound file beside runtime code': ({bound: 'edited\n', 'LICENSE': 'edited\n'}, NATIVE),
+            'a file the record does not bind': ({other: 'edited\n'}, TESTS),
+        }
+        for name, (changes, expected) in cases.items():
+            with self.subTest(name):
+                self.repo.git('checkout', '-q', '--detach', self.base)
+                for path, text in changes.items():
+                    self.repo.write(path, text)
+                self.assertEqual(self.select(self.repo.commit(name)), expected)
+        self.repo.git('checkout', '-q', '--detach', self.base)
+        (self.repo.root / bound).unlink()
+        (self.repo.root / SELECT.REVIEW_RECORD).unlink()
+        self.assertEqual(self.select(self.repo.commit('delete both')), REVIEWED)
+
+    def test_an_unreadable_review_record_selects_full(self):
+        event, output = self.repo.root / '.git/event.json', self.repo.root / '.git/output'
+        for text in ('not JSON', '{}', '{"findings": [{}]}'):
+            with self.subTest(text=text):
+                self.repo.git('checkout', '-q', '--detach', self.base)
+                self.repo.write(SELECT.REVIEW_RECORD, text)
+                event.write_text(json.dumps(pull_request(self.base, self.repo.commit())))
+                output.write_text('')
+                with patch.dict(os.environ, {'GITHUB_EVENT_PATH': str(event), 'GITHUB_EVENT_NAME': 'pull_request', 'GITHUB_WORKFLOW': 'CI',
+                                             'GITHUB_OUTPUT': str(output)}), redirect_stdout(io.StringIO()):
+                    SELECT.main()
+                self.assertEqual(output.read_text(), ''.join(f'{key}={FULL[key]}\n' for key in SELECT.KEYS))
+
+    def test_the_repository_record_binds_known_files(self):
+        # Read the way the classifier reads it, so a change of format is noticed here.
+        os.chdir(ROOT)
+        bound = SELECT.bound_paths('HEAD')
+        self.assertIn('Steno/DictationController.swift', bound)
+        self.assertIn('runtime-helper/steno_whisper_runtime.cpp', bound)
 
     def test_deleting_or_renaming_into_a_runtime_path_selects_runtime(self):
         (self.repo.root / 'StenoKit/Sources/StenoKit/Services/LocalCleanupRanker.swift').unlink()

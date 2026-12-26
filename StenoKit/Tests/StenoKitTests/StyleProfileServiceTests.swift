@@ -37,3 +37,15 @@ func explicitAppProfileMayUseAggressiveFillerPolicy() async {
 
     #expect(resolved == explicit)
 }
+
+@Test("A new override for an app starts from what that app gets without one")
+func builtInProfileMatchesWhatTheAppGets() async {
+    let global = StyleProfile(name: "Mine", tone: .natural, structureMode: .bullets, fillerPolicy: .aggressive, commandPolicy: .transform)
+    let service = StyleProfileService(globalProfile: global)
+    for bundleID in ["com.apple.dt.Xcode", "com.apple.Notes", "com.vmware.horizon"] {
+        let app = AppContext.classified(bundleIdentifier: bundleID, appName: "")
+        #expect(StyleProfileService.builtIn(for: app, global: global) == (await service.resolve(for: app)), "\(bundleID)")
+    }
+    let xcode = AppContext.classified(bundleIdentifier: "com.apple.dt.Xcode", appName: "Xcode")
+    #expect(StyleProfileService.builtIn(for: xcode, global: global).commandPolicy == .passthrough)
+}

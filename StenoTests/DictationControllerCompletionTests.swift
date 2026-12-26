@@ -60,8 +60,7 @@ struct DictationControllerCompletionTests {
         await analytics.openSnapshots()
         controller.pressToTalkStop()
         #expect(await cancelTestEventually { await transport.texts().count == 2 })
-        controller.teardown()
-        await coordinator.shutdown()
+        await controller.teardownAndWait()
     }
 }
 

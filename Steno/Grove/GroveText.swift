@@ -205,8 +205,7 @@ struct GroveFixWordForm: View {
             .groveFont(13)
             .groveFocusEffectsOn()
             .padding(.bottom, 8)
-            if let helper = note ?? (scopes.contains(.future)
-                ? FixWordState.futureNote(word: state.word, replacement: state.replacement) : nil) {
+            if let helper = note ?? (scopes.contains(.future) ? state.futureNote : nil) {
                 Text(helper)
                     .groveFont(12)
                     .foregroundStyle(note == nil ? theme.ink3Color : theme.cautionColor)
@@ -222,17 +221,13 @@ struct GroveFixWordForm: View {
                 Button("Fix", action: onFix)
                     .buttonStyle(.grove(.primary, .small))
                     .keyboardShortcut(.defaultAction)
-                    .disabled(trimmedReplacement.isEmpty || trimmedReplacement == state.word || isBusy)
+                    .disabled(state.newSpelling == nil || isBusy)
             }
         }
         .padding(14)
         .frame(width: 320)
         .background(theme.raisedColor)
         .onAppear { fieldFocused = true }
-    }
-
-    private var trimmedReplacement: String {
-        state.replacement.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// The chosen word, by where it starts. Choosing another word starts its correction afresh.

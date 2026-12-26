@@ -1,6 +1,8 @@
 #if os(macOS)
 import AVFoundation
+import CoreAudio
 import Foundation
+import StenoAudioRestart
 import Testing
 @testable import StenoKit
 
@@ -107,6 +109,24 @@ struct CanonicalWAVFileWriterTests {
         #expect(reading.decibels.map { abs($0 - -3.01) < 0.1 } == true)
     }
 
+    @Test("A microphone that changes its format mid-recording keeps writing one readable file")
+    func formatChangeMidRecording() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("steno-writer-change-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let first = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let second = try #require(AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 2))
+        let writer = try CanonicalWAVFileWriter(url: url, settings: Self.captureSettings, inputFormat: first)
+        // One second in each format, in tap-sized buffers.
+        for (format, rate) in [(first, 48_000), (second, 24_000)] {
+            for offset in stride(from: 0, to: rate, by: 1_000) {
+                writer.append(try #require(Self.sine(format: format, frames: 1_000, offset: offset)))
+            }
+        }
+        writer.finish()
+        let samples = try await CanonicalWAVFrameStreamer.validateFinalizedCapture(source: FileCanonicalWAVByteSource(url: url))
+        #expect(abs(Double(samples) - 32_000) < 600, "\(samples) samples for two seconds")
+    }
+
     private static func sine(
         format: AVAudioFormat,
         frames: AVAudioFrameCount,
@@ -123,6 +143,158 @@ struct CanonicalWAVFileWriterTests {
             }
         }
         return buffer
+    }
+}
+
+/// The hardware is simulated: these say what Steno does when macOS reports a change. Whether a real
+/// microphone goes on delivering sound is a check by hand.
+@MainActor
+@Suite("Hardware changes during a recording from a chosen microphone")
+struct PinnedInputChangeTests {
+    private func makeInput(_ engine: FakeInputEngine) throws -> PinnedAudioInput {
+        let input = PinnedAudioInput(deviceID: 7, engine: engine, isAlive: { _ in engine.deviceIsAlive }, now: { engine.time })
+        let format = try input.prepareFormat()
+        input.install(tap: { _, _ in }, format: format)
+        try input.start()
+        return input
+    }
+
+    @Test("Another device connecting stops the engine, and the recording goes on in the new format")
+    func goesOn() throws {
+        let engine = FakeInputEngine()
+        let input = try makeInput(engine)
+        var ended = 0
+        input.onEndedByItself = { ended += 1 }
+        engine.sampleRate = 24_000
+        engine.changeConfiguration()
+        #expect(input.isRunning && engine.isRunning)
+        #expect(ended == 0)
+        #expect(engine.selected == [7, 7], "the chosen microphone is selected again")
+        #expect(engine.tapRates == [48_000, 24_000])
+        #expect(engine.tapCount == 1)
+        input.stop()
+        #expect(engine.tapCount == 0 && !engine.isRunning)
+        engine.changeConfiguration()
+        #expect(!engine.isRunning, "a change after stopping started the microphone again")
+    }
+
+    @Test("A change that leaves the engine running changes nothing")
+    func stillRunning() throws {
+        let engine = FakeInputEngine()
+        let input = try makeInput(engine)
+        engine.onConfigurationChange?()
+        #expect(input.isRunning && engine.tapRates.count == 1)
+        input.stop()
+    }
+
+    @Test("The recording ends once when the microphone is gone or will not start again", arguments: [false, true])
+    func ends(deviceIsAlive: Bool) throws {
+        let engine = FakeInputEngine()
+        let input = try makeInput(engine)
+        var ended = 0
+        input.onEndedByItself = { ended += 1 }
+        engine.deviceIsAlive = deviceIsAlive
+        engine.refusesToStart = true
+        engine.changeConfiguration()
+        #expect(ended == 1)
+        #expect(!input.isRunning && engine.tapCount == 0)
+    }
+
+    @Test("A microphone that keeps changing ends the recording instead of restarting forever")
+    func endlessChanges() throws {
+        let engine = FakeInputEngine()
+        let input = try makeInput(engine)
+        var ended = 0
+        input.onEndedByItself = { ended += 1 }
+        for _ in 0..<20 { engine.changeConfiguration() }
+        #expect(ended == 1)
+        #expect(engine.tapRates.count == PinnedAudioInput.maximumRestarts + 1)
+    }
+
+    @Test("Changes spread over a long recording don't add up to an early end")
+    func changesOverTime() throws {
+        let engine = FakeInputEngine()
+        let input = try makeInput(engine)
+        var ended = 0
+        input.onEndedByItself = { ended += 1 }
+        // One change every two seconds for a minute and a half.
+        for _ in 0..<45 {
+            engine.time += .seconds(2)
+            engine.changeConfiguration()
+        }
+        #expect(ended == 0 && input.isRunning)
+        // A burst still ends it.
+        for _ in 0..<20 { engine.changeConfiguration() }
+        #expect(ended == 1)
+    }
+}
+
+/// These use the real audio framework, but no microphone and no change to the Mac's devices.
+@Suite("Audio failures that macOS reports as exceptions")
+struct AudioRestartExceptionTests {
+    @Test("A tap macOS refuses with an exception comes back as an error, and the engine still closes")
+    func refusedTapIsAnError() throws {
+        let engine = AVAudioEngine()
+        let mixer = AVAudioMixerNode()
+        engine.attach(mixer)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        var error: NSError?
+        #expect(StenoInstallTap(mixer, 1_024, format, { _, _ in }, &error))
+        #expect(error == nil)
+        // A second tap on the same bus raises an exception. Without the guard this ends the process.
+        #expect(!StenoInstallTap(mixer, 1_024, format, { _, _ in }, &error))
+        #expect(error?.domain == StenoAudioRestartErrorDomain)
+        #expect(error?.localizedDescription.isEmpty == false)
+        // The engine is still usable afterwards: nothing is left locked.
+        mixer.removeTap(onBus: 0)
+        #expect(StenoInstallTap(mixer, 1_024, format, { _, _ in }, &error))
+        mixer.removeTap(onBus: 0)
+        engine.stop()
+    }
+
+    @Test("A microphone that no longer exists is an error, not a crash")
+    func missingDevice() {
+        var error: NSError?
+        #expect(StenoStartInputEngine(AudioDeviceID.max - 1, 1_024, { _, _ in }, &error) == nil)
+        #expect(error != nil)
+    }
+}
+
+@MainActor
+private final class FakeInputEngine: AudioInputEngine {
+    var sampleRate = 48_000.0
+    var deviceIsAlive = true
+    var refusesToStart = false
+    var selected: [AudioDeviceID] = []
+    var tapRates: [Double] = []
+    var tapCount = 0
+    var time = ContinuousClock.now
+    private(set) var isRunning = false
+    var onConfigurationChange: (@MainActor () -> Void)?
+
+    var inputFormat: AVAudioFormat { AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)! }
+    func select(_ deviceID: AudioDeviceID) throws { selected.append(deviceID) }
+    func installTap(format: AVAudioFormat, block: @escaping AVAudioNodeTapBlock) {
+        tapRates.append(format.sampleRate)
+        tapCount += 1
+    }
+    func removeTap() { tapCount -= 1 }
+    func startOperation() -> @Sendable () throws -> Void {
+        isRunning = !refusesToStart
+        let refuses = refusesToStart
+        return { if refuses { throw PinnedAudioInputError.inputUnavailable } }
+    }
+    func stop() { isRunning = false }
+    func restart(_ deviceID: AudioDeviceID?, block: @escaping AVAudioNodeTapBlock) throws {
+        if refusesToStart { throw PinnedAudioInputError.inputUnavailable }
+        if let deviceID { selected.append(deviceID) }
+        tapRates.append(sampleRate)
+        isRunning = true
+    }
+    /// macOS stops the engine, then reports the change.
+    func changeConfiguration() {
+        isRunning = false
+        onConfigurationChange?()
     }
 }
 #endif

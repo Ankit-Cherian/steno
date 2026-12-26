@@ -208,6 +208,37 @@ enum WindowSampleData {
         }
     }
 
+    /// `count` dictations across one day, the same ones every time: runs with breaks between, every
+    /// third run a slow one, mostly short, with three long ones and a few that did not go in. The
+    /// day runs from 07:04 to the evening, whatever time it is now.
+    static func mixedDay(count: Int, now: Date = Date(), calendar: Calendar = .current) -> [TranscriptEntry] {
+        guard count > 0 else { return [] }
+        let start = (calendar.date(bySettingHour: 7, minute: 4, second: 0, of: now) ?? now)
+        let short = ["Yes.", "Not yet.", "Half past six.", "Send it."]
+        let ordinary = ["Move the blue bowls before lunch.", "Reprint the price list on Thursday, and leave a note on the door if nobody answers.",
+                        "Check the window sign first thing tomorrow. Two people have already asked about it, and it has been on the list since October."]
+        let more = " It only takes one person and a cart."
+        let long = count > 11 ? [count / 5: 14, count / 2: 45, count * 4 / 5: 10] : [:]
+        var minutes: [Double] = [], minute = 0.0
+        for index in 0..<count {
+            minutes.append(minute)
+            let slow = (index / 20) % 3 == 2
+            minute += index % 20 == 19 ? 24 : slow ? 4.5 : 0.5 + Double(index * 7 % 5) * 0.2
+        }
+        let scale = min(1, 14 * 60 / max(1, minute))
+        let entries = (0..<count).map { index -> TranscriptEntry in
+            var text = index % 6 == 1 ? short[index / 6 % short.count] : ordinary[index * 5 % ordinary.count]
+            if let extra = long[index] { text += String(repeating: more, count: extra) }
+            let status: InsertionStatus = index % 53 == 9 ? .failed : index % 29 == 7 ? .copiedOnly : .inserted
+            return TranscriptEntry(
+                id: UUID(uuidString: String(format: "6E0C2A40-0000-4000-9000-%012X", index)) ?? UUID(),
+                createdAt: start.addingTimeInterval(minutes[index] * scale * 60),
+                appBundleID: index % 4 == 0 ? "com.apple.mail" : "com.apple.Notes",
+                rawText: index % 3 == 0 ? "Um, " + text : text, cleanText: text, durationMS: 6_000, audioURL: nil, insertionStatus: status)
+        }
+        return entries.reversed()
+    }
+
     /// Usage from explicit days: `dailyWords[n]` words dictated `n` days before today (0 is
     /// today). Counting began `countedFromDaysAgo` days ago, or with the whole calendar.
     static func usageSnapshot(dailyWords: [Int: Int], countedFromDaysAgo: Int? = nil, now: Date = Date(),

@@ -45,8 +45,8 @@ struct ShellTransitionTests {
         // The third dictation, not the first that History opens on.
         try await host.pressRow(containing: "The parties agree", in: "Dictations")
         #expect(await host.settle { host.transcriptViews().first?.textStorage?.string.hasPrefix("The parties agree") == true })
-        try await host.choose(menuItem: HistoryFilter.inserted.menuTitle)
-        #expect(await host.settle { host.node(identifier: "history.filter")?.value == HistoryFilter.inserted.menuTitle })
+        try await host.choose(menuItem: HistoryFilter.sent.menuTitle)
+        #expect(await host.settle { host.node(identifier: "history.filter")?.value == HistoryFilter.sent.menuTitle })
         let reader = host.transcriptViews().first?.textStorage?.string
         #expect(reader?.hasPrefix("The parties agree") == true, "the filter moved the selection")
 
@@ -63,7 +63,7 @@ struct ShellTransitionTests {
         try await host.selectSegment("History")
         #expect(await host.settle { isOnHistory(host) && host.transcriptViews().first != nil })
         #expect(host.transcriptViews().first?.textStorage?.string == reader, "History came back on another dictation")
-        #expect(host.node(identifier: "history.filter")?.value == HistoryFilter.inserted.menuTitle, "History lost its filter")
+        #expect(host.node(identifier: "history.filter")?.value == HistoryFilter.sent.menuTitle, "History lost its filter")
 
         try await host.selectSegment("Insights")
         #expect(await host.settle { InsightsTransitionTests.chosenLine(host, for: day) != nil }, "Insights lost the chosen day")

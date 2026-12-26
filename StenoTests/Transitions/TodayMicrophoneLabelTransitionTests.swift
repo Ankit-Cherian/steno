@@ -32,15 +32,15 @@ struct TodayMicrophoneLabelTransitionTests {
 
     @Test("The Ready line names the input the next dictation uses as inputs are plugged in, chosen and unplugged")
     func readyLineFollowsInputs() async throws {
-        var connected = [Self.builtIn]
-        let (controller, host) = today { connected }
+        let connected = TestInput([Self.builtIn])
+        let (controller, host) = today { connected.value }
         defer { host.close(); controller.teardown() }
         #expect(await host.settle(timeout: .seconds(10)) { host.node(identifier: "today.start") != nil }, "no stage: \(host.names())")
         let atStart = try #require(host.bitmap())
 
         // A USB microphone is plugged in and macOS makes it the system input.
         let pluggedIn = [AudioInputDevice(id: "builtin", name: "MacBook Pro Microphone", isDefault: false), Self.usbDefault]
-        connected = pluggedIn
+        connected.value = pluggedIn
         controller.microphone.refreshDevices()
         await host.settle()
         let afterPlugIn = try #require(host.bitmap())
@@ -57,7 +57,7 @@ struct TodayMicrophoneLabelTransitionTests {
 
         // The chosen microphone is unplugged, so dictation falls back to the system input.
         let afterUnplug = [Self.usbDefault]
-        connected = afterUnplug
+        connected.value = afterUnplug
         controller.microphone.refreshDevices()
         await host.settle()
         #expect(TransitionHost.difference(afterPlugIn, try #require(host.bitmap())) < 0.0005,

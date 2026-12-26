@@ -66,6 +66,7 @@ final class FakeApplicationActivator: @unchecked Sendable {
     private var runningStorage: Set<String>
     private var activatableStorage: Set<String>
     private var activationRequestsStorage: [String] = []
+    private var stenoHasKeyboardStorage = false
 
     init(
         frontmost: String? = productionPathBundleID,
@@ -102,6 +103,12 @@ final class FakeApplicationActivator: @unchecked Sendable {
                 activatableStorage.remove(productionPathBundleID)
             }
         }
+    }
+
+    /// A Steno window has the keyboard although the target app is in front.
+    var stenoHasKeyboard: Bool {
+        get { lock.withLock { stenoHasKeyboardStorage } }
+        set { lock.withLock { stenoHasKeyboardStorage = newValue } }
     }
 
     var activationRequests: [String] { lock.withLock { activationRequestsStorage } }
@@ -219,6 +226,7 @@ func makeFakeInsertionSystem(
         accessibility: accessibility,
         activateApplication: { activator.activate($0) },
         frontmostApplicationBundleIdentifier: { activator.frontmostBundleIdentifier() },
+        hasKeyboard: { activator.frontmostBundleIdentifier() == $0 && !activator.stenoHasKeyboard },
         postKeyEvents: { keys.post($0, $1) },
         pasteKeyCode: { pasteKeyCode }
     )
@@ -261,11 +269,14 @@ final class FakePasteboard: RestorableClipboardService, @unchecked Sendable {
     private var concealedWritesStorage: [String] = []
     private var restoreCountStorage = 0
     private var restoreAttemptCountStorage = 0
+    private let copyDuringSnapshot: Item?
     private var externalWriteOnTransientWrite: Item?
     private var onTransientWriteStorage: (@Sendable () -> Void)?
+    private var duringNextSnapshotStorage: (@Sendable () async -> Void)?
 
-    init(items: [Item] = []) {
+    init(items: [Item] = [], copyDuringSnapshot: Item? = nil) {
         itemsStorage = items
+        self.copyDuringSnapshot = copyDuringSnapshot
     }
 
     func setString(_ text: String) async throws {
@@ -290,13 +301,17 @@ final class FakePasteboard: RestorableClipboardService, @unchecked Sendable {
     }
 
     func makeRestorePoint() async -> ClipboardRestorePoint {
-        lock.withLock {
-            ClipboardRestorePoint(items: itemsStorage.map { item in
+        defer { if let copyDuringSnapshot { userCopies(copyDuringSnapshot) } }
+        let (point, action) = lock.withLock {
+            defer { duringNextSnapshotStorage = nil }
+            return (ClipboardRestorePoint(items: itemsStorage.map { item in
                 ClipboardRestorePoint.Item(representations: item.representations
                     .sorted { $0.key < $1.key }
                     .map { ClipboardRestorePoint.Representation(type: $0.key, data: $0.value) })
-            })
+            }), duringNextSnapshotStorage)
         }
+        await action?()
+        return point
     }
 
     func setTransientString(_ text: String) async throws -> Int {
@@ -347,6 +362,11 @@ final class FakePasteboard: RestorableClipboardService, @unchecked Sendable {
         lock.withLock { onTransientWriteStorage = action }
     }
 
+    /// Runs once while the next restore point is read, as something that happens during a slow read.
+    func duringNextSnapshot(_ action: @escaping @Sendable () async -> Void) {
+        lock.withLock { duringNextSnapshotStorage = action }
+    }
+
     /// The user copies something new.
     func userCopies(_ item: Item) {
         lock.withLock {
@@ -391,7 +411,7 @@ import StenoKitTestSupport
 struct ProductionCoordinatorHarness {
     let coordinator: SessionCoordinator
     let historyStore: HistoryStore
-    let historyURL: URL
+    let files: TestDirectory
 }
 
 /// Builds `SessionCoordinator` the way DictationController does, with a
@@ -403,11 +423,10 @@ func makeProductionCoordinator(
     accessibility: FakeAccessibilityClient,
     profile: StyleProfile? = nil
 ) throws -> ProductionCoordinatorHarness {
-    let directory = URL(fileURLWithPath: NSTemporaryDirectory())
-    let audioURL = directory.appendingPathComponent("insertion-\(UUID().uuidString).wav")
+    let files = try TestDirectory()
+    let audioURL = files.url.appendingPathComponent("audio.wav")
     try Data().write(to: audioURL)
-    let historyURL = directory.appendingPathComponent("insertion-history-\(UUID().uuidString).json")
-    let historyStore = HistoryStore(storageURL: historyURL)
+    let historyStore = HistoryStore(storageURL: files.url.appendingPathComponent("history.json"))
     let coordinator = SessionCoordinator(
         captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
         transcriptionEngine: StaticTranscriptionEngine { _, _ in
@@ -423,7 +442,7 @@ func makeProductionCoordinator(
     return ProductionCoordinatorHarness(
         coordinator: coordinator,
         historyStore: historyStore,
-        historyURL: historyURL
+        files: files
     )
 }
 #endif

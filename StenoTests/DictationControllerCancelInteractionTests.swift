@@ -35,13 +35,12 @@ struct DictationControllerCancelInteractionTests {
         controller.pressToTalkStart()
         try #require(await cancelTestEventually { await harness.capture.startedCount() == 2 })
         controller.pressToTalkStop()
-        #expect(await cancelTestEventually { @MainActor in controller.status == "Transcript inserted." })
+        #expect(await cancelTestEventually { @MainActor in controller.status == "Transcript typed." })
         #expect(await cancelTestEventually { await harness.usage.recordedCount() == 1 })
         #expect(await harness.history.recent(limit: 10).map(\.cleanText) == ["Second dictation."])
         #expect(await cancelTestEventually { @MainActor in harness.media.ended == harness.media.begun })
 
-        controller.teardown()
-        await harness.coordinator.shutdown()
+        await controller.teardownAndWait()
     }
 
     @Test("Cancel while transcribing a recording the microphone cut short leaves no microphone warning")
@@ -69,12 +68,11 @@ struct DictationControllerCancelInteractionTests {
         controller.pressToTalkStart()
         try #require(await cancelTestEventually { await harness.capture.startedCount() == 2 })
         controller.pressToTalkStop()
-        #expect(await cancelTestEventually { @MainActor in controller.status == "Transcript inserted." })
+        #expect(await cancelTestEventually { @MainActor in controller.status == "Transcript typed." })
         #expect(controller.lastError.isEmpty)
         #expect(!harness.presenter.hostedEvidenceShownStates().contains { $0.isFailure })
 
-        controller.teardown()
-        await harness.coordinator.shutdown()
+        await controller.teardownAndWait()
     }
 }
 

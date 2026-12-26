@@ -566,6 +566,7 @@ func indeterminateAccessibilityWriteIsTerminal() async throws {
     #expect(result.status == .failed)
     #expect(result.method == .accessibility)
     #expect(result.errorMessage == "The editor did not confirm whether the insertion completed")
+    #expect(DictationRecord.outcomeName(for: result) == "unconfirmed")
     #expect(client.writes == ["maybe inserted"])
     #expect(await commits.snapshot().isEmpty)
     #expect(await clipboard.copyCount == 0)
@@ -601,8 +602,32 @@ func directTypingPostEventDriftIsTerminal() async throws {
     #expect(result.status == .failed)
     #expect(result.method == .direct)
     #expect(result.errorMessage == "The editor did not confirm whether the insertion completed")
+    #expect(DictationRecord.outcomeName(for: result) == "unconfirmed")
+    let overlay = try #require(DictationResultPresentation.overlayResult(for: result, appName: "Mail"))
+    let presentation = OverlayPresentation.make(for: .result(overlay, showsWords: true))
+    #expect(presentation.label.contains("Check"))
+    #expect(presentation.action == .copy)
     #expect(posted.chunks == [String(repeating: "a", count: 20)])
     #expect(await clipboard.copyCount == 0)
+}
+
+@Test("A refused exact paste preserves a newer clipboard even when the recovery text differs",
+      arguments: [true, false])
+func exactPasteWithNewClipboard(secure: Bool) async throws {
+    let pasteboard = FakePasteboard()
+    let handle = try makeExactTargetHandle(client: ExactTargetAccessibilityClient())
+    pasteboard.simulateExternalWriteAfterNextTransientWrite(
+        FakePasteboard.Item(representations: ["public.utf8-plain-text": Data("other".utf8)])
+    )
+    let transport = ClipboardInsertionTransport(clipboard: pasteboard) { _ in
+        .skipped(reason: "Focus changed", cause: secure ? .secureField : .fieldChanged, copiedConcealed: secure)
+    }
+    let outcome = try await transport.insertAndReturnOutcome(
+        text: "Hello.", target: exactTargetAppContext, editorTarget: handle, exactTargetText: " hello"
+    )
+    #expect(outcome.skippedCause == .clipboardChanged)
+    #expect(outcome.copiedConcealed == secure)
+    #expect(pasteboard.plainText == "other")
 }
 
 @Test("Direct typing advances captured context and selection across every chunk")
@@ -686,6 +711,28 @@ func directTypingFinalChunkMismatchIsTerminal() async throws {
     #expect(result.errorMessage == "The editor did not confirm whether the insertion completed")
     #expect(posted.chunks.count == 3)
     #expect(await clipboard.copyCount == 0)
+}
+
+@Test("Posting every keystroke to an editor that accepts none reports only what was sent")
+func typingWithoutAReceipt() async throws {
+    let posted = ExactTargetPostedChunks()
+    let transport = DirectTypingInsertionTransport(
+        isProcessTrusted: { true },
+        preparedEventPoster: { _, _, chunk, _ in posted.append(chunk) },
+        activateApplication: { _ in true },
+        frontmostApplicationBundleIdentifier: { exactTargetAppContext.bundleIdentifier }
+    )
+    let text = "One long sentence in an unresponsive editor."
+    let result = await InsertionService(transports: [transport]).insert(text: text, target: exactTargetAppContext)
+    #expect(posted.chunks.joined() == text)
+    #expect(DictationRecord.outcomeName(for: result) == "sent")
+    let overlay = try #require(DictationResultPresentation.overlayResult(for: result, appName: "Editor"))
+    let notice = OverlayPresentation.make(for: .result(overlay, showsWords: true))
+    #expect(notice.kind != .inserted)
+    #expect(notice.label == "Typed into Editor")
+    #expect(notice.announcement == notice.label)
+    #expect(DictationResultPresentation.presentation(of: overlay, style: .nothing, successNoticesShown: 0)
+        == .silent(announcement: "Typed into Editor"))
 }
 
 @Test("Direct typing chunks preserve UTF-16 scalar boundaries")

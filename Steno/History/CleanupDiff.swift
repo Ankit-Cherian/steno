@@ -74,29 +74,47 @@ enum CleanupDiff {
         comparable(token).lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
-    /// Longest-common-subsequence over words. Dictations are short, so O(n·m) is fine;
-    /// very long texts fall back to one removed and one added block.
+    /// Longest-common-subsequence over words, compared as numbers: the comparison is O(n·m), and
+    /// comparing strings in it held up the window for a long dictation. Very long texts fall back
+    /// to one removed and one added block.
     private static func wordOperations(_ old: [String], _ new: [String]) -> [Operation] {
         guard old.count * new.count <= 4_000_000 else {
             return old.map { .removed($0) } + new.map { .added($0) }
         }
         let n = old.count, m = new.count
-        var table = Array(repeating: Array(repeating: 0, count: m + 1), count: n + 1)
-        if n > 0, m > 0 {
-            for i in stride(from: n - 1, through: 0, by: -1) {
-                for j in stride(from: m - 1, through: 0, by: -1) {
-                    table[i][j] = comparable(old[i]) == comparable(new[j])
-                        ? table[i + 1][j + 1] + 1
-                        : max(table[i + 1][j], table[i][j + 1])
+        var numbers: [String: Int32] = [:]
+        func number(_ token: String) -> Int32 {
+            let word = comparable(token)
+            if let known = numbers[word] { return known }
+            let next = Int32(numbers.count)
+            numbers[word] = next
+            return next
+        }
+        let a = old.map(number), b = new.map(number)
+        // One row after the other: a cell is at `row * width + column`.
+        let width = m + 1
+        let table = [Int32](unsafeUninitializedCapacity: (n + 1) * width) { table, count in
+            table.initialize(repeating: 0)
+            count = (n + 1) * width
+            a.withUnsafeBufferPointer { a in
+                b.withUnsafeBufferPointer { b in
+                    for i in stride(from: n - 1, through: 0, by: -1) {
+                        let row = i * width, below = row + width
+                        for j in stride(from: m - 1, through: 0, by: -1) {
+                            table[row + j] = a[i] == b[j]
+                                ? table[below + j + 1] + 1
+                                : max(table[below + j], table[row + j + 1])
+                        }
+                    }
                 }
             }
         }
         var ops: [Operation] = []
         var i = 0, j = 0
         while i < n, j < m {
-            if comparable(old[i]) == comparable(new[j]) {
+            if a[i] == b[j] {
                 ops.append(.same(new[j])); i += 1; j += 1
-            } else if table[i + 1][j] >= table[i][j + 1] {
+            } else if table[(i + 1) * width + j] >= table[i * width + j + 1] {
                 ops.append(.removed(old[i])); i += 1
             } else {
                 ops.append(.added(new[j])); j += 1
@@ -143,5 +161,21 @@ enum CleanupDiff {
     /// Words changed by cleanup: removed plus added runs, counted once per run.
     static func changeCount(before: String, after: String) -> Int {
         segments(before: before, after: after).filter { $0.kind != .same }.count
+    }
+}
+
+/// The last comparison, reused while both texts are the same, so a redraw does not repeat it.
+@MainActor
+final class CleanupDiffMemo {
+    private var before: String?
+    private var after: String?
+    private var value: [CleanupDiff.Segment] = []
+
+    func segments(before: String, after: String) -> [CleanupDiff.Segment] {
+        if self.before == before, self.after == after { return value }
+        self.before = before
+        self.after = after
+        value = CleanupDiff.segments(before: before, after: after)
+        return value
     }
 }

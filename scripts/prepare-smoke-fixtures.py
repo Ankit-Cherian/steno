@@ -14,11 +14,13 @@ def main():
         "filler-heavy-small-model",
         "ide-slash-safety",
     }
+    manifest["benchmarkName"] = "Synthetic cleanup check (scripted transcripts)"
     samples = manifest["samples"]
     if (manifest["evidenceTier"] != "smokeFixture"
             or len(samples) != len(expected_ids)
             or {sample["id"] for sample in samples} != expected_ids):
         raise SystemExit("Unexpected smoke manifest; update the fixture definitions explicitly.")
+    manifest["evidenceTier"] = "scriptedTranscripts"
     for sample in samples:
         if sample["audioPath"] != f"fixtures/audio/{sample['id']}.wav":
             raise SystemExit("Unexpected smoke audio path.")

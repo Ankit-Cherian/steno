@@ -8,8 +8,7 @@ public struct DictationRecord: Sendable, Codable, Equatable {
     public var schemaVersion: Int?
     /// Identifies the dictation attempt. It is the session ID created when capture started.
     public var attemptID: UUID?
-    /// "inserted", "pasted", "copied", "notPasted", "failed" or "noSpeech". A string, so another
-    /// value written by a newer version still decodes.
+    /// A DictationDelivery raw value. Newer outcomes remain readable by older versions.
     public var outcome: String?
     /// Why the text was copied instead of inserted, as a `CopyReason` raw value. Nil unless the
     /// outcome is "copied" and the insertion said why.
@@ -153,45 +152,27 @@ public struct DictationRecord: Sendable, Codable, Equatable {
     }
 
     /// The outcome of a paste skipped because another app wrote to the clipboard first.
-    public static let notPastedOutcome = "notPasted"
+    public static let notPastedOutcome = DictationDelivery.notPasted.rawValue
 
     /// The record's outcome for an insertion result.
     public static func outcomeName(for result: InsertResult) -> String {
-        switch result.status {
-        case .inserted:
-            return result.method == .clipboardPaste ? "pasted" : "inserted"
-        case .copiedOnly:
-            if result.pasteAttempted == true { return "pasted" }
-            // Another app wrote to the clipboard first, so nothing was pasted or left copied.
-            return result.copyReason == .clipboardChanged ? notPastedOutcome : "copied"
-        case .failed:
-            return "failed"
-        case .noSpeech:
-            return "noSpeech"
-        }
+        result.delivery.rawValue
     }
 
     /// The record's copy reason for an insertion result: a `CopyReason` raw value when the text
     /// was copied for a known reason, otherwise nil.
     public static func copyReasonName(for result: InsertResult) -> String? {
-        guard outcomeName(for: result) == "copied", let reason = result.copyReason else { return nil }
+        guard result.delivery == .copied, let reason = result.copyReason else { return nil }
         return CopyReason(reason).rawValue
     }
 
     /// The record's name for how text reached the app, or nil when it didn't.
     public static func insertionMethodName(for result: InsertResult) -> String? {
-        switch result.status {
-        case .inserted:
-            switch result.method {
-            case .direct: return "typed"
-            case .accessibility: return "accessibility"
-            case .clipboardPaste: return "pasted"
-            case .none: return nil
-            }
-        case .copiedOnly:
-            if result.pasteAttempted == true { return "pasted" }
-            return result.copyReason == .clipboardChanged ? nil : "copied"
-        case .failed, .noSpeech:
+        switch result.delivery {
+        case .inserted: return InsertionMethodKind.accessibility.rawValue
+        case .sent: return result.method == .direct ? InsertionMethodKind.typed.rawValue : nil
+        case .pasteSent, .copied: return result.delivery.rawValue
+        case .notPasted, .unconfirmed, .failed, .noSpeech:
             return nil
         }
     }

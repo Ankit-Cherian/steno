@@ -70,8 +70,10 @@ struct GroveInsightsRulesTests {
         var summary = GroveInsightsSummary(scope: .thisMonth, words: 10, timeSavedMS: nil, paceWordsPerMinute: 146,
                                            paceIsEstimate: false, streakDays: 18, busiestDay: nil, rangeLabel: "")
         #expect(GroveInsightsSummary.plain(summary.followUp)
-            == "You speak at 146 words a minute, and you’ve dictated 18 days in a row. All of it was heard and written on this Mac.")
+            == "You speak at 146 words a minute overall, and you’ve dictated 18 days in a row. All of it was heard and written on this Mac.")
         summary.streakDays = 1
+        #expect(GroveInsightsSummary.plain(summary.followUp) == "You speak at 146 words a minute overall. All of it was heard and written on this Mac.")
+        summary.scope = .allTime
         #expect(GroveInsightsSummary.plain(summary.followUp) == "You speak at 146 words a minute. All of it was heard and written on this Mac.")
         summary.paceWordsPerMinute = nil
         #expect(GroveInsightsSummary.plain(summary.followUp) == "All of it was heard and written on this Mac.")
@@ -89,12 +91,28 @@ struct GroveInsightsRulesTests {
         #expect(ranked.map(\.appBundleID) == ["d", "a", "b"])
     }
 
+    @Test("Time saved is typing the finished words, less the time the spoken ones took")
+    func timeSavedUsesBothCounts() {
+        let now = Date()
+        var day = Self.day(now, words: 4_000, minutes: 0)
+        day.spokenWordCount = 6_000
+        day.unavailableDurationSessionCount = 1
+        var snapshot = Self.snapshot(days: [day], now: now)
+        snapshot.averageWordsPerMinute = 100
+        let summary = GroveInsightsSummary.make(snapshot: snapshot, now: now)
+        #expect(summary.words == 4_000)
+        // 100 minutes to type 4,000 words at 40 a minute, 60 to say 6,000 at 100 a minute.
+        #expect(summary.timeSavedMS == 40 * 60_000)
+    }
+
     @Test("An app's share is a whole percent of every counted word")
     func appShare() {
         #expect(GroveAppWordRows.share(96_168, of: 119_717) == "80%")
         #expect(GroveAppWordRows.share(3_286, of: 119_717) == "3%")
         #expect(GroveAppWordRows.share(400, of: 119_717) == "<1%")
         #expect(GroveAppWordRows.share(0, of: 0) == "0%")
+        #expect(GroveAppWordRows.share(29, of: 200) == "15%", "14.5% rounds up")
+        #expect(GroveAppWordRows.share(23, of: 40) == "58%", "57.5% rounds up")
     }
 
     private static func day(_ date: Date, words: Int, minutes: Int) -> DailyUsage {
@@ -109,6 +127,7 @@ struct GroveInsightsRulesTests {
         var snapshot = UsageAnalyticsSnapshot.empty
         snapshot.totalSessions = days.count
         snapshot.totalWords = words
+        snapshot.totalSpokenWords = days.reduce(0) { $0 + $1.spokenWordCount }
         snapshot.totalDurationMS = duration
         snapshot.averageWordsPerMinute = duration > 0 ? Double(words) / (Double(duration) / 60_000) : 0
         snapshot.exactDurationSessionCount = days.count

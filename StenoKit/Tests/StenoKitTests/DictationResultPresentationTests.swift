@@ -24,6 +24,27 @@ struct DictationResultPresentationTests {
         return result
     }
 
+    @Test("The first notice never promises a paste or an unwritten History entry", arguments: [
+        (result(.copiedOnly, method: .clipboardPaste, pasted: true), "Paste sent to Mail"),
+        (result(.copiedOnly, method: .clipboardPaste, reason: .clipboardChanged), "Not pasted. Clipboard changed."),
+        (result(.copiedOnly, method: .clipboardPaste, reason: .clipboardChanged, historyWarning: "disk full"),
+         "Not pasted. Clipboard changed.")
+    ])
+    func clipboardReceipt(_ input: InsertResult, expected: String) throws {
+        let result = try #require(DictationResultPresentation.overlayResult(for: input, appName: "Mail"))
+        let state = OverlayState.result(result, showsWords: true)
+        let notice = OverlayPresentation.make(for: state)
+        #expect(notice.label == expected)
+        #expect(notice.announcement == expected)
+        #expect(notice.keyHint == nil)
+        #expect(notice.kind != .inserted)
+        #expect(!DictationResultPresentation.isSuccessNoticeWithWords(state))
+        if input.copyReason == .clipboardChanged {
+            #expect(notice.action == .copy)
+            #expect(state.legacyEquivalent == .failure(message: expected))
+        }
+    }
+
     @Test("Each insertion outcome maps to one overlay result", arguments: [
         (result(.inserted), OverlayResult?.some(.inserted(appName: "Mail", method: .typed))),
         (result(.inserted, method: .accessibility), .inserted(appName: "Mail", method: .accessibility)),
@@ -48,7 +69,7 @@ struct DictationResultPresentationTests {
         (result(.noSpeech, method: .none), nil),
     ])
     func mapping(result: InsertResult, expected: OverlayResult?) {
-        #expect(DictationResultPresentation.overlayResult(for: result, appName: "Mail") == expected)
+        #expect(DictationResultPresentation.overlayResult(for: result, appName: "Mail", hasHistoryEntry: true) == expected)
     }
 
     private static let typed = OverlayResult.inserted(appName: "Mail", method: .typed)
@@ -64,8 +85,8 @@ struct DictationResultPresentationTests {
         (typed, .always, 0, .overlay(.result(typed, showsWords: true))),
         (typed, .always, 400, .overlay(.result(typed, showsWords: true))),
         // "Show nothing" shows no overlay but still announces.
-        (typed, .nothing, 0, .silent(announcement: "Inserted into Mail")),
-        (typed, .nothing, 400, .silent(announcement: "Inserted into Mail")),
+        (typed, .nothing, 0, .silent(announcement: "Typed into Mail")),
+        (typed, .nothing, 400, .silent(announcement: "Typed into Mail")),
         // "Only when it matters": words for the first 20, then the brief check.
         (typed, .matters, 0, .overlay(.result(typed, showsWords: true))),
         (typed, .matters, 19, .overlay(.result(typed, showsWords: true))),
@@ -77,8 +98,8 @@ struct DictationResultPresentationTests {
     }
 
     @Test("Copies and problems always show words, even with Show nothing", arguments: [
-        OverlayResult.copied(.secureField), .notPasted, .failed(savedInHistory: true),
-        .microphoneDisconnected(insertedPartial: true), .transcriptionFailed, .microphoneAccessOff,
+        OverlayResult.copied(.secureField), .notPasted, .unconfirmed, .failed(savedInHistory: true),
+        .microphoneDisconnected(insertedPartial: true), .transcriptionFailed(recordingKept: true), .microphoneAccessOff,
         .shortcutsUnavailable, .speechModelMissing,
     ])
     func problemsAlwaysShow(result: OverlayResult) {
@@ -88,11 +109,11 @@ struct DictationResultPresentationTests {
         }
     }
 
-    @Test("Show nothing without an app name announces Inserted")
+    @Test("Show nothing without an app name announces Sent")
     func announcementWithoutApp() {
         #expect(DictationResultPresentation.presentation(
             of: .inserted(appName: nil, method: .typed), style: .nothing, successNoticesShown: 0
-        ) == .silent(announcement: "Inserted"))
+        ) == .silent(announcement: "Typed"))
     }
 
     @Test("Saved values for After inserting", arguments: [
@@ -106,7 +127,7 @@ struct DictationResultPresentationTests {
     @Test("Only a successful insertion shown with words counts toward the first 20")
     func countsTowardLimit() {
         #expect(DictationResultPresentation.isSuccessNoticeWithWords(.result(Self.typed, showsWords: true)))
-        #expect(DictationResultPresentation.isSuccessNoticeWithWords(.result(Self.pasted, showsWords: true)))
+        #expect(!DictationResultPresentation.isSuccessNoticeWithWords(.result(Self.pasted, showsWords: true)))
         #expect(!DictationResultPresentation.isSuccessNoticeWithWords(.result(Self.typed, showsWords: false)))
         #expect(!DictationResultPresentation.isSuccessNoticeWithWords(.result(.copied(.other), showsWords: true)))
     }

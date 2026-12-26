@@ -4,8 +4,7 @@ import Testing
 @testable import Steno
 
 /// A dictation whose paste was skipped because another app wrote to the clipboard (the island
-/// says "Not pasted. Saved in History.") is Not Inserted in Today, the History list and filters,
-/// and How It Was Written. It is never a copy.
+/// says "Not pasted. Clipboard changed.") must not read as copied anywhere in the app.
 @Suite("Dictation that was not pasted")
 @MainActor
 struct NotPastedDictationTests {
@@ -33,6 +32,27 @@ struct NotPastedDictationTests {
         try #require(entry.record?.outcome == "notPasted")
         try #require(entry.record?.copyReason == nil)
         return entry
+    }
+
+    @Test("A partial write survives saving, points back to the app and never suggests a blind retry")
+    func unconfirmedEditorWrite() throws {
+        let result = InsertResult(status: .failed, method: .direct, insertedText: "The whole sentence.")
+        let record = DictationRecord(outcome: DictationRecord.outcomeName(for: result), insertionMS: 35,
+                                     insertionMethod: DictationRecord.insertionMethodName(for: result))
+        let entry = TranscriptEntry(
+            appBundleID: "com.apple.mail", rawText: result.insertedText, cleanText: result.insertedText,
+            durationMS: 800, audioURL: nil, insertionStatus: result.status, record: record)
+        let saved = try JSONDecoder().decode(TranscriptEntry.self, from: JSONEncoder().encode(entry))
+        #expect(saved.delivery == result.delivery)
+        #expect(saved.delivery.historyFilter == .needsReview)
+        #expect(GroveRules.result(for: saved).text == "Insertion unconfirmed")
+        #expect(WhatHappenedSummary(entry: saved, appName: "Mail")?.steps.last?.detail == "Check Mail")
+        guard case .problem(let note) = GroveTodayFlow.resolve(saved, appName: "Mail") else {
+            Issue.record("The text may only be partly inserted")
+            return
+        }
+        #expect(note.action == .copy)
+        #expect(note.message.contains("Check the app before pasting again."))
     }
 
     /// A genuine copy (the app changed), as the coordinator records it.
@@ -73,30 +93,38 @@ struct NotPastedDictationTests {
     func chipDoesNotCallANotPastedDictationCopied() throws {
         let entry = try notPastedEntry()
         let texts = GroveRules.chips(for: entry).map(\.text)
-        #expect(texts == ["Not inserted · Saved in History"], "chips were \(texts)")
+        #expect(texts == ["Not inserted"], "chips were \(texts)")
         #expect(GroveRules.result(for: entry).text == "Not inserted")
     }
 
-    @Test("A not-pasted dictation is listed under Not Inserted and not under Copied")
+    @Test("Conflicting older paste fields never put one dictation in two filters")
+    func conflictingFields() throws {
+        var entry = try notPastedEntry()
+        entry.pasteAttempted = true
+        #expect(entry.wasNotPasted && !entry.wasPasted)
+        let matches = HistoryFilter.allCases.filter {
+            !HistoryRules.entries([entry], matching: "", filter: $0).isEmpty
+        }
+        #expect(matches == [.all, .needsReview])
+        #expect(GroveRules.result(for: entry).text == "Not inserted")
+    }
+
+    @Test("A not-pasted dictation is listed under Needs Review and not under Copied")
     func notPastedDictationBelongsUnderNotInserted() throws {
         let entry = try notPastedEntry()
         #expect(HistoryRules.entries([entry], matching: "", filter: .copied).isEmpty)
-        #expect(HistoryRules.entries([entry], matching: "", filter: .notInserted).count == 1)
+        #expect(HistoryRules.entries([entry], matching: "", filter: .needsReview).count == 1)
     }
 
     @Test("How it was written does not say a not-pasted dictation was copied to the clipboard")
     func howItWasWrittenDoesNotSayNotPastedWentToTheClipboard() throws {
         let entry = try notPastedEntry()
-        let record = try #require(entry.record)
-        let model = try #require(GroveHowItWasWritten.Model.make(entry: entry, record: record, appName: "Mail"))
+        let model = try #require(WhatHappenedSummary(entry: entry, appName: "Mail"))
         #expect(model.verb != "Copied", "the sentence verb was \(model.verb)")
         #expect(model.steps.last?.name != "Copied", "the last step was \(String(describing: model.steps.last))")
         let said = model.steps.map { "\($0.name) \($0.detail)" }.joined(separator: " ").lowercased()
         #expect(!said.contains("to the clipboard"), "steps said: \(said)")
-        // The summary behind the section, too.
-        let summary = WhatHappenedSummary.make(entry: entry, record: record, appName: "Mail")
-        #expect(summary.rows.last?.step != "Copied")
-        #expect(summary.rows.last?.detail.lowercased().contains("to the clipboard") != true)
+        #expect(model.steps.last?.detail == "Clipboard changed")
     }
 
     @Test("Genuine copies and records-less 1.0.x copies still read Copied")
@@ -105,15 +133,15 @@ struct NotPastedDictationTests {
         let copied = try copiedEntry()
         #expect(GroveRules.chips(for: copied).map(\.text) == ["Copied · App changed"])
         #expect(GroveTodayFlow.resolve(copied, appName: "Mail")
-            == .settled(GroveOutcome(kind: .copied, title: "Copied · App changed", text: copied.displayText)))
+            == .settled(GroveOutcome(title: "Copied · App changed", text: copied.displayText)))
         #expect(HistoryRules.entries([copied], matching: "", filter: .copied).count == 1)
-        #expect(HistoryRules.entries([copied], matching: "", filter: .notInserted).isEmpty)
+        #expect(HistoryRules.entries([copied], matching: "", filter: .needsReview).isEmpty)
         // A 1.0.x entry has no record and a bare .copiedOnly status.
         let old = TranscriptEntry(appBundleID: "com.apple.mail", rawText: "a", cleanText: "A.", durationMS: 1_000,
                                   audioURL: nil, insertionStatus: .copiedOnly)
         #expect(GroveRules.chips(for: old).map(\.text) == ["Copied"])
         #expect(GroveTodayFlow.resolve(old, appName: "Mail")
-            == .settled(GroveOutcome(kind: .copied, title: "Copied", text: old.displayText)))
+            == .settled(GroveOutcome(title: "Copied", text: old.displayText)))
         #expect(HistoryRules.entries([old], matching: "", filter: .copied).count == 1)
     }
 }

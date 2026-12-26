@@ -59,6 +59,8 @@ GIT_DIR="$UPSTREAM_GIT_DIR" GIT_WORK_TREE="$PATCHED_ROOT" cmake --build "$BUILD_
 
 mkdir -p "$(dirname "$OUTPUT")"
 
+# macOS keeps compiled graphics code by bundle identifier. Programs without one share a cache, and
+# the helper would compile the engine again, for about 6 seconds, whenever another one holds it.
 xcrun clang++ \
   -arch "$EXPECTED_ARCHITECTURE" \
   -std=c++17 \
@@ -74,6 +76,7 @@ xcrun clang++ \
   "$SOURCE" \
   -L "$BUILD_DIR/src" \
   -lwhisper \
+  -Wl,-sectcreate,__TEXT,__info_plist,"$ROOT_DIR/runtime-helper/Info.plist" \
   -Wl,-rpath,@executable_path/../Frameworks \
   -Wl,-rpath,@executable_path/../src \
   -Wl,-rpath,@executable_path/../ggml/src \

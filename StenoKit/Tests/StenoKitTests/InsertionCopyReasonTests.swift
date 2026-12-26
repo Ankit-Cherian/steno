@@ -127,6 +127,22 @@ struct InsertionCopyReasonTests {
         #expect(scenario.keys.events.isEmpty)
     }
 
+    @Test("Losing the target and the clipboard together never invites pasting someone else's text")
+    func appAndClipboardChanged() async {
+        let scenario = ReasonScenario(
+            accessibility: FakeAccessibilityClient(focusedBundle: "com.apple.Notes"),
+            activator: FakeApplicationActivator(frontmost: "com.apple.Notes", running: ["com.apple.Notes"])
+        )
+        scenario.pasteboard.simulateExternalWriteAfterNextTransientWrite(
+            FakePasteboard.Item(representations: ["public.utf8-plain-text": Data("other".utf8)])
+        )
+        let result = await scenario.service().insert(text: "my words", target: terminal)
+        #expect(result.delivery == .notPasted)
+        #expect(result.copyReason == .clipboardChanged)
+        #expect(scenario.pasteboard.plainText == "other")
+        #expect(scenario.keys.events.isEmpty)
+    }
+
     @Test("A sent paste carries no copy reason")
     func pasteHasNoReason() async {
         let scenario = ReasonScenario(

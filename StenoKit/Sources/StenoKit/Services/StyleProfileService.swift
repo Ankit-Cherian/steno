@@ -32,10 +32,11 @@ public actor StyleProfileService {
 
     /// The profile for `app`, with a retired structure replaced by the nearest one that works.
     public func resolve(for app: AppContext) -> StyleProfile {
-        if let appProfile = appProfiles[app.bundleIdentifier] {
-            return appProfile.withEffectiveStructure
-        }
+        appProfiles[app.bundleIdentifier]?.withEffectiveStructure ?? Self.builtIn(for: app, global: globalProfile)
+    }
 
+    /// The profile an app without one of its own gets: a new override starts from it.
+    public static func builtIn(for app: AppContext, global: StyleProfile) -> StyleProfile {
         if app.isIDE {
             return StyleProfile(
                 name: "IDE",
@@ -56,7 +57,7 @@ public actor StyleProfileService {
             )
         }
 
-        return globalProfile.withEffectiveStructure
+        return global.withEffectiveStructure
     }
 }
 

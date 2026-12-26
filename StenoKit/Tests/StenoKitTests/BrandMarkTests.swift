@@ -180,7 +180,7 @@ struct BrandMarkViewTests {
         #expect(view.barbsOpacity == 1, "at most one write per interval")
         now = 0.2
         view.setLevel(0)
-        #expect(view.barbsOpacity == NibLayer.reducedMotionOpacityRange.lowerBound)
+        #expect(view.barbsOpacity == BrandMark.Motion.reducedOpacity.lowerBound)
         view.play(.writing, animated: true)
         #expect(view.quillOpacity == BrandMarkView.dimmedOpacity && view.lineAnimation(forKey: BrandMarkView.loopKey) == nil)
         view.play(.written, animated: true)
@@ -194,5 +194,19 @@ struct BrandMarkViewTests {
         let view = makeView(side: 30)
         view.pixelScale = 1
         #expect(view.cut == .small)
+    }
+}
+
+@MainActor
+@Suite("The voice quill when Reduce Motion changes")
+struct BrandMarkReduceMotionChangeTests {
+    @Test("Turning on Reduce Motion while the quill is writing stops it")
+    func reduceMotionStopsTheWritingQuill() {
+        let quill = BrandMarkView(frame: NSRect(x: 0, y: 0, width: 24, height: 24))
+        quill.layoutSubtreeIfNeeded()
+        quill.play(.writing, animated: true)
+        #expect(quill.isAnimating)
+        quill.reduceMotion = true
+        #expect(!quill.isAnimating)
     }
 }

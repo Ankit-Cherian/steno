@@ -38,12 +38,11 @@ struct DictationControllerTranscriptionCancelTests {
         try #require(await cancelTestEventually { await harness.capture.startedCount() == 2 })
         controller.pressToTalkStop()
         #expect(await cancelTestEventually { await harness.transport.texts() == ["Second dictation."] })
-        #expect(await cancelTestEventually { @MainActor in controller.status == "Transcript inserted." })
+        #expect(await cancelTestEventually { @MainActor in controller.status == "Transcript typed." })
         let entries = await harness.history.recent(limit: 10)
         #expect(entries.map(\.cleanText) == ["Second dictation."])
 
-        controller.teardown()
-        await harness.coordinator.shutdown()
+        await controller.teardownAndWait()
     }
 }
 

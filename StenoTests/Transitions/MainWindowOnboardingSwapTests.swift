@@ -55,21 +55,9 @@ struct MainWindowOnboardingSwapTests {
         return result
     }
 
-    private func settle(_ window: NSWindow, timeout: Duration = .seconds(5), until condition: () -> Bool) async -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        repeat {
-            window.contentView?.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            try? await Task.sleep(for: .milliseconds(16))
-            if condition() { return true }
-        } while clock.now < deadline
-        return condition()
-    }
-
     @Test("Showing and closing onboarding over the library changes none of the window's settings")
     func swapChangesNoWindowSetting() async throws {
-        TransitionHost.enableAccessibilityTree()
+        PerfTourDriver.enableAccessibility()
         let controller = TransitionFixtures.sampleController()
         let window = OffscreenWindow(contentRect: CGRect(x: -20_000, y: -20_000, width: 1000, height: 720),
                                      styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -90,19 +78,19 @@ struct MainWindowOnboardingSwapTests {
 
         let library = { names(in: hosting).contains("today.start") && (window.toolbar?.items.isEmpty == false) }
         let onboarding = { names(in: hosting).contains("onboarding.start") }
-        #expect(await settle(window) { library() && window.titleVisibility == .hidden },
+        #expect(await eventuallyOnMain { library() && window.titleVisibility == .hidden },
                 "the library did not show under its toolbar: \(names(in: hosting).prefix(20))")
 
         let changes = SettingChanges(window)
         defer { changes.stop() }
         for round in 1...6 {
             controller.preferences.general.showOnboarding = true
-            #expect(await settle(window) { onboarding() && !library() }, "round \(round): onboarding did not replace the library")
+            #expect(await eventuallyOnMain { onboarding() && !library() }, "round \(round): onboarding did not replace the library")
             controller.preferences.general.showOnboarding = false
-            #expect(await settle(window) { library() && !onboarding() }, "round \(round): the library did not come back")
+            #expect(await eventuallyOnMain { library() && !onboarding() }, "round \(round): the library did not come back")
         }
         // Let any configuration scheduled by the last switch run.
-        _ = await settle(window, timeout: .milliseconds(300)) { false }
+        try await Task.sleep(for: .milliseconds(300))
         #expect(changes.keys == [])
     }
 }

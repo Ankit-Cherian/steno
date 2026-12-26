@@ -165,6 +165,34 @@ struct SettingsWindowRenderingTests {
         }
     }
 
+    @Test("Captions turned on during a recording without live words say when they start")
+    func captionsNote() async throws {
+        AppFontRegistry.registerIfNeeded()
+        for variant in Variant.allCases {
+            let controller = makeController(variant)
+            controller.stageIsolatedPreviewLifecycle(.recordingHandsFree)
+            let session = session(for: controller, section: .recording) { $0.recording.showsCaptions = true }
+            let data = try await render(SettingsView(session: session), controller: controller, variant: variant, size: Self.windowSize)
+            try data.write(to: directory("settings-window").appendingPathComponent("captions-note-\(variant.rawValue).png"))
+            await controller.teardownAndWait()
+        }
+    }
+
+    @Test("Recording offers to reset the overlay once it was moved or made another size")
+    func overlayPosition() async throws {
+        AppFontRegistry.registerIfNeeded()
+        for variant in Variant.allCases {
+            let controller = makeController(variant)
+            controller.preferences.recording.overlaySize = OverlaySize(width: 0.5)
+            controller.preferences.showsWordsIn = .both
+            let data = try await render(
+                SettingsView(session: session(for: controller, section: .recording)), controller: controller, variant: variant,
+                size: CGSize(width: Self.windowSize.width, height: 1_100))
+            try data.write(to: directory("settings-window").appendingPathComponent("overlay-position-\(variant.rawValue).png"))
+            await controller.teardownAndWait()
+        }
+    }
+
     @Test("Sidebar search lists matching rows, and says when nothing matches")
     func search() async throws {
         AppFontRegistry.registerIfNeeded()
@@ -210,7 +238,7 @@ struct SettingsWindowRenderingTests {
 
             data = try await render(
                 ScrollView { MediaSettingsSection(preferences: .constant(controller.preferences), isMediaPausingSupported: false).padding(34) }
-                    .background(QuillTheme.resolve(accent: .dodger, scheme: variant.scheme, increaseContrast: false).ground),
+                    .background(GroveTheme.resolve(scheme: variant.scheme, increaseContrast: false).groundColor),
                 controller: controller, variant: variant, size: CGSize(width: 646, height: 420)
             )
             try data.write(to: directory("settings-window").appendingPathComponent("media-unsupported-\(variant.rawValue).png"))

@@ -1,13 +1,14 @@
+import StenoKit
 import SwiftUI
 
 /// Installs the Grove tokens for the Settings window and the setup guide, and the quiet
 /// Settings style that the shared components read.
 struct GroveSettingsContent<Content: View>: View {
-    let accent: StenoAccentStyle
+    let color: StenoColor
     @ViewBuilder let content: Content
 
     var body: some View {
-        Inner(content: content).groveTheme(accentStyle: accent)
+        Inner(content: content).groveTheme(color: color)
     }
 
     private struct Inner: View {

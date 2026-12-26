@@ -18,6 +18,7 @@ struct GroveMenuRenderingTests {
         case earlier
         case microphone
         case transcribing
+        case keptRecordings = "kept-recordings"
         case microphoneOff = "microphone-off"
         case empty
     }
@@ -66,6 +67,7 @@ struct GroveMenuRenderingTests {
             snapshot.recordingStartedAt = Date().addingTimeInterval(-14)
         case .undoDiscard: snapshot.canUndoDiscard = true
         case .transcribing: snapshot.lifecycle = .transcribing
+        case .keptRecordings: snapshot.keptRecordings = Array(KeptRecordingRenderingTests.recordings.prefix(2))
         case .microphoneOff: snapshot.microphoneDenied = true
         case .empty:
             snapshot.entries = []
@@ -148,7 +150,7 @@ struct GroveMenuRenderingTests {
                     .frame(height: 26)
                     .background(dark ? Color.black.opacity(0.5) : Color.white.opacity(0.6))
                     GroveMenuView(state: state)
-                        .groveTheme(accentStyle: .dodger)
+                        .groveTheme(color: .forest)
                         .shadow(color: .black.opacity(0.3), radius: 18, x: 0, y: 8)
                         .padding(.top, 6)
                         .padding(.leading, 110)

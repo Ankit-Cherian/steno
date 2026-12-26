@@ -6,12 +6,12 @@ import SwiftUI
 enum GroveMetrics {
     /// History's list column.
     static let historyListWidth: CGFloat = 320
-    /// Content padding either side of a page.
-    static let pageLeading: CGFloat = 40
     /// Today, History and Insights share one column, so their edges line up in any window.
     static let columnMaxWidth: CGFloat = 960
     static let columnMargin: CGFloat = 20
     static let columnTop: CGFloat = 12
+    /// Beside Today's stage, which takes the window's width so the day's line has room.
+    static let todayMargin: CGFloat = 28
     static let columnBottom: CGFloat = 20
     /// Where text starts inside a panel.
     static let panelInset: CGFloat = 28
@@ -28,6 +28,7 @@ extension View {
             .padding(.bottom, GroveMetrics.columnBottom)
             .frame(maxWidth: .infinity, maxHeight: fillsHeight ? .infinity : nil, alignment: .top)
             .background(theme.pageGroundColor)
+            .background(GeometryReader { Color.clear.preference(key: GrovePageWidthKey.self, value: $0.size.width) })
     }
 
     /// The text inset inside a panel.
@@ -39,6 +40,28 @@ extension View {
 }
 
 // MARK: - Recovery strip
+
+/// The width a page's column is laid out in, which a scroll bar that is always shown takes from.
+private struct GrovePageWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// Puts the strips above a page, centered over its column rather than over its scroll bar too.
+struct GroveStripsAbovePage<Strips: View>: ViewModifier {
+    let strips: Strips
+    @State private var pageWidth: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                strips
+                    .frame(maxWidth: pageWidth > 0 ? pageWidth : .infinity)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .onPreferenceChange(GrovePageWidthKey.self) { pageWidth = $0 }
+    }
+}
 
 /// A problem or notice at the top of a page: a soft wash, an icon, a title, one sentence and
 /// one named button. No rule under it.
@@ -76,6 +99,7 @@ struct GroveStripView: View {
             if let primary = model.primary {
                 Button(primary.title) { perform(primary.action) }
                     .buttonStyle(.grove(.outline, .small))
+                    .disabled(!model.isPrimaryEnabled)
             }
             if model.dismissible, let onDismiss {
                 Button(action: onDismiss) {
@@ -103,13 +127,13 @@ struct GroveStripView: View {
 /// Installs the Grove tokens for the window, turns off container focus effects, and draws the
 /// confirmation note and dialogs above the content.
 struct GroveWindowContent<Content: View>: View {
-    let accent: StenoAccentStyle
+    let color: StenoColor
     @ObservedObject var feedback: GroveFeedback
     @ViewBuilder let content: Content
 
     var body: some View {
         Inner(feedback: feedback, content: content)
-            .groveTheme(accentStyle: accent)
+            .groveTheme(color: color)
     }
 
     private struct Inner: View {

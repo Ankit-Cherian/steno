@@ -6,94 +6,27 @@ import Testing
 
 @Suite("Quill design tokens")
 struct QuillThemeTests {
-    @Test("Each saved accent resolves to its re-tuned value and readable text on it", arguments: [
-        (StenoAccentStyle.citron, ColorScheme.light, "#4a6b10", "#ffffff"),
-        (.citron, .dark, "#c9e27a", "#0d1330"),
-        (.terracotta, .light, "#b0482e", "#ffffff"),
-        (.terracotta, .dark, "#efa686", "#0d1330"),
-        (.dodger, .light, "#2a4fd0", "#ffffff"),
-        (.dodger, .dark, "#8ec0f5", "#0d1330"),
-        (.cyan, .light, "#0b6a84", "#ffffff"),
-        (.cyan, .dark, "#7fd3e8", "#0d1330"),
-        (.violet, .light, "#5a46c4", "#ffffff"),
-        (.violet, .dark, "#b9aaff", "#0d1330"),
-        (.emerald, .light, "#1d6b55", "#ffffff"),
-        (.emerald, .dark, "#8fd1ad", "#0d1330"),
-        (.rose, .light, "#a3365a", "#ffffff"),
-        (.rose, .dark, "#f5a3bc", "#0d1330"),
-    ])
-    func accentTokens(accent: StenoAccentStyle, scheme: ColorScheme, expectedAccent: String, expectedOnAccent: String) {
-        let palette = QuillTheme.resolve(accent: accent, scheme: scheme, increaseContrast: false).palette
-        #expect(palette.accent.description == expectedAccent)
-        #expect(palette.onAccent.description == expectedOnAccent)
-        #expect(palette.accentWash.alpha == (scheme == .dark ? 0.12 : 0.08))
-    }
-
-    @Test("Shared roles match the design for each scheme", arguments: [
-        (ColorScheme.light, ["#f4f6fb", "#ffffff", "#eaf0f8", "#0e1433", "#3d4560", "#535c79", "#646d8a", "#142c8c", "#2d6a4f", "#94450f", "#2a4fd0"]),
-        (.dark, ["#070a14", "#0e1220", "#0b0f1c", "#edf2ff", "#b8c2dc", "#97a2c1", "#7d89ad", "#1b2a7a", "#8fd1ad", "#f0b37a", "#8ec0f5"]),
-    ])
-    func sharedRoles(scheme: ColorScheme, expected: [String]) {
-        for accent in [StenoAccentStyle.citron, .dodger, .rose] {
-            let p = QuillTheme.resolve(accent: accent, scheme: scheme, increaseContrast: false).palette
-            let actual = [p.ground, p.paper, p.well, p.ink, p.ink2, p.ink3, p.numbers, p.working, p.ok, p.caution, p.chart]
-            #expect(actual.map(\.description) == expected)
+    static let themes: [GroveTheme] = StenoColor.allCases.flatMap { color in
+        [ColorScheme.light, .dark].flatMap { scheme in
+            [false, true].map { GroveTheme.resolve(color: color, scheme: scheme, increaseContrast: $0) }
         }
     }
 
-    @Test("Rules and control borders are translucent ink", arguments: [
-        (ColorScheme.light, "#0e1433@0.11", "#0e1433@0.48", "#0e1433@0.24", "#0e1433@0.72"),
-        (.dark, "#cddaff@0.12", "#cddaff@0.42", "#cddaff@0.28", "#cddaff@0.66"),
-    ])
-    func rulesAndBorders(scheme: ColorScheme, rule: String, border: String, strongRule: String, strongBorder: String) {
-        let standard = QuillTheme.resolve(accent: .dodger, scheme: scheme, increaseContrast: false).palette
-        let increased = QuillTheme.resolve(accent: .dodger, scheme: scheme, increaseContrast: true).palette
-        #expect(standard.rule.description == rule)
-        #expect(standard.controlBorder.description == border)
-        #expect(increased.rule.description == strongRule)
-        #expect(increased.controlBorder.description == strongBorder)
-        #expect(increased.ink3 == standard.ink2)
-        #expect(increased.numbers == standard.ink2)
-        #expect(increased.margin.alpha > standard.margin.alpha)
+    @Test("Text reads where shared components use it: page, ground and fields, in every color", arguments: themes)
+    func textContrast(theme: GroveTheme) {
+        let p = theme.quillTheme.palette
+        for background in [p.paper, p.ground, p.well] {
+            for text in [p.ink, p.ink2, p.ink3, p.numbers] { #expect(text.contrastRatio(on: background) >= 7) }
+            for text in [p.accent, p.ok, p.caution] { #expect(text.contrastRatio(on: background) >= 4.5) }
+        }
+        #expect(p.onAccent.contrastRatio(on: p.accent) >= 4.5)
+        #expect(p.chart.contrastRatio(on: p.paper) >= 5)
+        if theme.increaseContrast { #expect(p.controlBorder.contrastRatio(on: p.paper) >= 3) }
     }
 
-    static let accentsBySchemeAndContrast: [(StenoAccentStyle, ColorScheme, Bool)] =
-        StenoAccentStyle.allCases.flatMap { accent in
-            [(accent, ColorScheme.light, false), (accent, .dark, false), (accent, .light, true), (accent, .dark, true)]
-        }
-
-    @Test("Text tokens reach 4.5:1 where they are used: paper, ground and well", arguments: accentsBySchemeAndContrast)
-    func textContrast(accent: StenoAccentStyle, scheme: ColorScheme, increaseContrast: Bool) {
-        let p = QuillTheme.resolve(accent: accent, scheme: scheme, increaseContrast: increaseContrast).palette
-        let text: [(String, QuillColor)] = [
-            ("ink", p.ink), ("ink2", p.ink2), ("ink3", p.ink3), ("numbers", p.numbers),
-            ("accent", p.accent), ("ok", p.ok), ("caution", p.caution),
-        ]
-        for (backgroundName, background) in [("paper", p.paper), ("ground", p.ground), ("well", p.well)] {
-            // Line numbers sit only on the page and the window ground, never in a field.
-            for (name, color) in text where !(name == "numbers" && backgroundName == "well") {
-                let ratio = color.contrastRatio(on: background)
-                #expect(ratio >= 4.5, "\(name) on \(backgroundName): \(ratio)")
-            }
-        }
-        let onAccent = p.onAccent.contrastRatio(on: p.accent)
-        #expect(onAccent >= 4.5, "on-accent text: \(onAccent)")
-    }
-
-    @Test("Chart, selection and control borders reach 3:1 against the page", arguments: accentsBySchemeAndContrast)
-    func graphicContrast(accent: StenoAccentStyle, scheme: ColorScheme, increaseContrast: Bool) {
-        let p = QuillTheme.resolve(accent: accent, scheme: scheme, increaseContrast: increaseContrast).palette
-        for (name, color) in [("chart", p.chart), ("selection", p.accent), ("control border", p.controlBorder)] {
-            let ratio = color.contrastRatio(on: p.paper)
-            #expect(ratio >= 3, "\(name) on paper: \(ratio)")
-        }
-    }
-
-    @Test("The environment default is the cobalt light theme")
+    @Test("A view outside a themed window draws the light forest theme")
     func environmentDefault() {
-        #expect(EnvironmentValues().quillTheme == QuillTheme.standard)
-        #expect(QuillTheme.standard.accentStyle == .dodger)
-        #expect(QuillTheme.standard.scheme == .light)
+        #expect(EnvironmentValues().quillTheme == GroveTheme.resolve(scheme: .light, increaseContrast: false).quillTheme)
     }
 }
 
@@ -163,7 +96,10 @@ struct QuillComponentTests {
         #expect(state.isProblem == isProblem)
     }
 
-    @Test("Keycaps read their modifiers aloud", arguments: [("⌘V", "Command V"), ("F18", "F18"), ("⌃⌥V", "Control Option V")])
+    @Test("Keycaps read their modifiers aloud", arguments: [
+        ("⌘V", "Command V"), ("F18", "F18"), ("⌃⌥V", "Control Option V"),
+        ("⌥ Option", "Option"), ("⌘ V", "Command V"),
+    ])
     func keycapNames(key: String, spoken: String) {
         #expect(Keycap.spokenName(for: key) == spoken)
     }

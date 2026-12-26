@@ -41,6 +41,15 @@ public struct TextNormalizer: Sendable {
     }
 }
 
+extension BenchmarkSample {
+    func hasPreservedPhrases(in text: String, normalizer: TextNormalizer) -> Bool {
+        let normalized = normalizer.normalize(text)
+        return !preservedPhrases.isEmpty && preservedPhrases.allSatisfy {
+            BenchmarkScorer.containsWholeWordOrPhrase(in: normalized, term: normalizer.normalize($0))
+        }
+    }
+}
+
 public struct MetricTotals: Sendable {
     public var wordEdits: Int = 0
     public var wordReferenceCount: Int = 0
@@ -137,7 +146,7 @@ public enum BenchmarkScorer {
 
     public static func mean(_ values: [Int]) -> Double? {
         guard !values.isEmpty else { return nil }
-        return Double(values.reduce(0, +)) / Double(values.count)
+        return values.reduce(0.0) { $0 + Double($1) } / Double(values.count)
     }
 
     public static func mean(_ values: [Double]) -> Double? {

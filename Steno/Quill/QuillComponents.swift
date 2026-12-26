@@ -124,7 +124,8 @@ enum Keycap {
                 rest.append(character)
             }
         }
-        if !rest.isEmpty { words.append(rest) }
+        let label = rest.trimmingCharacters(in: .whitespaces)
+        if !label.isEmpty, label != words.last { words.append(label) }
         return words.joined(separator: " ")
     }
 }

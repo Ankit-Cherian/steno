@@ -31,51 +31,51 @@ cd "$ROOT"
 # derived data lives under /private/tmp, one directory per checkout.
 CHECKOUT_ID="$(printf '%s' "$ROOT" | shasum -a 256 | cut -c1-12)"
 DERIVED_DATA="/private/tmp/steno-check-$CHECKOUT_ID/DerivedData"
-SNAPSHOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/local-check-processes.XXXXXX")"
+TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/steno-local-check.XXXXXX")"
+# Keep renders only when the caller chose an output directory.
+export STENO_OVERLAY_RENDER_OUTPUT="${STENO_OVERLAY_RENDER_OUTPUT:-$TEST_DIR/overlay}"
+export TEST_RUNNER_STENO_UI_RENDER_OUTPUT="${TEST_RUNNER_STENO_UI_RENDER_OUTPUT:-$TEST_DIR/windows}"
 
+# Compare helper identities. Never write process arguments to disk or to the log.
 process_snapshot() {
-  ps -A -o pid= -o command= > "$1"
-}
-
-# Processes that started during this run and look like test helpers: the
-# runtime helper, the command-line engine, or a fake helper written to a
-# temporary steno-* directory. Helpers inside other app bundles, such as an
-# installed or locally running Steno, are ignored.
-leftover_helpers() {
-  python3 - "$SNAPSHOT_DIR/before.txt" "$SNAPSHOT_DIR/after.txt" "$$" "$DERIVED_DATA" <<'PY'
-import re
-import sys
+  python3 - "$DERIVED_DATA/" <<'PY' | LC_ALL=C sort -u > "$1"
 from pathlib import Path
+import re
+import subprocess
+import sys
 
-def processes(path):
-    rows = {}
-    for line in Path(path).read_text(errors='replace').splitlines():
-        fields = line.strip().split(None, 1)
-        if len(fields) == 2 and fields[0].isdigit():
-            rows[int(fields[0])] = fields[1]
-    return rows
+def executable(words):
+    program = words[0]
+    if not re.fullmatch(r'(?:python[0-9.]*|sh|bash|zsh)', Path(program).name.lower()):
+        return program
+    for word in words[1:]:
+        if word in ('-c', '-m'):
+            return ''
+        if not word.startswith('-'):
+            return word
+    return ''
 
-before, after = processes(sys.argv[1]), processes(sys.argv[2])
-helper = re.compile(r'steno-whisper-runtime|whisper-cli|fake-runtime|/(?:var/folders|private/tmp|tmp)/(?:\S*/)?steno-[^/\s]*/')
-derived_data = sys.argv[4].rstrip('/') + '/'
-for pid, command in sorted(after.items()):
-    if before.get(pid) == command or pid == int(sys.argv[3]):
+for row in subprocess.check_output(['ps', '-Aww', '-o', 'pid=', '-o', 'command='], text=True, errors='replace').splitlines():
+    fields = row.split()
+    if len(fields) < 2 or not fields[0].isdigit():
         continue
-    # Judge the matching argument, not the interpreter: fake helpers are often
-    # scripts run by an interpreter that itself lives in an app bundle.
-    if not any(helper.search(token) and ('.app/Contents/' not in token or token.startswith(derived_data))
-               for token in command.split()):
+    path = executable(fields[1:])
+    if '.app/Contents/' in path and not path.startswith(sys.argv[1]):
         continue
-    print(f'{pid} {command[:500]}')
+    name = Path(path).name
+    if (name in ('steno-whisper-runtime', 'whisper-cli', 'fake-runtime')
+            or (name == 'runtime' and ('/steno-' in path or '/vad-integrity-' in path))
+            or re.fullmatch(r'(?:fake|failing)-whisper[-\w]*\.sh', name)):
+        print(fields[0], path)
 PY
 }
 
 check_leftovers() {
   # Give exiting helpers a moment to be reaped before judging them.
   sleep 2
-  process_snapshot "$SNAPSHOT_DIR/after.txt"
+  process_snapshot "$TEST_DIR/after.txt"
   local leftovers
-  leftovers="$(leftover_helpers)"
+  leftovers="$(LC_ALL=C comm -13 "$TEST_DIR/before.txt" "$TEST_DIR/after.txt")"
   if [[ -n "$leftovers" ]]; then
     echo 'Error: test helper processes were left running:' >&2
     echo "$leftovers" >&2
@@ -90,14 +90,14 @@ finish() {
   local status=$?
   trap - EXIT
   # A failed step can also strand helpers; report them as well.
-  if [[ "$LEFTOVERS_CHECKED" -eq 0 && -f "$SNAPSHOT_DIR/before.txt" ]]; then
+  if [[ "$LEFTOVERS_CHECKED" -eq 0 && -f "$TEST_DIR/before.txt" ]]; then
     check_leftovers || status=1
   fi
-  rm -rf "$SNAPSHOT_DIR"
+  rm -rf "$TEST_DIR"
   exit "$status"
 }
 trap finish EXIT
-process_snapshot "$SNAPSHOT_DIR/before.txt"
+process_snapshot "$TEST_DIR/before.txt"
 
 echo '==> Regenerate Steno.xcodeproj with the pinned XcodeGen'
 PINNED_XCODEGEN="$(sed -n 's#.*XcodeGen/releases/download/\([0-9.]*\)/xcodegen.zip#\1#p' scripts/ci/tools.sh)"
@@ -106,14 +106,14 @@ if [[ ! -x "$XCODEGEN" || "$("$XCODEGEN" --version 2>/dev/null)" != *"$PINNED_XC
   bash scripts/ci/tools.sh xcodegen
 fi
 "$XCODEGEN" generate --quiet
-# A stale project silently skips test files added since it was generated.
+# A stale project can silently skip both app and test files.
 python3 - <<'PY'
 from pathlib import Path
 project = Path('Steno.xcodeproj/project.pbxproj').read_text()
-missing = [str(path) for path in sorted(Path('StenoTests').rglob('*.swift'))
+missing = [str(path) for folder in ('Steno', 'StenoTests') for path in sorted(Path(folder).rglob('*.swift'))
            if f'/* {path.name} in Sources */' not in project]
 if missing:
-    raise SystemExit('Error: hosted test sources missing from the generated project: ' + ', '.join(missing))
+    raise SystemExit('Error: Swift sources missing from the generated project: ' + ', '.join(missing))
 PY
 
 if [[ "$CLEAN" -eq 1 ]]; then

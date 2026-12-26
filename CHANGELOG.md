@@ -7,6 +7,189 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-26
+
+Steno 1.2 has a new dictation overlay that keeps your words on screen and moves where you want it, captions, five colors and a new Today page. It loses fewer words in long dictations, keeps a recording it couldn't turn into text so you can try again, and stops at 30 minutes. It asks for the same three permissions as before: Microphone, Accessibility and Input Monitoring. The [1.2 design record](docs/design/1.2-overlay-and-colors.md) explains the design decisions.
+
+If you are upgrading from 1.1:
+
+- Quit 1.1 before you open 1.2. If both run, each types the same dictation.
+- A recording now stops after 30 minutes. In 1.1 it was an hour.
+- Escape now discards a hands-free recording. **Undo** brings it back for 5 seconds.
+- Your color starts as Forest, and captions start turned off.
+- Word totals for earlier dictations in Insights can change a little, because they now count the finished text.
+
+### Added
+
+#### Dictating
+
+- **Move the dictation overlay** out of the way by dragging it. Drag it on to any other display, and it stays there for later dictations. Each display keeps its own place, and the overlay is always whole on one of them. In the lower half of the screen it grows upward as words arrive. Double-click it, or use Settings › Recording, to put it back at the top center.
+- **Make the overlay smaller.** While it shows your words, drag either side edge in. The text keeps its size and wraps again, from six lines at full width down to three. Messages always take the room they need.
+- **Minimize the overlay.** Pull an edge in past the narrowest, or point at the overlay and click the small button above it. It folds down to the feather, the time and the buttons, and the same button brings your words back. Steno remembers the size for later dictations. **Reset**, in Settings › Recording, puts back the place and the size.
+- **Captions** show your words in two large lines at the bottom of the screen while you speak.
+- **Show your words in**, in Settings › Recording, is one choice: **Overlay**, **Captions**, **Both** or **Neither**. It replaces **Show live transcript** and keeps what you had.
+- **Escape** discards a hands-free recording, as × does. The app you are dictating into doesn't receive that key press. At any other time, and with Command, Option, Control or Shift held, Escape goes to the app as usual. If the menu bar panel is open, Escape closes it first. Escape needs Accessibility and Input Monitoring access.
+- **Undo** now follows every discarded hands-free recording, however short, for 5 seconds. A recording made by holding Option still needs to be longer than 30 seconds.
+- **Try Again.** When Steno can't turn a recording into text, it keeps the recording instead of deleting it. **Try Again** is on the overlay, in Steno's window and in the menu bar panel. A second try from the window or the panel copies the text and saves it in History. Steno keeps the recording until it has the text, you discard it, or you quit, and it asks before quitting.
+
+#### Appearance
+
+- **Five colors**, in Settings › Appearance: Forest, Midnight, Plum, Garnet and Graphite. Every window, the menu bar panel and the overlay change at once. The app icon stays green.
+
+#### Cleanup
+
+- Settings › Cleanup can set **Slash commands** for one app. A new app override starts from what that app gets now, so adding one changes nothing until you pick a setting.
+
+### Changed
+
+#### The dictation overlay
+
+- The overlay has a new look: a pool of ink that moves with your voice, with a small feather standing in it. Stop and × sit beside it. While Steno transcribes, the pool gathers into a drop. When Steno can see that the words arrived, the drop falls to your cursor.
+- Live words now stay for the whole dictation. 1.1 showed only the last few seconds, in up to three lines, and you couldn't scroll back. The overlay now shows up to six lines and turns the page when it's full. Scroll to read back, and click **Back to live** to return.
+- The overlay looks the same on every display. It no longer grows out of a MacBook's notch. With the menu bar hidden, it stays below the camera.
+- A long problem message goes on a second line instead of being cut off.
+- When macOS is slow to turn the microphone on, the overlay says **Starting microphone…** until it is, and × and Escape cancel it. Steno gives up after 10 seconds.
+- Steno says **Inserted** when the editor accepts the text, **Typed** when it sends keystrokes, and **Paste sent** when it sends a paste command. History groups these under **Sent to App**. Check **Needs Review** before pasting again if an editor may have received only part of a dictation.
+
+#### Recording
+
+- A recording now stops after 30 minutes instead of an hour, both while you hold Option and hands-free. The overlay counts down the last minute, and what you said until then is transcribed.
+- If the Mac goes to sleep during a dictation, Steno keeps the words and saves them in History as not inserted. It never types or pastes them after waking. If History can't be written, Steno says so and offers the words to copy.
+
+#### Today
+
+- **Today** draws your day as a line. Each dictation is a bar, and a longer one stands taller. One that wasn't inserted has a split bar. Point at a bar, or press the arrow keys, to read the whole dictation, see it before cleanup, copy it or fix a word. Click it to open it in the list below.
+- The list now holds everything you dictated today instead of the last 13. Before the first dictation of the day, Today is empty, where 1.1 showed your last one from an earlier day. You can still find that one in History and in the menu bar panel.
+
+#### Fix a Word
+
+- After you choose **Fix a Word**, one click on the word opens it. In 1.1 you had to select the word.
+
+#### Insights
+
+- Insights counts the words in the finished text, with the same rule as Today and History, so “well-known” is one word and Chinese, Japanese and Thai are counted by word. 1.1 counted the words before cleanup, with a rule of its own. Speaking pace still uses the words you said.
+- Insights follows a dictation you correct with Fix a Word or Clean Up Again, also when you go back to the earlier text. Speaking pace doesn't change.
+- When Insights shows your speaking pace under one month's words, it says “overall”, because the pace isn't for that month alone.
+
+#### Settings and setup
+
+- Setup and Settings explain which shortcuts use key codes. Today and the menu bar panel show which dictation shortcuts are available.
+- **Delete All** says that Insights keeps its totals.
+
+### Accessibility
+
+- VoiceOver has actions to move the overlay to the top, to the bottom and back to its first place, to make it smaller or larger, and to minimize it or show the words.
+- VoiceOver reads the day's line on Today as one control. Move up or down to go through your dictations, with actions to copy one, fix a word or open it in History.
+- VoiceOver reads the result of a dictation restored with Undo, says which words cleanup changed, and calls **Skip for Now** by its visible name.
+- In the Insights calendar, VoiceOver's outline is on the day it reads. It was drawn upside down, so Sunday's was on Saturday. The calendar shows and speaks the day the arrow keys are on, and reads times over an hour as they are shown. Some were a minute short.
+- VoiceOver and other accessibility tools can reach the Fix a Word controls for the dictation selected in History.
+- Buttons, key labels and badges follow the text size set in System Settings. Setup keeps its controls reachable with larger text.
+- Under Reduce Motion, the level bars hold still. If you turn Reduce Motion on while the feather in Steno's window is moving, it stops.
+- Secondary text is easier to read in light and dark windows.
+- The outline that shows where the keyboard is in History's list is no longer cut off at the edges.
+
+### Privacy and security
+
+- A recording kept for **Try Again** is in a folder that only your user account can read, and Time Machine leaves it out. Quitting Steno deletes it. After a crash, the next launch does.
+- When you start a dictation in a password field, the overlay and captions no longer show your words as you speak. In 1.1 the island did if live words were on.
+- A dictation into a password field stays marked private for clipboard managers when you copy it from **Before cleanup**, and after a copy that the clipboard refused once.
+- While a hands-free recording runs, Steno checks whether a key you press is Escape. It looks only for Escape, not at what you type.
+- Opening a second copy of Steno shows the one that is already open. Before, both ran and each typed the same dictation. This needs both copies to be 1.2 or later.
+
+### Performance
+
+- Your words appear sooner after you stop. When the app you're dictating into is already in front, Steno types or pastes at once. 1.1 always paused first.
+- Steno no longer freezes while macOS turns the microphone on.
+- Steno no longer uses more memory with every dictation that shows live words. It kept about 25 MB for each minute you spoke until its speech engine closed.
+- Steno opens faster when History holds long dictations, and **Before cleanup** opens without a pause on them.
+- Word Corrections and Text Shortcuts open quickly however many you save, and a long list of them no longer slows down each dictation.
+- Steno's speech engine no longer takes several seconds to start when another program is using the same graphics cache.
+- Steno's window no longer waits for the disk that holds the speech model, such as an external or network drive.
+
+### Fixed
+
+#### Words that went missing
+
+- Dictations longer than 30 seconds lose far fewer words. 1.1 could drop the end of a sentence around each 30-second mark, or leave out whole sentences without a sign. Steno now looks for sentences the speech model skipped and transcribes them again.
+- A short word before a pause at the start of a dictation is no longer cut off. Steno left out sounds shorter than a quarter of a second. A cough or a breath alone still writes nothing.
+- Saying a word such as “app” or “terms” several times no longer makes Steno drop clear speech around it.
+- If the recorder fails partway through, Steno transcribes what was already recorded.
+
+#### Microphones and recording
+
+- A chosen microphone keeps recording when another audio device connects or its format changes. The recording ends early only if the microphone is gone or can't start again.
+- Sound on a second input channel shows on the level meter.
+- If you stop before the microphone is on, Steno says that nothing was recorded instead of “No speech detected.”
+- **Dictate** in the menu bar panel and **Test Microphone** check for microphone access first. The panel's microphone list updates while it is open, and the message about microphone access goes away once access is back.
+
+#### Clipboard and pasting
+
+- If Steno sees that you copied something new during a paste, it leaves the new item alone.
+- If the clipboard refuses a copy, Steno says that the copy failed. 1.1 said that the text was copied.
+- Quitting right after a paste puts your clipboard back first.
+- The Paste Last Dictation shortcut follows the letter on your keyboard layout, so Control-Option-V is on the V key in Dvorak too.
+
+#### Cleanup and corrections
+
+- Cleanup keeps quoted words, and “I mean” where you meant it, in more cases.
+- The **Bullets** layout no longer starts a new bullet inside quotation marks, parentheses, brackets or code in backticks.
+- Fix a Word offers a future correction only when the spelling changes, and saves it only if you choose to.
+- If a confirmed fix can't be made, because the words changed while Steno was asking, the same word can be tried again. In 1.1 the second try did nothing.
+- You can dictate the right spelling into Fix a Word on Today. In 1.1, starting a dictation closed the form.
+
+#### History
+
+- Deleting a dictation opens the next one, and the arrow keys go on from there. The keyboard could end up in the search field. While Steno asks about a delete, the list no longer moves behind the question.
+- Opening a dictation from Today shows it even if History had a filter, and **Fix a Word…** works from any row's context menu.
+- Clearing a search restores the selection. An empty search result shows one message, and the number of matches has a thousands separator.
+- The time in **How it was written** no longer counts the wait before Undo.
+- Times in History, in the menu bar panel and on a recording you can try again follow your Mac's clock setting, so a dictation is at 2:33 PM or 14:33 everywhere. 1.1 always used 24-hour time.
+
+#### Insights
+
+- Today, History and Insights change to the new day at midnight. Insights left open overnight kept the day before, and at the end of a month the old month's words.
+- A dictation that History saved is always counted, even if you canceled it at that moment.
+- An app's share and your speaking pace round correctly when they end in exactly a half. They could be 1 too low.
+- If Insights sets aside a damaged usage file and History has nothing to rebuild it from, Insights tells you.
+
+#### The rest of the app
+
+- If macOS doesn't let Steno listen for its shortcuts, Steno keeps trying.
+- Quitting waits until your settings are saved.
+- Quitting while a player hasn't answered Steno's Pause waits briefly for the answer, and resumes the player only if the pause was confirmed.
+- If a Settings save fails, Open at Login goes back to what it was.
+- Messages about an unreadable History file or uncounted usage go away once the problem is gone. Messages at the top of the window line up with the page under them.
+- **Open Steno** brings back a minimized window.
+
+### Building and releasing
+
+These don't change the app. They matter if you build Steno, contribute to it or check its releases.
+
+- Before a release is signed, the packaged speech helper must transcribe silence and real speech by itself. A broken helper could pass before, because Steno's backup engine did the work.
+- The security scans fail if they didn't read every app, package and native source file. A change to a reviewed security finding, or to a file it covers, runs the C++ scan before merging.
+- An app test that is skipped, lost or repeated fails CI unless its reason is listed.
+- Every CI job that may write to the repository or use secrets is on a list. All others must be read-only. CI refuses paid runners and stops if the repository becomes private.
+- A job that never got a Mac from GitHub gets one second try and says so. A real failure stays a failure.
+- Pull requests run only the checks a change can affect. Main, weekly and release runs keep the full set.
+- Several tests that failed only on a slow or busy Mac now wait for what they check.
+- `scripts/draw-page-pictures.sh` draws every picture in the README from the app's own views, with made-up dictations.
+
+### Documentation
+
+- The README is shorter and has new pictures of every main screen, in light and dark.
+- A new [guide](docs/guide.md) explains each feature, setting, permission and known limit, and lists what Steno keeps on your Mac.
+- [QUICKSTART](QUICKSTART.md) is now only about building Steno and checking a change by hand.
+- The support, security, contributing and release documents describe 1.2.
+
+### Known issues
+
+- In a long dictation, a few words can still be missed, or rarely a sentence. The new check for skipped sentences doesn't cover languages written without spaces, such as Chinese, Japanese and Thai.
+- Choosing a specific microphone has not yet been tested with an external USB or Bluetooth microphone.
+- While a password field has the keyboard, macOS keeps Escape and the Paste Last Dictation shortcut from reaching Steno. × on the overlay, and **Paste Last Dictation** in the menu bar panel, still work.
+- On macOS 15, a dictation under **Around then** in History has no outline when you reach it with Tab.
+- Media playing in Safari is still not paused during dictation. Settings › Media says so.
+- The media pausing issues listed for 1.0.1 still apply.
+
 ## [1.1.0] - 2026-10-15
 
 The design decisions behind 1.1, and the reason for each, are recorded in [the 1.1 design record](docs/design/1.1-design-record.md).

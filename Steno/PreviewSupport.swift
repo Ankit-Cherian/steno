@@ -117,10 +117,6 @@ struct IsolatedReviewControls: View {
                     }
                 }
                 Divider()
-                Picker("Grove form", selection: $overlayReview.form) {
-                    ForEach(OverlayReviewPlayer.Form.allCases) { Text($0.rawValue).tag($0) }
-                }
-                Divider()
                 Button("Hide overlay") { overlayReview.stop() }
             }
             .fixedSize()

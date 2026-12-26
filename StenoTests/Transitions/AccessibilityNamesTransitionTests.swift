@@ -82,7 +82,7 @@ struct AccessibilityNamesTransitionTests {
             GroveRenderHarness.window(.today, controller: controller) { GroveTodayView() }
         }
         defer { host.close() }
-        let fixable: (TransitionHost.Node) -> Bool = { $0.customActionNames.contains { $0.hasPrefix("Fix a Word") } }
+        let fixable: (TransitionHost.Node) -> Bool = { $0.customActionNames.contains("Fix a Word…") }
         await host.settle { host.node(where: fixable) != nil }
         #expect(try #require(host.node(where: fixable)).perform(action: "Fix a Word…"))
         let form = { host.popoverWindows.first?.contentView.map { host.nodes(under: TransitionHost.Node(object: $0)) } ?? [] }

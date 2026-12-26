@@ -51,6 +51,25 @@ struct InsightsTransitionTests {
         }
     }
 
+    @Test("A damaged usage file is still named when nothing could be rebuilt from History")
+    func damagedFileWithoutHistoryIsNamed() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("steno-damaged-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let usage = folder.appendingPathComponent("usage-analytics.json")
+        try Data("{\"version\":2,\"events\":[".utf8).write(to: usage)
+        let controller = makeTestDictationController(
+            hotkey: TransitionHotkey(),
+            historyStore: HistoryStore(storageURL: folder.appendingPathComponent("history.json")),
+            usageAnalyticsStore: UsageAnalyticsStore(storageURL: usage),
+            legacyHistoryURL: folder.appendingPathComponent("none.json"))
+        defer { controller.teardown() }
+        let host = Self.host(controller)
+        defer { host.close() }
+        try #require(await host.settle { host.node(named: "No usage yet") != nil }, "\(host.names())")
+        #expect(host.nodes().contains { $0.text.contains("A damaged usage archive was preserved") }, "\(host.names())")
+    }
+
     /// The width a test gives the window's content, changed while the view stays on screen.
     final class Width: ObservableObject {
         @Published var value: CGFloat

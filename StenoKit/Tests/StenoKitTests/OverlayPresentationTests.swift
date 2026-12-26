@@ -6,9 +6,7 @@ import Testing
 struct OverlayPresentationTests {
     struct Expected: CustomTestStringConvertible, Sendable {
         let state: OverlayState
-        let width: CGFloat
-        let nib: NibLayer.Mode
-        let mark: NibLayer.ResultMark?
+        let kind: OverlayPresentation.Kind
         let label: String
         let duration: TimeInterval?
         let announcement: String
@@ -18,68 +16,67 @@ struct OverlayPresentationTests {
         var testDescription: String { label }
     }
 
-    /// Copy, widths, marks, times and VoiceOver lines from the overlay board.
+    /// Words, times and VoiceOver lines.
     static let board: [Expected] = [
-        .init(state: .listening(handsFree: false, elapsedSeconds: 3), width: 220, nib: .live, mark: nil,
+        .init(state: .listening(handsFree: false, elapsedSeconds: 3), kind: .listening,
               label: "Listening", duration: nil, announcement: "Listening"),
-        .init(state: .listening(handsFree: true, elapsedSeconds: 130), width: 300, nib: .live, mark: nil,
+        .init(state: .listening(handsFree: true, elapsedSeconds: 130), kind: .listening,
               label: "Hands-free", duration: nil, announcement: "Listening, hands-free"),
-        .init(state: .transcribing, width: 220, nib: .working, mark: nil,
-              label: "Transcribing\u{2026}", duration: nil, announcement: "Transcribing"),
-        .init(state: .busy(.stillFinishing), width: 300, nib: .working, mark: nil,
+        .init(state: .transcribing, kind: .transcribing,
+              label: "Transcribing", duration: nil, announcement: "Transcribing"),
+        .init(state: .busy(.stillFinishing), kind: .notice,
               label: "Still finishing the last one", duration: 1.6, announcement: "Still finishing the last one"),
-        .init(state: .busy(.handsFreeDeferred), width: 300, nib: .working, mark: nil,
+        .init(state: .busy(.handsFreeDeferred), kind: .notice,
               label: "Starts when the last one finishes", duration: 1.6,
               announcement: "Hands-free starts when the last one finishes"),
-        .init(state: .busy(.modelLoading), width: 300, nib: .working, mark: nil,
+        .init(state: .busy(.modelLoading), kind: .notice,
               label: "Still loading the speech model", duration: 1.6, announcement: "Still loading the speech model"),
-        .init(state: .busy(.pasteWaitsForDictation), width: 300, nib: .working, mark: nil,
+        .init(state: .busy(.microphoneStarting), kind: .notice,
+              label: "Starting microphone\u{2026}", duration: nil, announcement: "Starting microphone"),
+        .init(state: .busy(.pasteWaitsForDictation), kind: .notice,
               label: "Finish this dictation first", duration: 1.6,
               announcement: "Finish this dictation, then paste the last one"),
-        .init(state: .busy(.nothingToPaste), width: 300, nib: .working, mark: nil,
+        .init(state: .busy(.nothingToPaste), kind: .notice,
               label: "No dictation to paste yet", duration: 1.6, announcement: "No dictation to paste yet"),
-        .init(state: .result(.inserted(appName: "Mail", method: .typed), showsWords: false), width: 220, nib: .rest,
-              mark: .check, label: "Inserted", duration: 0.6, announcement: "Inserted into Mail"),
-        .init(state: .result(.inserted(appName: "Mail", method: .accessibility), showsWords: true), width: 220,
-              nib: .rest, mark: .check, label: "Inserted into Mail", duration: 2, announcement: "Inserted into Mail"),
-        .init(state: .result(.inserted(appName: "Terminal", method: .pasted), showsWords: false), width: 220,
-              nib: .rest, mark: .check, label: "Pasted into Terminal", duration: 2, announcement: "Pasted into Terminal"),
-        .init(state: .result(.copied(.secureField), showsWords: true), width: 300, nib: .rest, mark: .copy,
+        .init(state: .result(.inserted(appName: "Mail", method: .typed), showsWords: false), kind: .sent, label: "Typed", duration: 0.6, announcement: "Typed into Mail"),
+        .init(state: .result(.inserted(appName: "Mail", method: .accessibility), showsWords: true), kind: .inserted, label: "Inserted into Mail", duration: 2, announcement: "Inserted into Mail"),
+        .init(state: .result(.inserted(appName: "Terminal", method: .pasted), showsWords: false), kind: .sent, label: "Paste sent to Terminal", duration: 2, announcement: "Paste sent to Terminal"),
+        .init(state: .result(.copied(.secureField), showsWords: true), kind: .copied,
               label: "Password field. Copied.", duration: 4, announcement: "Password field. Copied. Press Command V.",
               keyHint: "\u{2318}V"),
-        .init(state: .result(.copied(.appChanged), showsWords: true), width: 300, nib: .rest, mark: .copy,
+        .init(state: .result(.copied(.appChanged), showsWords: true), kind: .copied,
               label: "App changed. Copied.", duration: 4, announcement: "App changed. Copied. Press Command V.",
               keyHint: "\u{2318}V"),
-        .init(state: .noSpeechDetected, width: 220, nib: .rest, mark: .microphone,
+        .init(state: .noSpeechDetected, kind: .noSpeech,
               label: "No speech detected", duration: 2, announcement: "No speech detected"),
-        .init(state: .result(.failed(savedInHistory: true), showsWords: true), width: 340, nib: .rest, mark: .caution,
+        .init(state: .result(.failed(savedInHistory: true), showsWords: true), kind: .problem,
               label: "Couldn\u{2019}t insert. Saved in History.", duration: 6,
               announcement: "Couldn\u{2019}t insert. Saved in History.", action: .copy),
-        .init(state: .result(.notPasted, showsWords: true), width: 340, nib: .rest, mark: .caution,
-              label: "Not pasted. Saved in History.", duration: 6,
-              announcement: "Not pasted. Saved in History.", action: .copy),
-        .init(state: .result(.microphoneAccessOff, showsWords: true), width: 340, nib: .rest, mark: .caution,
+        .init(state: .result(.notPasted, showsWords: true), kind: .problem,
+              label: "Not pasted. Clipboard changed.", duration: 6,
+              announcement: "Not pasted. Clipboard changed.", action: .copy),
+        .init(state: .result(.microphoneAccessOff, showsWords: true), kind: .microphoneProblem,
               label: "Microphone access is off", duration: 6, announcement: "Microphone access is off",
               action: .openSettings),
-        .init(state: .result(.microphoneDisconnected(insertedPartial: true), showsWords: true), width: 340, nib: .rest,
-              mark: .caution, label: "Mic disconnected. Earlier words inserted.", duration: 6,
-              announcement: "Microphone disconnected. Inserted what you said before that."),
-        .init(state: .result(.transcriptionFailed, showsWords: true), width: 340, nib: .rest, mark: .caution,
+        .init(state: .result(.microphoneDisconnected(insertedPartial: true), showsWords: true), kind: .microphoneProblem, label: "Mic disconnected. Earlier text sent.", duration: 6,
+              announcement: "Microphone disconnected. Earlier text sent to the app."),
+        .init(state: .result(.transcriptionFailed(recordingKept: true), showsWords: true), kind: .problem,
+              label: "Couldn\u{2019}t transcribe. Recording kept.", duration: 6,
+              announcement: "Couldn\u{2019}t transcribe. Steno kept the recording.", action: .tryAgain),
+        .init(state: .result(.transcriptionFailed(recordingKept: false), showsWords: true), kind: .problem,
               label: "Couldn\u{2019}t transcribe this recording", duration: 6,
               announcement: "Couldn\u{2019}t transcribe this recording"),
-        .init(state: .result(.shortcutsUnavailable, showsWords: true), width: 340, nib: .rest, mark: .caution,
-              label: "Shortcuts unavailable. Open Steno.", duration: 6, announcement: "Shortcuts unavailable. Open Steno."),
-        .init(state: .result(.speechModelMissing, showsWords: true), width: 340, nib: .rest, mark: .caution,
+        .init(state: .result(.shortcutsUnavailable, showsWords: true), kind: .problem,
+              label: "Hands-free key unavailable. Open Steno.", duration: 6, announcement: "Hands-free key unavailable. Open Steno."),
+        .init(state: .result(.speechModelMissing, showsWords: true), kind: .problem,
               label: "Speech model not found. Open Steno.", duration: 6,
               announcement: "Speech model not found. Open Steno."),
     ]
 
-    @Test("Each state has the board's width, quill, mark, words, time on screen and VoiceOver line", arguments: board)
+    @Test("Each state has its kind, words, time on screen and VoiceOver line", arguments: board)
     func boardState(expected: Expected) {
         let presentation = OverlayPresentation.make(for: expected.state)
-        #expect(presentation.width.rawValue == expected.width)
-        #expect(presentation.nib == expected.nib)
-        #expect(presentation.mark == expected.mark)
+        #expect(presentation.kind == expected.kind)
         #expect(presentation.label == expected.label)
         #expect(presentation.duration == expected.duration)
         #expect(presentation.announcement == expected.announcement)
@@ -95,9 +92,7 @@ struct OverlayPresentationTests {
         #expect(fresh.action == .undo)
         #expect(fresh.action?.title == "Undo")
         #expect(fresh.duration == 5)
-        #expect(fresh.width == .handsFree)
-        #expect(fresh.nib == .rest)
-        #expect(fresh.mark == nil)
+        #expect(fresh.kind == .discarded)
         #expect(fresh.announcement == "Recording discarded. Undo available.")
 
         let partial = OverlayPresentation.make(for: .discarded(undoUntil: now.addingTimeInterval(2)), now: now)
@@ -120,8 +115,7 @@ struct OverlayPresentationTests {
     func legacyFailure() {
         let presentation = OverlayPresentation.make(for: .failure(message: "The document closed."))
         #expect(presentation.label == "The document closed.")
-        #expect(presentation.width == .problem)
-        #expect(presentation.mark == .caution)
+        #expect(presentation.kind == .problem)
         #expect(presentation.duration == 6)
         #expect(presentation.announcement == "The document closed.")
     }
@@ -136,7 +130,6 @@ struct OverlayPresentationTests {
         let presentation = OverlayPresentation.make(for: .result(.copied(reason), showsWords: true))
         #expect(presentation.label == label)
         #expect(presentation.announcement == label + " Press Command V.")
-        #expect(presentation.tone == .primary)
     }
 
     @Test("Not pasted never tells the user to press Command V")
@@ -145,16 +138,6 @@ struct OverlayPresentationTests {
         #expect(presentation.keyHint == nil)
         #expect(presentation.announcement?.contains("Command V") == false)
         #expect(!presentation.label.contains("\u{2318}"))
-    }
-
-    @Test("Transcribing keeps the width it had, so × does not move", arguments: [
-        OverlayPresentation.Width.hold, .handsFree,
-    ])
-    func transcribingKeepsWidth(width: OverlayPresentation.Width) {
-        let presentation = OverlayPresentation.make(for: .transcribing, previousWidth: width)
-        #expect(presentation.width == width)
-        #expect(presentation.showsDiscard)
-        #expect(!presentation.showsStop)
     }
 
     @Test("Hands-free shows Stop and ×; a hold shows only ×")
@@ -174,25 +157,14 @@ struct OverlayPresentationTests {
         (false, 14, nil, "Listening", "0:14", false),
         (true, 0, nil, "Hands-free", "0:00", false),
         (true, 130, nil, "Hands-free", "2:10", false),
-        (true, 3_558, 3_600, "Stops in 0:42", nil, true),
-        (false, 3_600, 3_600, "Stops in 0:00", nil, true),
+        (true, 1_758, 1_800, "Hands-free", "0:42 left", true),
+        (false, 1_800, 1_800, "Listening", "0:00 left", true),
     ])
     func listeningLine(handsFree: Bool, elapsed: Int, limit: Int?, label: String, time: String?, countdown: Bool) {
         let line = OverlayPresentation.listeningLine(handsFree: handsFree, elapsedSeconds: elapsed, limitSeconds: limit)
         #expect(line.label == label)
         #expect(line.time == time)
         #expect(line.countdown == countdown)
-    }
-
-    @Test("Only the brief success is drawn smaller; problems and copies are full strength")
-    func tones() {
-        #expect(OverlayPresentation.make(for: .inserted).tone == .brief)
-        #expect(OverlayPresentation.make(for: .noSpeechDetected).tone == .quiet)
-        #expect(OverlayPresentation.make(for: .busy(.stillFinishing)).tone == .quiet)
-        #expect(OverlayPresentation.make(for: .result(.notPasted, showsWords: true)).tone == .primary)
-        let countdown = OverlayPresentation.make(for: .listening(handsFree: true, elapsedSeconds: 3_540), limitSeconds: 3_600)
-        #expect(countdown.tone == .countdown)
-        #expect(countdown.time == nil)
     }
 
     @Test("Only busy notices give way to what was showing before")

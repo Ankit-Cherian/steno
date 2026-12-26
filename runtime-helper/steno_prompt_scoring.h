@@ -16,6 +16,7 @@
 #include "steno_prompt_verification.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -158,7 +159,8 @@ inline bool teacher_forced_log_probabilities(
     int threads,
     int blank_token,
     const std::vector<whisper_token> & hypothesis,
-    std::vector<double> & log_probabilities
+    std::vector<double> & log_probabilities,
+    const std::atomic<bool> * abort_requested = nullptr
 ) {
     std::vector<whisper_token> prefix;
     prefix.push_back(whisper_token_sot(context));
@@ -213,6 +215,9 @@ inline bool teacher_forced_log_probabilities(
         }
         log_probabilities.push_back(logit - normalizer);
         if (index + 1 < tokens.size()) {
+            if (abort_requested != nullptr && abort_requested->load(std::memory_order_relaxed)) {
+                return false;
+            }
             const whisper_token current = tokens[index];
             if (whisper_decode_with_state(context, state, &current, 1, past, threads) != 0) {
                 return false;
@@ -237,7 +242,8 @@ inline bool score_hypothesis_support(
     const std::string & text,
     const std::vector<std::string> & labels,
     const std::vector<std::string> & terms,
-    SupportScores & result
+    SupportScores & result,
+    const std::atomic<bool> * abort_requested = nullptr
 ) {
     HypothesisTokens hypothesis;
     if (!tokenize_hypothesis(context, text, hypothesis)) {
@@ -246,9 +252,11 @@ inline bool score_hypothesis_support(
     std::vector<double> with_audio;
     std::vector<double> with_silence;
     if (!teacher_forced_log_probabilities(
-            context, audio_state, language_id, threads, blank_token, hypothesis.tokens, with_audio)
+            context, audio_state, language_id, threads, blank_token, hypothesis.tokens, with_audio,
+            abort_requested)
         || !teacher_forced_log_probabilities(
-            context, silent_state, language_id, threads, blank_token, hypothesis.tokens, with_silence)) {
+            context, silent_state, language_id, threads, blank_token, hypothesis.tokens, with_silence,
+            abort_requested)) {
         return false;
     }
     // Both vectors carry one extra entry for end-of-text, which overlaps no

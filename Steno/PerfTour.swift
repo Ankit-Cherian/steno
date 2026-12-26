@@ -56,7 +56,7 @@ private struct Run {
         DictationLatency.watchMainThread()
         // Measured: with the tree on, recording and section switches cost the same instructions
         // as with it off (3.90 and 2.88 Ginstr against 3.83 and 2.88, three runs each).
-        ui.enableAccessibility()
+        PerfTourDriver.enableAccessibility()
         guard await ui.wait(timeout: .seconds(20), until: { ui.mainWindow != nil && ui.segmented() != nil }) else {
             DictationLatency.note("tour: no main window")
             return quit()
@@ -135,7 +135,7 @@ private struct Run {
 
     private func fixAWord() async {
         guard await ui.press("Fix a Word") else { return DictationLatency.note("tour: MISSING Fix a Word") }
-        await expect("tour: TIMEOUT the word hint") { ui.node { $0.text == "Select a word in the text to fix it." } != nil }
+        await expect("tour: TIMEOUT the word hint") { ui.node { $0.text == "Click a word in the text to fix it." } != nil }
         await pause(300)
         guard let view = ui.transcriptViews().first, let text = view.textStorage?.string else { return }
         let word = text.split(separator: " ").first { $0.count >= 7 && $0.allSatisfy(\.isLetter) }.map(String.init) ?? ""
@@ -231,10 +231,10 @@ private struct Run {
         if runs("history filters") {
             step("tour: history filters")
             for filter in HistoryFilter.allCases where filter != .all {
-                await ui.choose(menuItem: filter.menuTitle)
+                ui.chooseFilter(filter)
                 await pause(500)
             }
-            await ui.choose(menuItem: HistoryFilter.all.menuTitle)
+            ui.chooseFilter(.all)
             await pause(500)
         }
         // The worst-case latest dictation: the long email, cleaned up, with a full record.
@@ -330,7 +330,7 @@ private struct Run {
             await pause(500)
         }
         step("tour: settings draft discard")
-        if await ui.press("Show live transcript", in: ui.settingsWindow) {
+        if await ui.press("Use nearby text for continuation", in: ui.settingsWindow) {
             await pause(400)
             await ui.press("Microphone", in: ui.settingsWindow)
             await pause(400)
@@ -338,7 +338,7 @@ private struct Run {
             await pause(400)
             await ui.press("Discard", in: ui.settingsWindow)
             await pause(500)
-        } else { DictationLatency.note("tour: MISSING Show live transcript") }
+        } else { DictationLatency.note("tour: MISSING Use nearby text for continuation") }
         step("tour: settings close")
         ui.settingsWindow?.close()
         await pause(600)
@@ -362,7 +362,7 @@ private struct Run {
         let item = CGRect(x: screen.maxX - 220, y: screen.maxY - 24, width: 28, height: 24)
 
         step("tour: menu panel open")
-        presenter.show(snapshot: snapshot(), targetAppName: "Mail", accent: controller.preferences.appearance.accent,
+        presenter.show(snapshot: snapshot(), targetAppName: "Mail", color: controller.preferences.appearance.color,
                        appearance: nil, statusItemFrame: item, screenFrame: screen, anchorWindow: nil, keyboardInitiated: false)
         await pause(800)
         step("tour: menu panel listening")
@@ -393,10 +393,8 @@ private struct Run {
 
     private func island() async {
         let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
-        presenter.appearance = .grove
         presenter.setStopAction {}
         presenter.setCancelAction {}
-        presenter.updateAccentColor(NSColor(StenoDesign.theme(for: controller.preferences).accent))
         let session = LiveTranscriptionSession(
             sessionID: UUID(), controllerGeneration: UUID(), runtimeGeneration: 1,
             runtimeIdentity: LiveTranscriptionRuntimeIdentity(
@@ -467,7 +465,7 @@ private struct Run {
 @MainActor
 struct PerfTourDriver {
     /// SwiftUI builds its accessibility tree only once an assistive client asks for it.
-    func enableAccessibility() {
+    static func enableAccessibility() {
         for name in ["AXEnhancedUserInterface", "AXManualAccessibility"] {
             NSApp.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: name))
         }
@@ -560,10 +558,12 @@ struct PerfTourDriver {
         return DictationLatency.uncounted { all.filter { $0.role == "AXButton" } }
     }
 
-    func pressRow(at index: Int, in group: String) {
+    func row(at index: Int, in group: String) -> Node? {
         let found = rows(in: group)
-        if found.indices.contains(index) { found[index].press() }
+        return found.indices.contains(index) ? found[index] : nil
     }
+
+    func pressRow(at index: Int, in group: String) { row(at: index, in: group)?.press() }
 
     func rowIndex(containing text: String, in group: String) -> Int? {
         rows(in: group).firstIndex { $0.name.contains(text) }
@@ -573,11 +573,11 @@ struct PerfTourDriver {
     func views<T: NSView>(_ type: T.Type, in window: NSWindow? = nil) -> [T] {
         DictationLatency.uncounted {
             var found: [T] = []
-            func walk(_ view: NSView) {
+            @MainActor func walk(_ view: NSView) {
                 if let match = view as? T { found.append(match) }
-                view.subviews.forEach(walk)
+                for subview in view.subviews { walk(subview) }
             }
-            roots(window).forEach(walk)
+            for root in roots(window) { walk(root) }
             return found
         }
     }
@@ -624,28 +624,14 @@ struct PerfTourDriver {
         editor.deleteBackward(nil)
     }
 
-    /// Picks `title` from the pull-down menu that has it, as choosing the item with the mouse
-    /// does, without running the menu's modal tracking.
-    func choose(menuItem title: String) async {
-        for button in views(NSPopUpButton.self) {
-            guard let menu = button.menu else { continue }
-            let willShow = NSSelectorFromString("popUpButtonCell:willShowMenu:")
-            if let cell = button.cell, let delegate = cell.value(forKey: "delegate") as? NSObject, delegate.responds(to: willShow) {
-                delegate.perform(willShow, with: cell, with: menu)
-            }
-            menu.delegate?.menuNeedsUpdate?(menu)
-            menu.delegate?.menuWillOpen?(menu)
-            menu.update()
-            let index = menu.indexOfItem(withTitle: title)
-            guard index >= 0 else {
-                menu.delegate?.menuDidClose?(menu)
-                continue
-            }
-            menu.performActionForItem(at: index)
-            menu.delegate?.menuDidClose?(menu)
-            return
+    /// The History pull-down builds its menu before it opens.
+    func chooseFilter(_ filter: HistoryFilter) {
+        let button = views(NSPopUpButton.self).first { $0.accessibilityLabel() == "History options" }
+        guard let menu = button?.menu,
+              let index = menu.items.firstIndex(where: { $0.title == filter.menuTitle && $0.isEnabled }) else {
+            return DictationLatency.note("tour: MISSING History filter")
         }
-        DictationLatency.note("tour: MISSING menu item")
+        menu.performActionForItem(at: index)
     }
 
     /// A press of a key: key equivalents first (a default or cancel button), then the window.

@@ -114,32 +114,82 @@ public enum LexiconEntryValidator {
         return review
     }
 
-    public static func status(of entry: LexiconEntry, in entries: [LexiconEntry]) -> LexiconEntryStatus {
-        if case .app(let bundleID) = entry.scope,
-           bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return .missingApp
-        }
-
-        let kept = keptSpokenForms(of: entry)
-        let variants = LexiconMatcher.spokenVariants(for: entry)
-        if variants.isEmpty == false, kept.count == variants.count {
-            return .keptAsSpoken(spokenForms: kept)
-        }
-
-        let sameScope = LexiconMatcher.precedenceOrder(entries.filter { $0.scope == entry.scope })
-        if let position = sameScope.firstIndex(of: entry) {
-            let forms = Set(variants.map(LexiconMatcher.normalizedSpokenForm))
-            let winner = sameScope[..<position].first { other in
-                other.preferred != entry.preferred
-                    && LexiconMatcher.spokenVariants(for: other)
-                        .contains { forms.contains(LexiconMatcher.normalizedSpokenForm($0)) }
+    /// How each entry behaves, in the order given. One pass over the entries, so a long list
+    /// costs little more than reading it.
+    public static func statuses(of entries: [LexiconEntry]) -> [LexiconEntryStatus] {
+        var scopes: [(scope: Scope, offsets: [Int])] = []
+        var scopeIndex: [String: Int] = [:]
+        for (offset, entry) in entries.enumerated() {
+            let key = switch entry.scope {
+            case .global: ""
+            case .app(let bundleID): "app:" + bundleID
             }
-            if let winner {
-                return .conflict(with: winner)
+            if let index = scopeIndex[key] {
+                scopes[index].offsets.append(offset)
+            } else {
+                scopeIndex[key] = scopes.count
+                scopes.append((entry.scope, [offset]))
             }
         }
 
-        return .active(keptSpokenForms: kept)
+        var statuses = [LexiconEntryStatus](repeating: .missingApp, count: entries.count)
+        for (scope, offsets) in scopes {
+            if case .app(let bundleID) = scope,
+               bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                continue
+            }
+            let winners = winners(in: offsets.map { entries[$0] })
+            for (offset, winner) in zip(offsets, winners) {
+                let entry = entries[offset]
+                let kept = keptSpokenForms(of: entry)
+                let variants = LexiconMatcher.spokenVariants(for: entry)
+                if variants.isEmpty == false, kept.count == variants.count {
+                    statuses[offset] = .keptAsSpoken(spokenForms: kept)
+                } else if let winner {
+                    statuses[offset] = .conflict(with: winner)
+                } else {
+                    statuses[offset] = .active(keptSpokenForms: kept)
+                }
+            }
+        }
+        return statuses
+    }
+
+    /// For each entry of one scope, the first entry ahead of it in precedence that gives one of
+    /// its spoken forms a different spelling. Of equal entries, the first one's place counts.
+    private static func winners(in entries: [LexiconEntry]) -> [LexiconEntry?] {
+        /// The first entry to claim a spoken form, and the first after it to spell it differently.
+        /// One of the two is the first with a spelling other than any given one.
+        struct Claim {
+            var first: Int
+            var other: Int?
+        }
+        let order = LexiconMatcher.precedenceOrder(of: entries)
+        var claims: [String: Claim] = [:]
+        var winners = [LexiconEntry?](repeating: nil, count: entries.count)
+        var placed: [String: [Int]] = [:]
+
+        for (place, offset) in order.enumerated() {
+            let entry = entries[offset]
+            if let equal = placed[entry.term]?.first(where: { entries[$0] == entry }) {
+                winners[offset] = winners[equal]
+                continue
+            }
+            placed[entry.term, default: []].append(offset)
+            let forms = LexiconMatcher.spokenVariants(for: entry).map(LexiconMatcher.normalizedSpokenForm)
+            var winner: Int?
+            for form in forms {
+                guard let claim = claims[form] else {
+                    claims[form] = Claim(first: place)
+                    continue
+                }
+                let differs = entries[order[claim.first]].preferred != entry.preferred
+                if differs, claim.other == nil { claims[form]?.other = place }
+                if let rival = differs ? claim.first : claim.other { winner = min(winner ?? rival, rival) }
+            }
+            winners[offset] = winner.map { entries[order[$0]] }
+        }
+        return winners
     }
 
     private static func keptSpokenForms(of entry: LexiconEntry) -> [String] {

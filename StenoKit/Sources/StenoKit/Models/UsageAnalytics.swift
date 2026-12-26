@@ -88,7 +88,9 @@ public struct UsageEvent: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID
     public var createdAt: Date
     public var appBundleID: String
+    /// Words spoken: speaking pace.
     public var rawWordCount: Int
+    /// Words in the finished text, the ones Today and History show: every total.
     public var finalWordCount: Int
     public var durationMS: Int
     public var durationQuality: UsageDurationQuality
@@ -165,8 +167,8 @@ public struct UsageEvent: Codable, Sendable, Equatable, Identifiable {
             id: entry.id,
             createdAt: entry.createdAt,
             appBundleID: entry.appBundleID,
-            rawWordCount: wordTokens(in: dictatedText).count,
-            finalWordCount: wordTokens(in: finalText).count,
+            rawWordCount: WordCount.count(dictatedText),
+            finalWordCount: WordCount.count(finalText),
             durationMS: resolvedDuration,
             durationQuality: resolvedDuration > 0 ? .captureExact : .unavailable,
             cleanupChanges: .exact(edits: edits),
@@ -187,6 +189,23 @@ public struct UsageEvent: Codable, Sendable, Equatable, Identifiable {
         )
     }
 
+    /// The same, for a dictation whose counts are already exact: they are kept, so its text is not read.
+    static func backfilled(from entry: TranscriptEntry, keepingCountsOf saved: UsageEvent) -> UsageEvent {
+        let duration = max(0, entry.durationMS ?? 0)
+        return UsageEvent(
+            id: entry.id,
+            createdAt: entry.createdAt,
+            appBundleID: entry.appBundleID,
+            rawWordCount: saved.rawWordCount,
+            finalWordCount: saved.finalWordCount,
+            durationMS: duration,
+            durationQuality: duration > 0 ? .transcriptEstimate : .unavailable,
+            cleanupChanges: saved.cleanupChanges,
+            cleanupQuality: saved.cleanupQuality,
+            insertionStatus: entry.insertionStatus
+        )
+    }
+
     static func backfilled(
         id: UUID,
         createdAt: Date,
@@ -196,11 +215,7 @@ public struct UsageEvent: Codable, Sendable, Equatable, Identifiable {
         durationMS: Int?,
         insertionStatus: InsertionStatus
     ) -> UsageEvent {
-        let rawTokens = wordTokens(in: rawText)
-        let finalText = cleanText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? rawText
-            : cleanText
-        let finalTokens = wordTokens(in: finalText)
+        let finalText = cleanText.isEmpty ? rawText : cleanText
         let rawCleanupTokens = cleanupTokens(in: rawText)
         let finalCleanupTokens = cleanupTokens(in: finalText)
         let resolvedDuration = max(0, durationMS ?? 0)
@@ -208,8 +223,8 @@ public struct UsageEvent: Codable, Sendable, Equatable, Identifiable {
             id: id,
             createdAt: createdAt,
             appBundleID: appBundleID,
-            rawWordCount: rawTokens.count,
-            finalWordCount: finalTokens.count,
+            rawWordCount: WordCount.count(rawText),
+            finalWordCount: WordCount.count(finalText),
             durationMS: resolvedDuration,
             durationQuality: resolvedDuration > 0 ? .transcriptEstimate : .unavailable,
             cleanupChanges: UsageCleanupBreakdown(
@@ -223,18 +238,9 @@ public struct UsageEvent: Codable, Sendable, Equatable, Identifiable {
         )
     }
 
-    private static func resolvedFinalText(for entry: TranscriptEntry) -> String {
-        entry.cleanText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? entry.rawText
-            : entry.cleanText
-    }
-
-    private static func wordTokens(in text: String) -> [String] {
-        text.lowercased()
-            .split { character in
-                !character.isLetter && !character.isNumber && !isWordApostrophe(character)
-            }
-            .map(String.init)
+    /// The text Today and History show.
+    static func resolvedFinalText(for entry: TranscriptEntry) -> String {
+        entry.cleanText.isEmpty ? entry.rawText : entry.cleanText
     }
 
     private static func cleanupTokens(in text: String) -> [String] {
@@ -265,25 +271,43 @@ public struct UsageEvent: Codable, Sendable, Equatable, Identifiable {
         character == "'" || character == "’"
     }
 
-    private static func tokenEditDistance(from source: [String], to destination: [String]) -> Int {
-        guard !source.isEmpty else { return destination.count }
-        guard !destination.isEmpty else { return source.count }
-
-        var previous = Array(0...destination.count)
-        for (sourceIndex, sourceToken) in source.enumerated() {
-            var current = Array(repeating: 0, count: destination.count + 1)
-            current[0] = sourceIndex + 1
-            for (destinationIndex, destinationToken) in destination.enumerated() {
-                let substitutionCost = sourceToken == destinationToken ? 0 : 1
-                current[destinationIndex + 1] = min(
-                    current[destinationIndex] + 1,
-                    previous[destinationIndex + 1] + 1,
-                    previous[destinationIndex] + substitutionCost
-                )
+    /// The fewest words added, removed or replaced to turn `source` into `destination`. The work
+    /// grows with the number of changes rather than the square of the length, so a long dictation
+    /// that cleanup barely touched costs little.
+    static func tokenEditDistance(from source: [String], to destination: [String]) -> Int {
+        // Numbers stand in for the words, because they compare faster.
+        var numbers: [String: Int] = [:]
+        func numbered(_ tokens: [String]) -> [Int] {
+            tokens.map { token in
+                if let number = numbers[token] { return number }
+                numbers[token] = numbers.count
+                return numbers.count - 1
             }
-            previous = current
         }
-        return previous[destination.count]
+        let source = numbered(source), destination = numbered(destination)
+        let unreached = Int.min / 2
+        // For each difference in position between the two texts, how far into `source` that many
+        // changes can reach. One spare slot at each end.
+        let first = -source.count - 1
+        var reached = Array(repeating: unreached, count: source.count + destination.count + 3)
+        for changes in 0...max(source.count, destination.count) {
+            let before = reached
+            for shift in max(-changes, -source.count)...min(changes, destination.count) {
+                let slot = shift - first
+                var position = changes == 0
+                    ? 0
+                    : max(before[slot] + 1, before[slot + 1] + 1, before[slot - 1])
+                position = min(position, source.count, destination.count - shift)
+                guard position >= max(0, -shift) else { continue }
+                while position < source.count, position + shift < destination.count,
+                      source[position] == destination[position + shift] {
+                    position += 1
+                }
+                reached[slot] = position
+                if position == source.count, position + shift == destination.count { return changes }
+            }
+        }
+        return max(source.count, destination.count)
     }
 }
 
@@ -302,6 +326,8 @@ public struct DailyUsage: Sendable, Equatable, Identifiable {
     public var date: Date
     public var sessionCount: Int
     public var wordCount: Int
+    /// The words as they were spoken, before cleanup. Only for how long they took to say.
+    public var spokenWordCount: Int
     public var durationMS: Int
     public var cleanupChanges: Int
     public var estimatedDurationSessionCount: Int
@@ -314,6 +340,7 @@ public struct DailyUsage: Sendable, Equatable, Identifiable {
         date: Date,
         sessionCount: Int,
         wordCount: Int,
+        spokenWordCount: Int? = nil,
         durationMS: Int,
         cleanupChanges: Int,
         estimatedDurationSessionCount: Int,
@@ -325,6 +352,7 @@ public struct DailyUsage: Sendable, Equatable, Identifiable {
         self.date = date
         self.sessionCount = sessionCount
         self.wordCount = wordCount
+        self.spokenWordCount = spokenWordCount ?? wordCount
         self.durationMS = durationMS
         self.cleanupChanges = cleanupChanges
         self.estimatedDurationSessionCount = estimatedDurationSessionCount
@@ -364,6 +392,8 @@ public struct AppUsageSummary: Sendable, Equatable, Identifiable {
 public struct UsageAnalyticsSnapshot: Sendable, Equatable {
     public var totalSessions: Int
     public var totalWords: Int
+    /// The words as they were spoken, before cleanup. Only for how long they took to say.
+    public var totalSpokenWords: Int
     public var totalDurationMS: Int
     public var averageWordsPerMinute: Double
     public var activeDayCount: Int
@@ -382,6 +412,7 @@ public struct UsageAnalyticsSnapshot: Sendable, Equatable {
     public init(
         totalSessions: Int,
         totalWords: Int,
+        totalSpokenWords: Int? = nil,
         totalDurationMS: Int,
         averageWordsPerMinute: Double,
         activeDayCount: Int,
@@ -399,6 +430,7 @@ public struct UsageAnalyticsSnapshot: Sendable, Equatable {
     ) {
         self.totalSessions = totalSessions
         self.totalWords = totalWords
+        self.totalSpokenWords = totalSpokenWords ?? totalWords
         self.totalDurationMS = totalDurationMS
         self.averageWordsPerMinute = averageWordsPerMinute
         self.activeDayCount = activeDayCount
@@ -480,7 +512,8 @@ public enum UsageAnalyticsCalculator {
                 DailyUsage(
                     date: cursor,
                     sessionCount: eventsForDay.count,
-                    wordCount: eventsForDay.reduce(0) { $0 + $1.rawWordCount },
+                    wordCount: eventsForDay.reduce(0) { $0 + $1.finalWordCount },
+                    spokenWordCount: eventsForDay.reduce(0) { $0 + $1.rawWordCount },
                     durationMS: eventsForDay.reduce(0) { $0 + $1.durationMS },
                     cleanupChanges: eventsForDay.reduce(0) { $0 + $1.cleanupChanges.total },
                     estimatedDurationSessionCount: eventsForDay.filter {
@@ -505,7 +538,7 @@ public enum UsageAnalyticsCalculator {
             AppUsageSummary(
                 appBundleID: bundleID,
                 sessionCount: appEvents.count,
-                wordCount: appEvents.reduce(0) { $0 + $1.rawWordCount },
+                wordCount: appEvents.reduce(0) { $0 + $1.finalWordCount },
                 durationMS: appEvents.reduce(0) { $0 + $1.durationMS },
                 estimatedDurationSessionCount: appEvents.filter {
                     $0.durationQuality == .transcriptEstimate
@@ -526,7 +559,8 @@ public enum UsageAnalyticsCalculator {
         let durationMS = durationEvents.reduce(0) { $0 + $1.durationMS }
         let durationWords = durationEvents.reduce(0) { $0 + $1.rawWordCount }
         let averageWPM = durationMS > 0
-            ? Double(durationWords) / (Double(durationMS) / 60_000)
+            // Divided once, so a pace that ends in a half still does, and rounds up.
+            ? Double(durationWords) * 60_000 / Double(durationMS)
             : 0
         let cleanup = allEvents.reduce(UsageCleanupBreakdown.zero) {
             $0.adding($1.cleanupChanges)
@@ -534,7 +568,8 @@ public enum UsageAnalyticsCalculator {
 
         return UsageAnalyticsSnapshot(
             totalSessions: allEvents.count,
-            totalWords: allEvents.reduce(0) { $0 + $1.rawWordCount },
+            totalWords: allEvents.reduce(0) { $0 + $1.finalWordCount },
+            totalSpokenWords: allEvents.reduce(0) { $0 + $1.rawWordCount },
             totalDurationMS: durationMS,
             averageWordsPerMinute: averageWPM,
             activeDayCount: activeDays.count,

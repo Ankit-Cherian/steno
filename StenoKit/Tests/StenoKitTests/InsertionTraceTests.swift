@@ -49,7 +49,7 @@ func insertionTraceNamesEachStepOfACopy() async {
     #expect(traced.lines.allSatisfy { !$0.contains("com.") })
 }
 
-@Test("The insertion log line for a typed dictation names the transport that inserted it")
+@Test("The insertion log line for a typed dictation records the dispatched keystrokes")
 func insertionTraceNamesTheTransportThatInserted() async {
     let service = makeProductionInsertionService(
         clipboard: FakePasteboard(),
@@ -64,8 +64,8 @@ func insertionTraceNamesTheTransportThatInserted() async {
     }
 
     #expect(traced.lines.map(withoutDurations) == [
-        "insertion inserted via direct into target in: "
-            + "activate: frontmost after 1 tries; typing 1 chunks; direct ok"
+        "insertion sent via direct into target in: "
+            + "activate: already in front; typing 1 chunks; direct ok"
     ])
     #expect(traced.lines.allSatisfy { !$0.contains("com.") })
 }

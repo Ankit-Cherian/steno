@@ -2,7 +2,8 @@ import Foundation
 import StenoKit
 
 public enum BenchmarkEvidenceTier: String, Sendable, Codable, Equatable {
-    case smokeFixture = "smokeFixture"
+    case scriptedTranscripts
+    case smokeFixture
     case releaseSignoff = "releaseSignoff"
 }
 
@@ -42,6 +43,11 @@ public struct BenchmarkManifest: Sendable, Codable {
         self.samples = samples
     }
 
+    var hasValidSampleIDs: Bool {
+        !samples.isEmpty && samples.allSatisfy { !$0.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            && Set(samples.map(\.id)).count == samples.count
+    }
+
     enum CodingKeys: String, CodingKey {
         case schemaVersion
         case benchmarkName
@@ -70,7 +76,7 @@ public struct ScoringConfiguration: Sendable, Codable {
     }
 }
 
-public struct NormalizationPolicy: Sendable, Codable {
+public struct NormalizationPolicy: Sendable, Codable, Equatable {
     public var version: String
     public var lowercase: Bool
     public var collapseWhitespace: Bool
@@ -143,6 +149,7 @@ public struct BenchmarkSample: Sendable, Codable {
     public var audioPath: String
     public var referenceText: String
     public var languageHint: String?
+    /// The fixture generator may use this length. Time the recording actually supplied.
     public var audioDurationMS: Int?
     public var audioSource: BenchmarkAudioSource?
     public var intentLabels: [BenchmarkIntentLabel]
@@ -171,6 +178,12 @@ public struct BenchmarkSample: Sendable, Codable {
         self.intentLabels = intentLabels
         self.preservedPhrases = preservedPhrases
         self.appContextPreset = appContextPreset
+    }
+
+    func audioURL(relativeTo manifest: URL) -> URL {
+        if audioPath.hasPrefix("/") { return URL(fileURLWithPath: audioPath) }
+        let directory = manifest.hasDirectoryPath ? manifest : manifest.deletingLastPathComponent()
+        return directory.appendingPathComponent(audioPath)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -256,7 +269,7 @@ public enum BenchmarkSampleStatus: String, Sendable, Codable {
     case skipped
 }
 
-public struct BenchmarkRuntimeMetadata: Sendable, Codable {
+public struct BenchmarkRuntimeMetadata: Sendable, Codable, Equatable {
     public var generatedAt: Date
     public var hostOSVersion: String
     public var toolVersion: String
@@ -294,7 +307,7 @@ public struct BenchmarkWhisperConfiguration: Sendable, Codable, Equatable {
     }
 }
 
-public struct BenchmarkTextQualityMetrics: Sendable, Codable {
+public struct BenchmarkTextQualityMetrics: Sendable, Codable, Equatable {
     public var wer: Double
     public var cer: Double
     public var wordEdits: Int
@@ -370,7 +383,7 @@ public struct RawEngineSampleResult: Sendable, Codable {
     }
 }
 
-public struct RawEngineAggregate: Sendable, Codable {
+public struct RawEngineAggregate: Sendable, Codable, Equatable {
     public var totalSamples: Int
     public var succeeded: Int
     public var failed: Int
@@ -486,13 +499,26 @@ public enum PipelineOutcome: String, Sendable, Codable {
     case unscored
 }
 
-public struct PipelineSampleDelta: Sendable, Codable {
+public struct PipelineSampleDelta: Sendable, Codable, Equatable {
     public var werDelta: Double
     public var cerDelta: Double
 
     public init(werDelta: Double, cerDelta: Double) {
         self.werDelta = werDelta
         self.cerDelta = cerDelta
+    }
+
+    init(raw: BenchmarkTextQualityMetrics, cleaned: BenchmarkTextQualityMetrics) {
+        self.init(werDelta: cleaned.wer - raw.wer, cerDelta: cleaned.cer - raw.cer)
+    }
+
+    var outcome: PipelineOutcome {
+        let epsilon = 1e-9
+        for delta in [werDelta, cerDelta] {
+            if delta < -epsilon { return .improved }
+            if delta > epsilon { return .regressed }
+        }
+        return .unchanged
     }
 }
 
@@ -555,6 +581,14 @@ public struct PipelineSampleResult: Sendable, Codable {
     public var delta: PipelineSampleDelta?
     public var outcome: PipelineOutcome
     public var coordinatorObservations: [PipelineCoordinatorObservation]
+
+    var hasCompleteReplay: Bool {
+        !coordinatorObservations.isEmpty && coordinatorObservations.enumerated().allSatisfy { index, run in
+            guard let result = run.insertResult, let latency = run.latencyMS else { return false }
+            return run.iteration == index + 1 && run.status == .success && run.errorMessage == nil
+                && result.status != .failed && latency >= 0
+        }
+    }
 
     public init(
         id: String,
@@ -624,7 +658,7 @@ public struct PipelineSampleResult: Sendable, Codable {
     }
 }
 
-public struct PipelineLexiconSummary: Sendable, Codable {
+public struct PipelineLexiconSummary: Sendable, Codable, Equatable {
     public var totalAppliedEdits: Int
     public var editsMatchingReference: Int
     public var editsNotMatchingReference: Int
@@ -643,7 +677,7 @@ public struct PipelineLexiconSummary: Sendable, Codable {
     }
 }
 
-public struct PipelineFillerImpactSummary: Sendable, Codable {
+public struct PipelineFillerImpactSummary: Sendable, Codable, Equatable {
     public var samplesWithFillerRemovals: Int
     public var totalRemovedFillers: Int
     public var rawWEROnFillerSamples: Double?
@@ -674,7 +708,7 @@ public struct PipelineFillerImpactSummary: Sendable, Codable {
     }
 }
 
-public struct PipelineAggregate: Sendable, Codable {
+public struct PipelineAggregate: Sendable, Codable, Equatable {
     public var totalSamples: Int
     public var scoredSamples: Int
     public var rawWER: Double?
@@ -832,6 +866,7 @@ public struct PipelineOutput: Sendable, Codable {
     public var whisperConfiguration: BenchmarkWhisperConfiguration?
     public var profile: StyleProfile
     public var lexiconEntryCount: Int
+    public var latencyIterations: Int?
     public var normalizationPolicy: NormalizationPolicy
     public var summary: PipelineAggregate
     public var samples: [PipelineSampleResult]
@@ -845,6 +880,7 @@ public struct PipelineOutput: Sendable, Codable {
         whisperConfiguration: BenchmarkWhisperConfiguration? = nil,
         profile: StyleProfile,
         lexiconEntryCount: Int,
+        latencyIterations: Int? = nil,
         normalizationPolicy: NormalizationPolicy,
         summary: PipelineAggregate,
         samples: [PipelineSampleResult]
@@ -857,6 +893,7 @@ public struct PipelineOutput: Sendable, Codable {
         self.whisperConfiguration = whisperConfiguration
         self.profile = profile
         self.lexiconEntryCount = lexiconEntryCount
+        self.latencyIterations = latencyIterations
         self.normalizationPolicy = normalizationPolicy
         self.summary = summary
         self.samples = samples
@@ -871,6 +908,7 @@ public struct PipelineOutput: Sendable, Codable {
         case whisperConfiguration
         case profile
         case lexiconEntryCount
+        case latencyIterations
         case normalizationPolicy
         case summary
         case samples
@@ -886,6 +924,7 @@ public struct PipelineOutput: Sendable, Codable {
         whisperConfiguration = try container.decodeIfPresent(BenchmarkWhisperConfiguration.self, forKey: .whisperConfiguration)
         profile = try container.decode(StyleProfile.self, forKey: .profile)
         lexiconEntryCount = try container.decodeIfPresent(Int.self, forKey: .lexiconEntryCount) ?? 0
+        latencyIterations = try container.decodeIfPresent(Int.self, forKey: .latencyIterations)
         normalizationPolicy = try container.decode(NormalizationPolicy.self, forKey: .normalizationPolicy)
         summary = try container.decode(PipelineAggregate.self, forKey: .summary)
         samples = try container.decodeIfPresent([PipelineSampleResult].self, forKey: .samples) ?? []

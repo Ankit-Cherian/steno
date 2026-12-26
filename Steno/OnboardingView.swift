@@ -15,7 +15,7 @@ struct OnboardingView: View {
     @State private var attemptedOnFirstDictationStep = false
     @State private var previewEntry: TranscriptEntry?
     /// Accessibility and Input Monitoring report only allowed or not, so Allow… stays until asked here.
-    @State private var askedPermissions: Set<OnboardingPermission> = []
+    @State private var askedPermissions: Set<StenoPermission> = []
 
     /// `previewTriedDictation` renders the first-dictation step as if a dictation had been tried
     /// there, for render tests of its results.
@@ -43,7 +43,7 @@ struct OnboardingView: View {
 
     /// One centred column per step and a quiet footer, with no pager dots.
     private var content: some View {
-        GroveSettingsContent(accent: controller.preferences.appearance.accent) {
+        GroveSettingsContent(color: controller.preferences.appearance.color) {
             VStack(spacing: 0) {
                 GroveOnboardingColumn {
                     groveStep
@@ -74,8 +74,7 @@ struct OnboardingView: View {
             GroveOnboardingFirstDictation(
                 phase: phase,
                 entry: firstDictation,
-                handsFreeKeyName: HandsFreeKeyName.name(for: controller.preferences.hotkeys.handsFreeGlobalKeyCode),
-                optionHold: controller.preferences.hotkeys.optionPressToTalkEnabled,
+                shortcuts: controller.dictationShortcuts,
                 onOpenMicrophoneSettings: { controller.openMicrophoneSettings() }
             )
         }
@@ -83,62 +82,36 @@ struct OnboardingView: View {
 
     private var grovePermissions: some View {
         GrovePermissionsStep(
-            rows: OnboardingPermission.allCases.map { permission in
+            rows: StenoPermission.allCases.map { permission in
                 GrovePermissionsStep.Row(
                     permission: permission,
                     state: grovePermissionState(permission)
                 )
             },
             speechModelReady: speechModelReady,
-            onAllow: { request($0) },
-            onOpenSettings: { openSettings(for: $0) },
+            onAllow: { permission in
+                askedPermissions.insert(permission)
+                permission.request(using: controller)
+            },
+            onOpenSettings: { $0.openSettings(using: controller) },
             onOpenSpeechModelSettings: { SettingsRouter.shared.open(.engine) }
         )
         .onAppear { controller.refreshPermissionStatuses(reinstallHotkeysOnlyIfChanged: true) }
     }
 
-    private func status(of permission: OnboardingPermission) -> PermissionDiagnostics.AccessStatus {
-        switch permission {
-        case .microphone: controller.microphonePermissionStatus
-        case .accessibility: controller.accessibilityPermissionStatus
-        case .inputMonitoring: controller.inputMonitoringPermissionStatus
-        }
-    }
-
     /// Microphone reports undetermined and denied apart; the other two report only allowed or
     /// not, so Allow… stays until they have been asked here.
-    private func hasBeenAsked(_ permission: OnboardingPermission) -> Bool {
+    private func hasBeenAsked(_ permission: StenoPermission) -> Bool {
         permission == .microphone || askedPermissions.contains(permission)
     }
 
-    private func grovePermissionState(_ permission: OnboardingPermission) -> GroveOnboardingPermissionRow.State {
+    private func grovePermissionState(_ permission: StenoPermission) -> GroveOnboardingPermissionRow.State {
         GroveOnboardingPermissionRow.state(
-            status: status(of: permission),
+            status: permission.status(in: controller),
             hasBeenAsked: hasBeenAsked(permission),
             isNext: nextToAllow == permission,
             nextTitle: nextToAllow?.title ?? ""
         )
-    }
-
-    private func request(_ permission: OnboardingPermission) {
-        switch permission {
-        case .microphone:
-            controller.requestMicrophonePermission()
-        case .accessibility:
-            askedPermissions.insert(.accessibility)
-            controller.requestAccessibilityPermission()
-        case .inputMonitoring:
-            askedPermissions.insert(.inputMonitoring)
-            controller.requestInputMonitoringPermission()
-        }
-    }
-
-    private func openSettings(for permission: OnboardingPermission) {
-        switch permission {
-        case .microphone: controller.openMicrophoneSettings()
-        case .accessibility: controller.openAccessibilitySettings()
-        case .inputMonitoring: controller.openInputMonitoringSettings()
-        }
     }
 
     private var allPermissionsGranted: Bool { nextToAllow == nil }
@@ -179,7 +152,7 @@ struct OnboardingView: View {
                     Button("Skip for Now") { controller.completeOnboarding() }
                         .buttonStyle(.groveText)
                         .groveFocusEffectsOff()
-                        .accessibilityLabel("Skip the first dictation and finish setup")
+                        .accessibilityHint("Finishes setup without a first dictation")
                 }
                 Spacer()
                 if firstDictation != nil {
@@ -194,11 +167,8 @@ struct OnboardingView: View {
     }
 
     /// The first permission still to allow, which gets the filled button.
-    private var nextToAllow: OnboardingPermission? {
-        if controller.microphonePermissionStatus != .granted { return .microphone }
-        if controller.accessibilityPermissionStatus != .granted { return .accessibility }
-        if controller.inputMonitoringPermissionStatus != .granted { return .inputMonitoring }
-        return nil
+    private var nextToAllow: StenoPermission? {
+        StenoPermission.allCases.first { $0.status(in: controller) != .granted }
     }
 
     private var speechModelReady: Bool {
@@ -255,18 +225,6 @@ enum OnboardingStep: Int, CaseIterable {
     }
 
     var next: OnboardingStep? { OnboardingStep(rawValue: rawValue + 1) }
-}
-
-enum OnboardingPermission: Hashable, CaseIterable {
-    case microphone, accessibility, inputMonitoring
-
-    var title: String {
-        switch self {
-        case .microphone: "Microphone"
-        case .accessibility: "Accessibility"
-        case .inputMonitoring: "Input Monitoring"
-        }
-    }
 }
 
 /// Where the first dictation is, from the controller's state.

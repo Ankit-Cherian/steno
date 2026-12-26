@@ -239,73 +239,31 @@ public struct RuleBasedCleanupCandidateGenerator: Sendable {
         lexicon: PersonalLexicon
     ) async throws -> [CleanupCandidate] {
         let engine = RuleBasedCleanupEngine()
-        var candidates: [CleanupCandidate] = [
-            CleanupCandidate(
-                text: raw.text,
-                appliedEdits: [],
-                removedFillers: [],
-                rulePathID: "raw-pass-through"
-            )
+        // Both conservative settings keep every filler. Rank their one shared
+        // candidate against the original, and only try removal on explicit opt-in.
+        let policies: [FillerPolicy] = switch profile.fillerPolicy {
+        case .minimal, .balanced: [.minimal]
+        case .aggressive: [.minimal, .aggressive]
+        }
+        let spellings = lexicon.entries.map(\.preferred)
+        var candidates = [
+            CleanupCandidate(text: raw.text, appliedEdits: [], removedFillers: [], rulePathID: "raw-pass-through")
         ]
-
-        let seedVariants = buildSeedVariants(from: raw, lexicon: lexicon)
-        let variants = profileVariants(from: profile)
-        for seed in seedVariants {
-            for (pathID, variantProfile) in variants {
+        var seen = Set([raw.text])
+        for seed in buildSeedVariants(from: raw, lexicon: lexicon) {
+            for policy in policies {
                 let candidate = engine.buildCandidate(
-                    raw: raw,
-                    sourceText: seed.text,
-                    seedEdits: seed.edits,
-                    profile: variantProfile,
-                    lexicon: lexicon,
-                    rulePathID: "\(seed.rulePathID)/\(pathID)"
+                    text: seed.text,
+                    edits: seed.edits,
+                    fillerPolicy: policy,
+                    structure: profile.structureMode,
+                    spellings: spellings,
+                    rulePathID: "\(seed.rulePathID)/profile-\(policy.rawValue)"
                 )
-                candidates.append(candidate)
+                if seen.insert(candidate.text).inserted { candidates.append(candidate) }
             }
         }
-
-        return deduplicated(candidates)
-    }
-
-    private func profileVariants(from base: StyleProfile) -> [(String, StyleProfile)] {
-        var variants: [(String, StyleProfile)] = []
-
-        let allowedPolicies: [FillerPolicy]
-        switch base.fillerPolicy {
-        case .minimal:
-            allowedPolicies = [.minimal]
-        case .balanced:
-            allowedPolicies = [.minimal, .balanced]
-        case .aggressive:
-            allowedPolicies = [.minimal, .balanced, .aggressive]
-        }
-
-        for policy in allowedPolicies {
-            let variant = StyleProfile(
-                name: "\(base.name)-\(policy.rawValue)",
-                tone: base.tone,
-                structureMode: base.structureMode,
-                fillerPolicy: policy,
-                commandPolicy: base.commandPolicy
-            )
-            variants.append(("profile-\(policy.rawValue)", variant))
-        }
-
-        return variants
-    }
-
-    private func deduplicated(_ candidates: [CleanupCandidate]) -> [CleanupCandidate] {
-        var seenTexts: Set<String> = []
-        var result: [CleanupCandidate] = []
-        result.reserveCapacity(candidates.count)
-
-        for candidate in candidates {
-            guard !seenTexts.contains(candidate.text) else { continue }
-            seenTexts.insert(candidate.text)
-            result.append(candidate)
-        }
-
-        return result
+        return candidates
     }
 
     private func buildSeedVariants(

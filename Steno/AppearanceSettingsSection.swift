@@ -1,3 +1,4 @@
+import StenoKit
 import SwiftUI
 
 struct AppearanceSettingsSection: View {
@@ -29,6 +30,10 @@ struct AppearanceSettingsSection: View {
                     .labelsHidden()
                     .fixedSize()
                 }
+                SettingsRow(label: "Color", help: "The app icon stays green.") {
+                    StenoColorPicker(selection: $appearance.color)
+                }
+                .controlBelow()
             }
             SettingsFootnote(
                 text: "Steno follows your Mac’s text size, Reduce Motion, Reduce Transparency and Increase Contrast settings.",

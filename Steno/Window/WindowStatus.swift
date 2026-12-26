@@ -66,7 +66,7 @@ extension QuillStatusPillState {
 struct RecoveryStripModel: Identifiable, Equatable {
     enum Kind: String, Equatable {
         case microphoneOff, accessibilityOff, inputMonitoringOff, speechModelMissing
-        case downloading, storage, attention
+        case downloading, storage, attention, keptRecording
     }
 
     enum Tone: Equatable { case caution, info }
@@ -79,6 +79,8 @@ struct RecoveryStripModel: Identifiable, Equatable {
         case openSettings(SettingsSection)
         case copyStorageText
         case revealStorageFile
+        case tryAgain(SessionID)
+        case discardRecording(SessionID)
     }
 
     let kind: Kind
@@ -89,11 +91,16 @@ struct RecoveryStripModel: Identifiable, Equatable {
     let primary: (title: String, action: Action)?
     let secondary: (title: String, action: Action)?
     let dismissible: Bool
+    /// The recording a kept-recording strip is about. Each has its own strip.
+    var recordingID: SessionID?
+    /// Off while a dictation is being recorded or transcribed, when Steno can't try another.
+    var isPrimaryEnabled = true
 
-    var id: Kind { kind }
+    struct ID: Hashable { let kind: Kind, recordingID: SessionID? }
+    var id: ID { ID(kind: kind, recordingID: recordingID) }
 
     static func == (lhs: RecoveryStripModel, rhs: RecoveryStripModel) -> Bool {
-        lhs.kind == rhs.kind && lhs.title == rhs.title && lhs.body == rhs.body
+        lhs.id == rhs.id && lhs.isPrimaryEnabled == rhs.isPrimaryEnabled && lhs.title == rhs.title && lhs.body == rhs.body
             && lhs.primary?.title == rhs.primary?.title && lhs.primary?.action == rhs.primary?.action
             && lhs.secondary?.title == rhs.secondary?.title && lhs.secondary?.action == rhs.secondary?.action
     }
@@ -104,15 +111,14 @@ struct RecoveryStripModel: Identifiable, Equatable {
 enum RecoveryStrips {
     struct Context {
         var status: WindowStatusInputs
-        var handsFreeKeyName: String?
-        /// Hold Option is on in Settings › Recording.
-        var optionHold = true
         var modelName: String?
         var downloadingModelName: String?
         var storageNotice: StorageRecoveryNotice?
         var lastError: String = ""
         var hotkeyMessage: String = ""
         var recoverySection: SettingsSection = .recording
+        /// Newest failure first.
+        var keptRecordings: [KeptRecordingSummary] = []
     }
 
     /// The shortcuts Input Monitoring lets Steno detect in other apps, as the strip names them:
@@ -143,6 +149,7 @@ enum RecoveryStrips {
         if let notice = context.storageNotice {
             strips.append(storage(notice))
         }
+        strips += keptRecordings(context.keptRecordings, canTryAgain: context.status.lifecycle == .idle)
         if context.status.microphone == .denied, !onToday {
             strips.append(microphoneOff)
         }
@@ -157,7 +164,7 @@ enum RecoveryStrips {
                 primary: ("Open System Settings", .openAccessibilitySettings), secondary: nil, dismissible: true))
         }
         if context.status.inputMonitoring == .denied {
-            let keys = inputMonitoringKeys(optionHold: context.optionHold, handsFreeKeyName: context.handsFreeKeyName)
+            let keys = inputMonitoringKeys(optionHold: context.status.optionHold, handsFreeKeyName: context.status.handsFreeKeyName)
             strips.append(RecoveryStripModel(
                 kind: .inputMonitoringOff, tone: .caution, systemImage: "lock",
                 title: "Input Monitoring is off",
@@ -172,7 +179,10 @@ enum RecoveryStrips {
                 title: "Downloading \(downloading)", body: current,
                 primary: nil, secondary: nil, dismissible: true))
         }
-        let attention = [context.lastError, context.hotkeyMessage].filter { !$0.isEmpty }
+        let needsPermission = context.status.inputMonitoring == .denied || context.status.accessibility == .denied
+        // The microphone strip, or Today's status line, already says this.
+        let repeatsMicrophone = context.status.microphone == .denied && context.lastError == DictationController.microphoneAccessOffError
+        let attention = [repeatsMicrophone ? "" : context.lastError, needsPermission ? "" : context.hotkeyMessage].filter { !$0.isEmpty }
         if !attention.isEmpty {
             let message = attention.joined(separator: " ")
             let (title, body) = splitFirstSentence(message)
@@ -197,6 +207,24 @@ enum RecoveryStrips {
             title: "Speech model not found",
             body: "Steno can’t find \(file), so it can’t dictate.",
             primary: ("Open Speech Model Settings", .openSettings(.engine)), secondary: nil, dismissible: false)
+    }
+
+    /// One strip for each recording that couldn't be transcribed. The last one listed says how many
+    /// more are waiting.
+    static func keptRecordings(_ recordings: [KeptRecordingSummary], canTryAgain: Bool) -> [RecoveryStripModel] {
+        let listed = recordings.prefix(KeptRecordingSummary.listed)
+        let more = recordings.count - listed.count
+        return listed.map { recording in
+            var body = "Steno kept the recording (\(recording.length)). Trying again copies the text and saves it in History."
+            if more > 0, recording.id == listed.last?.id {
+                body += more == 1 ? " One more is waiting." : " \(more) more are waiting."
+            }
+            return RecoveryStripModel(
+                kind: .keptRecording, tone: .caution, systemImage: "waveform.badge.exclamationmark",
+                title: "Couldn’t transcribe your \(recording.time) dictation", body: body,
+                primary: ("Try Again", .tryAgain(recording.id)), secondary: ("Discard", .discardRecording(recording.id)),
+                dismissible: false, recordingID: recording.id, isPrimaryEnabled: canTryAgain)
+        }
     }
 
     static func storage(_ notice: StorageRecoveryNotice) -> RecoveryStripModel {

@@ -8,6 +8,8 @@ public enum MicrophoneTestError: Error, Equatable, LocalizedError {
     case dictationActive
     /// The input could not be opened.
     case microphoneUnavailable
+    /// macOS doesn't let Steno use the microphone, so a test would only show silence.
+    case microphoneAccessOff
 
     public var errorDescription: String? {
         switch self {
@@ -15,6 +17,8 @@ public enum MicrophoneTestError: Error, Equatable, LocalizedError {
             return "Finish the current dictation, then test the microphone."
         case .microphoneUnavailable:
             return "The microphone couldn’t be opened."
+        case .microphoneAccessOff:
+            return "Turn on microphone access in Settings › Permissions, then test the microphone."
         }
     }
 }
@@ -59,6 +63,7 @@ public final class MacMicrophoneTester: MicrophoneTesting {
     public private(set) var selection: InputDeviceSelection = .systemInput
 
     private let isDictationActive: @MainActor () -> Bool
+    private let isMicrophoneAllowed: @MainActor () -> Bool
     private let makeSource: @MainActor (AudioDeviceID?) -> any MicrophoneLevelSource
     private let resolveDevice: @MainActor (String) -> AudioDeviceID?
     private let meter: InputLevelMeter
@@ -67,9 +72,13 @@ public final class MacMicrophoneTester: MicrophoneTesting {
     private var source: (any MicrophoneLevelSource)?
     private var autoStopTask: Task<Void, Never>?
 
-    public convenience init(isDictationActive: @escaping @MainActor () -> Bool) {
+    public convenience init(
+        isDictationActive: @escaping @MainActor () -> Bool,
+        isMicrophoneAllowed: @escaping @MainActor () -> Bool
+    ) {
         self.init(
             isDictationActive: isDictationActive,
+            isMicrophoneAllowed: isMicrophoneAllowed,
             makeSource: { EngineMicrophoneLevelSource(deviceID: $0) },
             resolveDevice: { AudioInputDevices.deviceID(forUID: $0) },
             meter: InputLevelMeter(),
@@ -79,6 +88,7 @@ public final class MacMicrophoneTester: MicrophoneTesting {
 
     init(
         isDictationActive: @escaping @MainActor () -> Bool,
+        isMicrophoneAllowed: @escaping @MainActor () -> Bool = { true },
         makeSource: @escaping @MainActor (AudioDeviceID?) -> any MicrophoneLevelSource,
         resolveDevice: @escaping @MainActor (String) -> AudioDeviceID?,
         meter: InputLevelMeter,
@@ -86,6 +96,7 @@ public final class MacMicrophoneTester: MicrophoneTesting {
         sleep: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
         self.isDictationActive = isDictationActive
+        self.isMicrophoneAllowed = isMicrophoneAllowed
         self.makeSource = makeSource
         self.resolveDevice = resolveDevice
         self.meter = meter
@@ -98,6 +109,7 @@ public final class MacMicrophoneTester: MicrophoneTesting {
 
     public func start(deviceID: String?) throws {
         guard !isDictationActive() else { throw MicrophoneTestError.dictationActive }
+        guard isMicrophoneAllowed() else { throw MicrophoneTestError.microphoneAccessOff }
         end(notify: false)
 
         var device: AudioDeviceID?

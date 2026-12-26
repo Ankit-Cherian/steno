@@ -63,7 +63,7 @@ public struct BenchmarkArtifactIdentity: Sendable, Codable, Equatable {
             manifestSHA256: sha256(of: manifestURL),
             audioSetSHA256: audioSetSHA256(
                 manifest: manifest,
-                manifestDirectory: manifestURL.deletingLastPathComponent()
+                manifestURL: manifestURL
             ),
             whisperCLISHA256: sha256(of: whisperCLIURL),
             modelSHA256: sha256(of: modelURL),
@@ -74,17 +74,12 @@ public struct BenchmarkArtifactIdentity: Sendable, Codable, Equatable {
 
     private static func audioSetSHA256(
         manifest: BenchmarkManifest,
-        manifestDirectory: URL
+        manifestURL: URL
     ) -> String? {
         var hasher = SHA256()
 
         for sample in manifest.samples {
-            let audioURL: URL
-            if sample.audioPath.hasPrefix("/") {
-                audioURL = URL(fileURLWithPath: sample.audioPath)
-            } else {
-                audioURL = manifestDirectory.appendingPathComponent(sample.audioPath)
-            }
+            let audioURL = sample.audioURL(relativeTo: manifestURL)
             guard let audioSHA256 = sha256(of: audioURL) else {
                 return nil
             }
@@ -100,7 +95,7 @@ public struct BenchmarkArtifactIdentity: Sendable, Codable, Equatable {
         return hexDigest(hasher.finalize())
     }
 
-    private static func sha256(of url: URL) -> String? {
+    static func sha256(of url: URL) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else {
             return nil
         }

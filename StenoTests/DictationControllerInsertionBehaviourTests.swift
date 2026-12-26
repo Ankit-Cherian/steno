@@ -61,7 +61,7 @@ struct DictationControllerInsertionBehaviourTests {
         #expect(harness.media.ended == harness.media.begun)
 
         controller.undoDiscard()
-        #expect(await insertionEventually { @MainActor in controller.status == "Transcript inserted." })
+        #expect(await insertionEventually { @MainActor in controller.status == "Transcript typed." })
         controller.undoDiscard()
         try await Task.sleep(for: .milliseconds(100))
 
@@ -139,7 +139,7 @@ struct DictationControllerInsertionBehaviourTests {
         #expect(await harness.engine.unloadCount() == 0)
 
         controller.undoDiscard()
-        #expect(await insertionEventually { @MainActor in controller.status == "Transcript inserted." })
+        #expect(await insertionEventually { @MainActor in controller.status == "Transcript typed." })
         #expect(await harness.transport.texts().count == 1)
         // The deferred unload runs once the restored dictation is finished.
         #expect(await insertionEventually { await harness.engine.unloadCount() == 1 })
@@ -250,7 +250,7 @@ struct DictationControllerInsertionBehaviourTests {
 
         #expect(await insertionEventually { @MainActor in controller.isRecording })
         controller.pressToTalkStop()
-        #expect(await insertionEventually { @MainActor in controller.status == "Transcript inserted." })
+        #expect(await insertionEventually { @MainActor in controller.status == "Transcript typed." })
         #expect(await harness.transport.texts().count == 1)
         #expect(await harness.engine.transcriptionCount() == 1)
         await harness.finish()
@@ -406,7 +406,7 @@ struct DictationControllerInsertionBehaviourTests {
 
         controller.pasteLastDictation()
         controller.pasteLastDictation()
-        #expect(await insertionEventually { @MainActor in controller.status == "Last dictation inserted." })
+        #expect(await insertionEventually { @MainActor in controller.status == "Last dictation typed." })
         try await Task.sleep(for: .milliseconds(100))
         #expect(await harness.transport.texts() == ["Earlier words."])
 
@@ -470,7 +470,7 @@ struct DictationControllerInsertionBehaviourTests {
         #expect(await harness.transport.texts() == ["Earlier words."])
         #expect(await harness.engine.transcriptionCount() == 0)
         #expect(await harness.history.recent(limit: 10).count == 1)
-        #expect(controller.status == "Last dictation inserted.")
+        #expect(controller.status == "Last dictation typed.")
         await harness.finish()
     }
 
@@ -503,7 +503,7 @@ struct DictationControllerInsertionBehaviourTests {
 
         try await harness.dictate()
 
-        #expect(harness.announcements == ["Inserted into Test Editor"])
+        #expect(harness.announcements == ["Typed into Test Editor"])
         #expect(!harness.presenter.hostedEvidenceRequestedStates().contains {
             if case .result = $0 { return true }
             return false
@@ -531,6 +531,39 @@ struct DictationControllerInsertionBehaviourTests {
 
         let saved = await harness.preferencesStore.load()
         #expect(saved.general.successNoticesShown == 20)
+        await harness.finish()
+    }
+
+    @Test("Where the overlay was dragged is saved, survives a Settings save opened earlier, and can be reset")
+    func overlayPlaceIsSaved() async throws {
+        let harness = try InsertionBehaviourHarness()
+        defer { harness.removeDirectory() }
+        let controller = harness.controller, presenter = harness.presenter
+        var draft = controller.preferences
+        draft.media.pauseDuringHandsFree = false
+
+        presenter.show(state: .listening(handsFree: true, elapsedSeconds: 0))
+        let grab = CGPoint(x: 500, y: 500)
+        presenter.pressed(at: grab)
+        presenter.mover.dragged(to: CGPoint(x: 420, y: 380))
+        presenter.released(clicks: 1)
+        presenter.move(.smaller)
+        let place = try #require(controller.preferences.recording.overlayArrangement)
+        #expect(place == presenter.arrangement && place.places.count == 1)
+
+        #expect(await controller.applySettingsDraft(preferences: draft).value)
+        #expect(controller.preferences.recording.overlayArrangement == place && presenter.arrangement == place)
+        let store = harness.preferencesStore
+        #expect(await insertionEventually { await store.load().recording.overlayArrangement == place })
+        var saved = await store.load()
+        #expect(saved.recording.overlayArrangement == place && saved.media.pauseDuringHandsFree == false)
+
+        controller.resetOverlay()
+        #expect(presenter.arrangement == OverlayArrangement() && controller.preferences.recording.overlayArrangement == nil)
+        #expect(await insertionEventually { await store.load().recording.overlayArrangement == nil })
+        saved = await store.load()
+        #expect(saved.recording.overlayArrangement == nil && saved.media.pauseDuringHandsFree == false)
+        presenter.hide()
         await harness.finish()
     }
 
@@ -672,7 +705,7 @@ private final class ChordHotkey: HotkeyService {
 }
 
 @MainActor
-private final class InsertionBehaviourHarness {
+final class InsertionBehaviourHarness {
     let directory: URL
     let capture: TranscriptionCancelCapture
     let engine = RestoredWordsEngine()
@@ -680,6 +713,8 @@ private final class InsertionBehaviourHarness {
     let clipboard = ConcealmentRecordingClipboard()
     let media = CountingMediaService()
     let history: HistoryStore
+    /// What the controller reads History with. Its own when asked for, so a test can hold it open.
+    let controllerHistory: HistoryStore
     let preferencesStore: AppPreferencesStore
     let coordinator: SessionCoordinator
     let presenter: WaveformOverlayPresenter
@@ -690,7 +725,8 @@ private final class InsertionBehaviourHarness {
     init(
         focusedFieldIsSecure: Bool = false,
         workspaceNotificationCenter: NotificationCenter? = nil,
-        hotkey: any HotkeyService = TranscriptionCancelHotkey()
+        hotkey: any HotkeyService = TranscriptionCancelHotkey(),
+        controllerReadsHistoryItself: Bool = false
     ) throws {
         directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("StenoInsertionBehaviour-\(UUID().uuidString)")
@@ -699,6 +735,9 @@ private final class InsertionBehaviourHarness {
         history = HistoryStore(
             storageURL: directory.appendingPathComponent("history.json")
         )
+        controllerHistory = controllerReadsHistoryItself
+            ? HistoryStore(storageURL: directory.appendingPathComponent("history.json"))
+            : history
         preferencesStore = AppPreferencesStore(storageURL: directory.appendingPathComponent("preferences.json"))
         let focusedField: EditorTargetUnavailableReason = focusedFieldIsSecure
             ? .secureOrProtectedElement
@@ -731,13 +770,14 @@ private final class InsertionBehaviourHarness {
             coordinator: coordinator,
             runtimeRebuildOverride: { nil },
             overlayDismissDelay: { try? await Task.sleep(for: .seconds(60)) },
-            historyStore: history,
+            historyStore: controllerHistory,
             usageAnalyticsStore: UsageAnalyticsStore(storageURL: directory.appendingPathComponent("usage.json")),
             legacyHistoryURL: directory.appendingPathComponent("legacy.json"),
             systemIntegrationsEnabled: false,
             appContextProvider: { provider?() ?? .unknown },
             targetDisplayPointProvider: { CGPoint(x: 400, y: 300) },
-            workspaceNotificationCenter: workspaceNotificationCenter
+            workspaceNotificationCenter: workspaceNotificationCenter,
+            keptRecordingsDirectory: directory.appendingPathComponent("KeptRecordings", isDirectory: true)
         )
         provider = { [unowned self] in self.frontmost }
         controller.undoDiscardMinimumRecording = 0
@@ -778,39 +818,49 @@ private final class InsertionBehaviourHarness {
     }
 }
 
-private actor RestoredWordsEngine: TranscriptionEngine {
+actor RestoredWordsEngine: TranscriptionEngine {
     private var count = 0
+    private var failures: [any Error] = []
     private var blocksUntilCanceled = false
-    private var blocked: CheckedContinuation<Void, Never>?
+    private var endsWhenCanceled = true
+    private var blocked: [CheckedContinuation<Void, Never>] = []
 
     func transcribe(audioURL: URL, request: TranscriptionRequest) async throws -> RawTranscript {
         count += 1
         if blocksUntilCanceled {
             await withTaskCancellationHandler {
-                await withCheckedContinuation { blocked = $0 }
+                await withCheckedContinuation { blocked.append($0) }
             } onCancel: {
-                Task { await self.release() }
+                Task { if await self.endsWhenCanceled { await self.release() } }
             }
             throw CancellationError()
         }
-        return RawTranscript(text: "restored words")
+        if !failures.isEmpty { throw failures.removeFirst() }
+        return RawTranscript(text: words)
     }
+
+    /// The next transcriptions throw these, one each. Later ones succeed.
+    func fail(with errors: [any Error]) { failures = errors }
+    private var words = "restored words"
+    func hear(_ text: String) { words = text }
 
     private var unloads = 0
     func unloadRetainedResources() async { unloads += 1 }
     func unloadCount() -> Int { unloads }
 
     func blockUntilCanceled() { blocksUntilCanceled = true }
-    private func release() {
-        blocked?.resume()
-        blocked = nil
+    /// Like a helper that is slow to stop: a canceled transcription ends at `release`.
+    func blockUntilReleased() { blocksUntilCanceled = true; endsWhenCanceled = false }
+    /// Ends the transcription that has waited longest.
+    func release() {
+        if !blocked.isEmpty { blocked.removeFirst().resume() }
     }
     func transcriptionCount() -> Int { count }
 }
 
 /// Grants every Pause and records each media call.
 @MainActor
-private final class CountingMediaService: MediaInterruptionService {
+final class CountingMediaService: MediaInterruptionService {
     private(set) var begun: [UUID] = []
     private(set) var ended: [UUID] = []
     var callCount: Int { begun.count + ended.count }
@@ -829,7 +879,7 @@ private final class CountingMediaService: MediaInterruptionService {
 }
 
 /// An in-memory clipboard that records which writes were concealed.
-private actor ConcealmentRecordingClipboard: ClipboardService {
+actor ConcealmentRecordingClipboard: ClipboardService {
     private(set) var latestValue = ""
     private var plain: [String] = []
     private var concealed: [String] = []
@@ -848,8 +898,9 @@ private actor ConcealmentRecordingClipboard: ClipboardService {
     func concealedValues() -> [String] { concealed }
 }
 
-private func recordedAudio(in directory: URL) -> [URL] {
-    let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+/// Recordings anywhere in `directory`, kept ones included.
+func recordedAudio(in directory: URL) -> [URL] {
+    let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
     return files.filter { $0.pathExtension == "wav" }
 }
 
@@ -875,7 +926,7 @@ final class UndoWindowEnd {
     }
 }
 
-private func insertionEventually(_ condition: @escaping @Sendable () async -> Bool) async -> Bool {
+func insertionEventually(_ condition: @escaping @Sendable () async -> Bool) async -> Bool {
     await cancelTestEventually(condition)
 }
 
@@ -889,23 +940,13 @@ struct UnsavedLastDictationTests {
         clipboard: MemoryClipboardService,
         coordinator: UnsavedHistoryCoordinator
     ) -> DictationController {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("StenoUnsavedLast-\(UUID().uuidString)", isDirectory: true)
-        return DictationController(
+        makeTestDictationController(
             hotkey: TranscriptionCancelHotkey(),
-            clipboardService: clipboard,
-            overlay: WaveformOverlayPresenter(observeAccessibilityChanges: false),
-            mediaInterruption: IsolatedTestMediaService(),
-            preferencesStore: AppPreferencesStore(storageURL: directory.appendingPathComponent("preferences.json")),
             coordinator: coordinator,
-            runtimeRebuildOverride: { nil },
             overlayDismissDelay: {},
             historyStore: history,
-            usageAnalyticsStore: UsageAnalyticsStore(storageURL: directory.appendingPathComponent("usage.json")),
-            legacyHistoryURL: directory.appendingPathComponent("legacy.json"),
-            systemIntegrationsEnabled: false,
-            appContextProvider: { AppContext(bundleIdentifier: "com.example.steno-test-editor", appName: "Test Editor") },
-            targetDisplayPointProvider: { CGPoint(x: 400, y: 300) }
+            testDirectory: history.storageURL.deletingLastPathComponent(),
+            clipboardService: clipboard
         )
     }
 
@@ -1057,6 +1098,7 @@ struct PasteLastShortcutRegistrationTests {
         let controller = makeController(hotkey: hotkey)
         await apply(controller, shortcut: "command+105", handsFree: 105)
         #expect(hotkey.pasteLastShortcut == nil)
+        #expect(MenuBarController().snapshot(of: controller).pasteShortcut == nil)
         #expect(controller.pasteLastShortcutMessage == "The Paste Last Dictation shortcut uses the hands-free key. Choose another.")
         await controller.teardownAndWait()
     }
@@ -1076,10 +1118,19 @@ struct PasteLastShortcutRegistrationTests {
         let hotkey = ShortcutRecordingHotkey()
         let controller = makeController(hotkey: hotkey)
         await apply(controller, shortcut: "control+option+command+9")
+        let menu = MenuBarController()
+        hotkey.onRegistrationStatusChanged?(.unavailable(reason: "Hands-free key unavailable."))
         hotkey.onPasteLastShortcutStatusChanged?(.unavailable(reason: "The Paste Last Dictation shortcut needs Accessibility permission."))
+        let failed = menu.snapshot(of: controller)
+        #expect(failed.pasteShortcut == nil)
+        #expect(failed.shortcuts == .option(handsFree: nil))
         #expect(controller.pasteLastShortcutMessage == "The Paste Last Dictation shortcut needs Accessibility permission.")
+        hotkey.onRegistrationStatusChanged?(.registered)
         hotkey.onPasteLastShortcutStatusChanged?(.registered)
         #expect(controller.pasteLastShortcutMessage.isEmpty)
+        let restored = menu.snapshot(of: controller)
+        #expect(restored.pasteShortcut == hotkey.pasteLastShortcut)
+        #expect(restored.shortcuts == .option(handsFree: "F18"))
         await controller.teardownAndWait()
     }
 }
@@ -1138,7 +1189,7 @@ struct PasteLastOverlapTests {
         #expect(presenter.hostedEvidenceRequestedStates().contains(.busy(.stillFinishing)))
 
         await coordinator.releaseInsert()
-        #expect(await insertionEventually { @MainActor in controller.status == "Last dictation inserted." })
+        #expect(await insertionEventually { @MainActor in controller.status == "Last dictation typed." })
         #expect(controller.recordingLifecycleState == .idle)
 
         controller.pressToTalkStop()

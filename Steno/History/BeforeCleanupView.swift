@@ -6,6 +6,8 @@ import SwiftUI
 struct BeforeCleanupView: View {
     let before: String
     let after: String
+    /// Whether the words came from a password field: copying a selection marks it concealed.
+    var concealsCopy = false
     @Binding var isExpanded: Bool
     @Environment(\.quillTheme) private var theme
 
@@ -27,17 +29,7 @@ struct BeforeCleanupView: View {
             .accessibilityAddTraits(isExpanded ? [.isSelected] : [])
             .accessibilityHint(isExpanded ? "Hides the words before cleanup" : "Shows the words before cleanup")
             if isExpanded {
-                let segments = CleanupDiff.segments(before: before, after: after)
-                diffText(segments)
-                    .font(.system(size: 15))
-                    .lineSpacing(15 * 0.7)
-                    .foregroundStyle(theme.ink2)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(Self.legend(for: segments))
-                    .font(.system(size: 12))
-                    .foregroundStyle(theme.ink3)
-                    .frame(minHeight: 28)
+                BeforeCleanupWords(before: before, after: after, concealsCopy: concealsCopy)
             }
         }
     }
@@ -54,13 +46,60 @@ struct BeforeCleanupView: View {
         }
     }
 
-    private func diffText(_ segments: [CleanupDiff.Segment]) -> Text {
-        segments.reduce(Text("")) { text, segment in
+    /// The legend for VoiceOver, which does not read a strike or an underline: it names the words
+    /// themselves, the first few of each kind.
+    nonisolated static func spokenLegend(for segments: [CleanupDiff.Segment]) -> String {
+        func words(_ kind: CleanupDiff.Kind) -> String? {
+            let runs = segments.filter { $0.kind == kind }
+                .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { text in text.contains { $0.isLetter || $0.isNumber } }
+            guard !runs.isEmpty else { return nil }
+            let shown = runs.prefix(spokenRunLimit).map { "“\($0)”" }.joined(separator: ", ")
+            return runs.count > spokenRunLimit ? "\(shown) and \(runs.count - spokenRunLimit) more" : shown
+        }
+        let parts = [words(.removed).map { "Cleanup removed \($0)." }, words(.added).map { "Cleanup added \($0)." }].compactMap { $0 }
+        if !parts.isEmpty { return parts.joined(separator: " ") }
+        return segments.contains { $0.kind != .same } ? "Cleanup changed only punctuation or spacing." : legend(for: segments)
+    }
+
+    nonisolated private static let spokenRunLimit = 12
+
+    nonisolated static func marks(for segments: [CleanupDiff.Segment]) -> TranscriptTextMarks {
+        var marks = TranscriptTextMarks(isSecondary: true)
+        var location = 0
+        for segment in segments {
+            let range = NSRange(location: location, length: segment.text.utf16.count)
+            location = NSMaxRange(range)
             switch segment.kind {
-            case .same: return text + Text(segment.text)
-            case .removed: return text + Text(segment.text).strikethrough(true, color: theme.caution).foregroundColor(theme.caution)
-            case .added: return text + Text(segment.text).underline(true, color: theme.accent).foregroundColor(theme.ink)
+            case .same: break
+            case .removed: marks.removed.append(range)
+            case .added: marks.added.append(range)
             }
+        }
+        return marks
+    }
+}
+
+/// The recognized words with the marks, and the line that says what the marks mean.
+struct BeforeCleanupWords: View {
+    let before: String
+    let after: String
+    var concealsCopy = false
+    var legendSize: CGFloat = 12
+    @Environment(\.quillTheme) private var theme
+    @State private var diff = CleanupDiffMemo()
+    @State private var width: CGFloat = 560
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            let segments = diff.segments(before: before, after: after)
+            GroveFlowText(text: segments.map(\.text).joined(), size: 15, marks: BeforeCleanupView.marks(for: segments),
+                          concealsCopy: concealsCopy, width: $width)
+            Text(BeforeCleanupView.legend(for: segments))
+                .font(.system(size: legendSize))
+                .foregroundStyle(theme.ink3)
+                .frame(minHeight: 28)
+                .accessibilityLabel(BeforeCleanupView.spokenLegend(for: segments))
         }
     }
 }

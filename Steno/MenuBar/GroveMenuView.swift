@@ -195,7 +195,7 @@ struct GroveMenuView: View {
                     Text(ClockTime.string(entry.createdAt))
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(theme.subtextColor)
-                        .lineLimit(1)
+                        .fixedSize()
                     Spacer(minLength: 4)
                     copyGlyph
                 }
@@ -255,9 +255,13 @@ struct GroveMenuView: View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         return HStack(spacing: 8) {
             if let entry = row.entry {
-                Text(ClockTime.string(entry.createdAt))
+                // One column, so the words under each other start at the same place.
+                Text(ClockTime.widest)
+                    .hidden()
+                    .overlay(alignment: .leading) { Text(ClockTime.string(entry.createdAt)).fixedSize() }
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(theme.subtextColor)
+                    .fixedSize()
             }
             Text(row.title)
                 .font(.system(size: 13))

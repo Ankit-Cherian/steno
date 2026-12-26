@@ -15,10 +15,12 @@ struct MenuBarSnapshot: Equatable {
     var hasUnsavedLast = false
     /// A long recording was just discarded and can still be restored.
     var canUndoDiscard = false
+    /// Recordings that couldn't be transcribed, newest failure first.
+    var keptRecordings: [KeptRecordingSummary] = []
     var devices: [InputDeviceOption] = []
     var selectedDeviceID: String?
     /// Which dictation shortcuts are on, so the header names a key that works.
-    var shortcuts = TodayShortcuts(optionHold: true, handsFreeKey: nil)
+    var shortcuts: DictationShortcuts = .option(handsFree: nil)
 
     var iconState: MenuBarIconState {
         MenuBarIconState.derive(lifecycle: lifecycle, isRecording: isRecording, microphoneDenied: microphoneDenied)
@@ -33,6 +35,7 @@ enum MenuBarAction: Equatable {
     case stop
     case discard
     case undoDiscard
+    case tryAgain(SessionID)
     case copyLatest
     case copyEntry(UUID)
     case pasteLast
@@ -80,6 +83,16 @@ enum MenuBarMenuModel {
         } else if snapshot.canUndoDiscard {
             items.append(.separator)
             items.append(MenuBarItemSpec(title: "Undo Discard", keyEquivalent: "", kind: .action(.undoDiscard)))
+        }
+        if !snapshot.keptRecordings.isEmpty {
+            items.append(.separator)
+            for recording in snapshot.keptRecordings.prefix(KeptRecordingSummary.listed) {
+                items.append(MenuBarItemSpec(
+                    title: "Transcribe \(recording.time) Again",
+                    // Refused while another dictation is in progress.
+                    isEnabled: snapshot.lifecycle == .idle, kind: .action(.tryAgain(recording.id))
+                ))
+            }
         }
         // The newest saved dictation is listed here too when an unsaved one is the latest.
         let recent = (snapshot.hasUnsavedLast ? snapshot.entries[...] : snapshot.entries.dropFirst()).prefix(3)
@@ -149,6 +162,7 @@ protocol MenuBarCommandTarget: AnyObject {
     func copyEntry(_ entry: TranscriptEntry)
     func copyLastDictation()
     func undoDiscard()
+    func retryRecording(_ id: SessionID, from source: DictationController.RetrySource)
     func requestMicrophonePermission()
     func openMicrophoneSettings()
     var microphonePermissionStatus: PermissionDiagnostics.AccessStatus { get }
@@ -168,10 +182,17 @@ struct MenuBarCommandRunner {
 
     func run(_ action: MenuBarAction) {
         switch action {
-        case .startDictation: target.toggleHandsFree()
+        case .startDictation:
+            // As the window's Dictate button does, before macOS has asked for the microphone.
+            if target.microphonePermissionStatus == .unknown {
+                target.requestMicrophonePermission()
+            } else {
+                target.toggleHandsFree()
+            }
         case .stop: target.stopRecording()
         case .discard: target.cancelActiveRecording()
         case .undoDiscard: target.undoDiscard()
+        case .tryAgain(let id): target.retryRecording(id, from: .window)
         case .copyLatest: target.copyLastDictation()
         case .copyEntry(let id):
             if let entry = target.recentEntries.first(where: { $0.id == id }) { target.copyEntry(entry) }

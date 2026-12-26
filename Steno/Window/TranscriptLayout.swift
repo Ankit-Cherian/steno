@@ -174,15 +174,6 @@ enum TranscriptLineCounter {
     }
 }
 
-/// The time beside a dictation.
-enum TranscriptMargin {
-    /// 24-hour time: "10:24".
-    static func timeText(_ date: Date, calendar: Calendar = .current) -> String {
-        let parts = calendar.dateComponents([.hour, .minute], from: date)
-        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
-    }
-}
-
 /// App names by bundle ID, looked up once. Lists show hundreds of rows.
 @MainActor
 enum AppNames {

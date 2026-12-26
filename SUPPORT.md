@@ -15,14 +15,15 @@ Use the [latest release](https://github.com/Ankit-Cherian/steno/releases/latest)
 Include:
 
 - your macOS version
-- the Steno version and build, shown in Settings › General (for example, Steno 1.1.0 (5))
+- the Steno version and build, shown in Settings › General (for example, Steno 1.2.0 (6))
 - the speech model selected in Settings › Speech Model
-- how you started the recording: Hold Option, the hands-free key, or the Dictate area in the main window
-- whether Show live transcript was on
+- how you started the recording: Hold Option, the hands-free key, the Dictate area in the main window, or Dictate in the menu bar panel
+- whether Steno was showing your words as you spoke, in the overlay or in captions
+- whether Steno offered **Try Again**
 - the approximate recording duration
 - the exact error or what you saw
 
-Say whether the problem affected the live transcript, the final text, insertion, or History.
+Say whether the problem affected the words shown as you spoke, the final text, insertion, or History.
 
 For an apparent timeout, note when it happened and whether a later recording worked. Share only relevant, redacted details. Do not attach recordings, transcripts with personal content, surrounding editor text, or raw system logs to a public issue.
 

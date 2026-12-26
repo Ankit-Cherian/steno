@@ -178,6 +178,7 @@ struct GroveKeyHandling: NSViewRepresentable {
         view.onReturn = onReturn
         view.onDelete = onDelete
         view.onCopy = onCopy
+        view.isEnabled = context.environment.isEnabled
         view.onFocusChange = { [weak focus] value in
             Task { @MainActor in focus?.isFocused = value }
         }
@@ -190,6 +191,8 @@ final class GroveKeyView: NSView, NSUserInterfaceValidations {
     var onDelete: (() -> Void)?
     var onCopy: (() -> Void)?
     var onFocusChange: ((Bool) -> Void)?
+    /// Off while a dialog is up: the list may still hold the keyboard behind it.
+    var isEnabled = true
 
     override var acceptsFirstResponder: Bool { true }
     override var focusRingType: NSFocusRingType {
@@ -209,7 +212,7 @@ final class GroveKeyView: NSView, NSUserInterfaceValidations {
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        guard modifiers.isEmpty else {
+        guard isEnabled, modifiers.isEmpty else {
             super.keyDown(with: event)
             return
         }
@@ -227,11 +230,12 @@ final class GroveKeyView: NSView, NSUserInterfaceValidations {
     }
 
     @objc func copy(_ sender: Any?) {
+        guard isEnabled else { return }
         onCopy?()
     }
 
     func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
-        if item.action == #selector(copy(_:)) { return onCopy != nil }
+        if item.action == #selector(copy(_:)) { return isEnabled && onCopy != nil }
         return false
     }
 
@@ -251,10 +255,9 @@ struct GroveQuillColors: Equatable {
     /// The quill in its own colours, for brand glass. Under Increase Contrast the barbs are the
     /// lightest of them.
     static func glass(_ theme: GroveTheme) -> GroveQuillColors {
-        let colors = BrandMark.Colors.green
-        let high = color(colors.barbHigh)
-        return GroveQuillColors(barbLow: theme.increaseContrast ? high : color(colors.barbLow), barbHigh: high,
-                                shaft: color(colors.shaft))
+        let high = theme.barbHigh.nsColor
+        return GroveQuillColors(barbLow: theme.increaseContrast ? high : theme.barbLow.nsColor, barbHigh: high,
+                                shaft: theme.mint.nsColor)
     }
 
     /// The quiet quill of an empty state: the ink at 30 % for the barbs, a little more for the
@@ -268,8 +271,6 @@ struct GroveQuillColors: Equatable {
     static func flat(barbs: NSColor, shaft: NSColor) -> GroveQuillColors {
         GroveQuillColors(barbLow: barbs, barbHigh: barbs, shaft: shaft)
     }
-
-    private static func color(_ hex: UInt32) -> NSColor { QuillColor(hex: hex).nsColor }
 }
 
 /// The voice quill as live layers: `BrandMarkView` in SwiftUI. Every frame of its motion runs on

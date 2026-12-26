@@ -114,6 +114,13 @@ struct GroveMenuLayout {
         ].compactMap { $0 }
         if !controls.isEmpty { layout.groups.append(controls) }
 
+        // A dictation that couldn't be transcribed, to copy once it can be.
+        let retries = snapshot.keptRecordings.prefix(KeptRecordingSummary.listed).compactMap { recording in
+            row(.tryAgain(recording.id), id: "try-again.\(recording.id.uuidString)",
+                hint: "Steno kept the recording, \(recording.length). Copies the text and saves it in History.")
+        }
+        if !retries.isEmpty { layout.groups.append(retries) }
+
         // Paste Last, Earlier and Microphone sit together; Copy Last is the card's glyph.
         var sections: [GroveMenuRow] = [row(.pasteLast, id: "paste-last")].compactMap { $0 }
         let recent = items.compactMap { spec -> (MenuBarItemSpec, UUID)? in
@@ -427,10 +434,12 @@ final class GroveMenuState: ObservableObject {
         case .transcribing: "On this Mac"
         case .attention: layout.attention == nil ? Self.microphoneOffCause : nil
         case .idle:
-            switch (snapshot.shortcuts.optionHold, snapshot.shortcuts.handsFreeKey) {
-            case (true, _): "Hold ⌥ Option to dictate"
-            case (false, .some(let key)): "Press \(key) to dictate"
-            case (false, .none): snapshot.shortcuts.needsInputMonitoring ? "Shortcuts need Input Monitoring" : "Shortcuts are off"
+            switch snapshot.shortcuts {
+            case .option: "Hold ⌥ Option to dictate"
+            case .handsFree(let key): "Press \(key) to dictate"
+            case .off: "Shortcuts are off"
+            case .needsInputMonitoring: "Shortcuts need Input Monitoring"
+            case .unavailable: "Hands-free key unavailable"
             }
         }
     }

@@ -14,28 +14,15 @@ struct MainWindowSizeTests {
         override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
     }
 
-    private func settle(_ window: NSWindow, timeout: Duration = .seconds(5), until condition: () -> Bool) async -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        repeat {
-            window.contentView?.layoutSubtreeIfNeeded()
-            window.layoutIfNeeded()
-            window.displayIfNeeded()
-            try? await Task.sleep(for: .milliseconds(16))
-            if condition() { return true }
-        } while clock.now < deadline
-        return condition()
-    }
-
-    private func shrink(_ window: NSWindow) async -> CGSize {
+    private func shrink(_ window: NSWindow) async throws -> CGSize {
         window.setFrame(CGRect(origin: window.frame.origin, size: CGSize(width: 400, height: 300)), display: true)
-        _ = await settle(window, timeout: .milliseconds(400)) { false }
+        try await Task.sleep(for: .milliseconds(400))
         return window.frame.size
     }
 
     @Test("The window opens at 1,120 × 760 and cannot be made smaller than 960 × 640, before and after onboarding")
     func minimumHoldsAndDefaultOpens() async throws {
-        TransitionHost.enableAccessibilityTree()
+        PerfTourDriver.enableAccessibility()
         let controller = TransitionFixtures.sampleController()
         let ideal = CGSize(width: MainWindowMetrics.idealWidth, height: MainWindowMetrics.idealHeight)
         let window = OffscreenWindow(contentRect: CGRect(x: -20_000, y: -20_000, width: 100, height: 100),
@@ -56,20 +43,20 @@ struct MainWindowSizeTests {
             window.close()
         }
 
-        #expect(await settle(window) { window.toolbar?.items.isEmpty == false && window.titleVisibility == .hidden },
+        #expect(await eventuallyOnMain { window.toolbar?.items.isEmpty == false && window.titleVisibility == .hidden },
                 "the library did not show under its toolbar")
-        _ = await settle(window, timeout: .milliseconds(300)) { false }
+        try await Task.sleep(for: .milliseconds(300))
         #expect(window.frame.size == ideal, "the window opened at \(window.frame.size)")
 
         let minimum = CGSize(width: MainWindowMetrics.minWidth, height: MainWindowMetrics.minHeight)
-        let shrunk = await shrink(window)
+        let shrunk = try await shrink(window)
         #expect(shrunk == minimum, "the window shrank to \(shrunk)")
 
         controller.preferences.general.showOnboarding = true
-        _ = await settle(window, timeout: .milliseconds(500)) { false }
+        try await Task.sleep(for: .milliseconds(500))
         controller.preferences.general.showOnboarding = false
-        _ = await settle(window, timeout: .milliseconds(500)) { false }
-        let again = await shrink(window)
+        try await Task.sleep(for: .milliseconds(500))
+        let again = try await shrink(window)
         #expect(again == minimum, "after onboarding the window shrank to \(again)")
     }
 }

@@ -15,7 +15,7 @@ body:
     attributes:
       label: Steno Version and Build
       description: Shown in Settings › General. If you built from source, include the commit and note any local changes.
-      placeholder: "e.g., Steno 1.1.0 (5), or built from source at a commit"
+      placeholder: "e.g., Steno 1.2.0 (6), or built from source at a commit"
     validations:
       required: true
   - type: input
@@ -29,7 +29,7 @@ body:
     id: description
     attributes:
       label: Description
-      description: What happened? For transcription issues, say whether it affected the live transcript, the final text, insertion, or History.
+      description: What happened? For transcription issues, say whether it affected the words shown as you spoke, the final text, insertion, or History.
     validations:
       required: true
   - type: textarea
@@ -79,7 +79,7 @@ body:
     id: transcription-setup
     attributes:
       label: Transcription Setup
-      description: For transcription issues, include the speech model from Settings › Speech Model, whether Show live transcript was on, and the approximate recording duration. Do not include model file paths.
+      description: For transcription issues, include the speech model from Settings › Speech Model, whether Steno was showing your words as you spoke (in the overlay or in captions), and the approximate recording duration. Do not include model file paths.
   - type: textarea
     id: logs
     attributes:

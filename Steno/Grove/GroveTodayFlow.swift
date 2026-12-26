@@ -3,9 +3,6 @@ import StenoKit
 
 /// How a finished dictation ended, as the plate says it.
 struct GroveOutcome: Equatable {
-    enum Kind: Equatable { case inserted, copied }
-
-    var kind: Kind
     /// "Inserted into Mail", "Copied · App changed".
     var title: String
     /// The words the dictation produced.
@@ -210,29 +207,20 @@ final class GroveTodayFlow: ObservableObject {
     /// Turns the saved dictation into what the plate says. Pure.
     static func resolve(_ entry: TranscriptEntry, appName: String) -> Resolution {
         let text = entry.displayText
-        switch entry.insertionStatus {
-        case .inserted:
-            return .settled(GroveOutcome(kind: .inserted, title: "Inserted into \(appName)", text: text))
-        case .copiedOnly:
-            if entry.wasNotPasted { return .problem(notInserted(entry)) }
-            if entry.wasPasted {
-                return .settled(GroveOutcome(kind: .inserted, title: "Pasted into \(appName)", text: text))
-            }
-            let reason = GroveRules.copyReasonText(entry.record?.copyReason)
-            return .settled(GroveOutcome(kind: .copied, title: reason.map { "Copied · \($0)" } ?? "Copied", text: text))
-        case .failed:
-            return .problem(notInserted(entry))
+        let delivery = entry.delivery
+        switch delivery {
+        case .inserted, .sent, .pasteSent:
+            return .settled(GroveOutcome(title: delivery.title(for: appName), text: text))
+        case .copied:
+            return .settled(GroveOutcome(title: entry.copyTitle, text: text))
+        case .notPasted, .unconfirmed, .failed:
+            return .problem(GroveProblem(
+                title: delivery.title,
+                message: "Saved in History. " + (delivery.recoveryAdvice ?? ""),
+                systemImage: "exclamationmark.triangle", actionTitle: "Copy", action: .copy, entryID: entry.id))
         case .noSpeech:
             return .problem(noSpeech)
         }
-    }
-
-    /// The note for words that were saved but not put where the person was typing.
-    private static func notInserted(_ entry: TranscriptEntry) -> GroveProblem {
-        GroveProblem(
-            title: "Not inserted",
-            message: "Saved in History. Copy the words and paste them where you need them.",
-            systemImage: "exclamationmark.triangle", actionTitle: "Copy", action: .copy, entryID: entry.id)
     }
 
     static let discarded = GroveProblem(

@@ -158,6 +158,18 @@ public final class MacMediaInterruptionService: MediaInterruptionService {
         await finishInterruptionIfUnowned()
     }
 
+    public func settle(within limit: Duration) async {
+        let deadline = ContinuousClock.now + limit
+        while hasUnownedWork, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// An application may be paused, or about to be, with no token left to release it.
+    private var hasUnownedWork: Bool {
+        pauseTransition != nil || resumeTransition != nil || activeInterruption?.tokenIDs.isEmpty == true
+    }
+
     private func joinPauseTransition(
         with token: MediaInterruptionToken,
         resumeLineageReceipt: MediaPauseReceipt? = nil

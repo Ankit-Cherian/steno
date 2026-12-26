@@ -74,17 +74,16 @@ struct DictationControllerIdleAudioStressTests {
                 await mediaGate.open()
                 await previewGate.open()
                 try #require(await idleAudioEventually { await transport.texts().count == recording })
-                try #require(await idleAudioEventually { @MainActor in controller.status == "Transcript inserted." })
+                try #require(await idleAudioEventually { @MainActor in controller.status == "Transcript typed." })
                 try #require(await idleAudioEventually { @MainActor in controller.recordingLifecycleState == .idle })
                 #expect(controller.lastTranscript == IdleAudioEngine.reference(recording))
             }
-            controller.teardown()
-            await coordinator.shutdown()
+            await controller.teardownAndWait()
             let expected = (1...2).map(IdleAudioEngine.reference)
             #expect(await transport.texts() == expected)
             #expect(await engine.finals() == expected)
             #expect(await capture.cancelledCount() == 0)
-            #expect(await media.ends == (mediaCase.returnsToken ? 2 : 0))
+            #expect(media.ends == (mediaCase.returnsToken ? 2 : 0))
             let reloaded = HistoryStore(storageURL: historyURL)
             let entries = await reloaded.recent(limit: 10)
             #expect(entries.count == 2)
@@ -93,8 +92,7 @@ struct DictationControllerIdleAudioStressTests {
         } catch {
             await mediaGate.open()
             await previewGate.open()
-            controller.teardown()
-            await coordinator.shutdown()
+            await controller.teardownAndWait()
             throw error
         }
     }

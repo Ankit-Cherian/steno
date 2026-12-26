@@ -147,7 +147,7 @@ struct MicrophoneLevelBar: View {
                         .accessibilityValue("\(Int((level * 100).rounded())) percent")
                 }
                 Text(model.reachedTarget ? "Good level" : "")
-                    .font(.system(size: 12.5, weight: .medium))
+                    .groveFont(12.5, .medium)
                     .foregroundStyle(theme.ok)
                     .frame(minWidth: 80, alignment: .leading)
             }

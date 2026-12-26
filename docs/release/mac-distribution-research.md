@@ -2,7 +2,7 @@
 
 Date: 2026-04-21
 
-> **Status:** This is the dated research that informed Steno’s direct-distribution design. It is not the current release checklist. The repository now contains a distribution entitlements path and `scripts/release-dmg.sh`; current operating instructions live in the [direct-distribution guide](direct-distribution.md), with acceptance tracked in the [1.0 checklist](1.0-checklist.md). The original proposals below are April design context, not the current 1.0 roadmap or a fresh review of vendor requirements.
+> **Status:** This is the dated research that informed Steno’s direct-distribution design. It is not the current release checklist. The repository now contains a distribution entitlements path and `scripts/release-dmg.sh`; current operating instructions live in the [direct-distribution guide](direct-distribution.md), with acceptance tracked in the [1.2 checklist](1.2-checklist.md). The original proposals below are April design context, not the current roadmap or a fresh review of vendor requirements.
 
 ## 1.0 candidate update
 

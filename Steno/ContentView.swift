@@ -16,6 +16,8 @@ struct ContentView: View {
     /// Where History and Insights were left. Each section is rebuilt when it is shown, so it
     /// reads its place back from here.
     @State private var places = SectionPlaces()
+    /// The kept recording Discard was pressed for, while the window asks to confirm it.
+    @State private var discardingRecordingID: SessionID?
     private let start: InitialState
 
     /// Where the window opens. Previews and render tests use the extra fields to show a state
@@ -71,14 +73,14 @@ struct ContentView: View {
     // MARK: Window
 
     private var window: some View {
-        GroveWindowContent(accent: controller.preferences.appearance.accent, feedback: feedback) {
+        GroveWindowContent(color: controller.preferences.appearance.color, feedback: feedback) {
             VStack(spacing: 0) {
                 if drawsChromeInline {
                     InlineWindowChrome(tab: $selectedTab, inputs: statusInputs)
                 }
                 page
                     .environment(\.sectionPlaces, places)
-                    .safeAreaInset(edge: .top, spacing: 0) { strips }
+                    .modifier(GroveStripsAbovePage(strips: strips))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .modifier(windowToolbar)
@@ -105,14 +107,29 @@ struct ContentView: View {
     private var strips: some View {
         let standing = RecoveryStrips.strips(for: stripContext, onToday: selectedTab == .today)
         let visible = standing.filter(isVisible)
+        let onToday = selectedTab == .today
         return VStack(spacing: 8) {
             ForEach(visible) { strip in
                 GroveStripView(model: strip, perform: perform, onDismiss: { dismiss(strip) })
             }
         }
-        .padding(.horizontal, visible.isEmpty ? 0 : GroveMetrics.pageLeading)
+        // The page's own width, so a strip's edges line up with what is under it: Today's stage
+        // takes the window's, the other pages a column.
+        .frame(maxWidth: onToday ? .infinity : GroveMetrics.columnMaxWidth)
+        .padding(.horizontal, visible.isEmpty ? 0 : onToday ? GroveMetrics.todayMargin : GroveMetrics.columnMargin)
         .padding(.top, visible.isEmpty ? 0 : 14)
+        .padding(.bottom, visible.isEmpty || !onToday ? 0 : GroveMetrics.columnTop - 2)
         .onChange(of: standing.map(\.kind)) { kinds in forgetDismissals(standing: kinds) }
+        .confirmationDialog(
+            "Discard this recording?",
+            isPresented: Binding(get: { discardingRecordingID != nil }, set: { if !$0 { discardingRecordingID = nil } }),
+            presenting: discardingRecordingID
+        ) { id in
+            Button("Discard Recording", role: .destructive) { controller.discardKeptRecording(id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Steno hasn’t turned it into text, so what you said will be gone.")
+        }
     }
 
     private var windowToolbar: WindowToolbar {
@@ -159,14 +176,13 @@ struct ContentView: View {
     private var stripContext: RecoveryStrips.Context {
         RecoveryStrips.Context(
             status: statusInputs,
-            handsFreeKeyName: handsFreeKeyName,
-            optionHold: controller.preferences.hotkeys.optionPressToTalkEnabled,
             modelName: SpeechModelNames.title(forPath: controller.preferences.dictation.modelPath),
             downloadingModelName: controller.activeModelDownloadID.map(WhisperModelCatalog.title(for:)),
             storageNotice: controller.storageNotice,
             lastError: controller.lastError,
-            hotkeyMessage: controller.hotkeyRegistrationMessage,
-            recoverySection: controller.recoverySection
+            hotkeyMessage: controller.shortcutRegistrationProblem,
+            recoverySection: controller.recoverySection,
+            keptRecordings: controller.keptRecordings
         )
     }
 
@@ -187,6 +203,8 @@ struct ContentView: View {
         case .openSettings(let section): SettingsRouter.shared.open(section)
         case .copyStorageText: controller.copyStorageNoticeText()
         case .revealStorageFile: controller.revealStorageNoticeFile()
+        case .tryAgain(let id): controller.retryRecording(id, from: .window)
+        case .discardRecording(let id): discardingRecordingID = id
         }
     }
 
@@ -279,7 +297,7 @@ enum SpeechModelAvailability {
         if controller.isIsolatedPreview { return previewMissing }
         #endif
         guard controller.hasBootstrapped else { return false }
-        return !FileManager.default.fileExists(atPath: controller.preferences.dictation.modelPath)
+        return controller.speechModelIsMissing
     }
 }
 

@@ -37,7 +37,7 @@ public struct PipelineValidationThresholds: Sendable {
     ) {
         self.maxWERDelta = maxWERDelta
         self.maxCERDelta = maxCERDelta
-        self.maxRegressedSamples = max(0, maxRegressedSamples)
+        self.maxRegressedSamples = maxRegressedSamples
         self.minTermRecallAccuracy = minTermRecallAccuracy
         self.minRepairResolutionRate = minRepairResolutionRate
         self.maxUnintendedRewriteRate = maxUnintendedRewriteRate
@@ -54,6 +54,9 @@ public struct PipelineValidationThresholds: Sendable {
 }
 
 public enum PipelineValidationError: Error, LocalizedError {
+    case incompleteRun(scored: Int, expected: Int)
+    case inconsistentEvidence(String)
+    case invalidThreshold(String)
     case missingMetric(name: String)
     case releaseSignoffRequired(actualTier: BenchmarkEvidenceTier)
     case artifactIdentityIncomplete(missingFields: [String])
@@ -76,6 +79,12 @@ public enum PipelineValidationError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
+        case .inconsistentEvidence(let detail):
+            return "Inconsistent benchmark evidence: \(detail)"
+        case .invalidThreshold(let name):
+            return "Invalid pipeline validation threshold: \(name)"
+        case .incompleteRun(let scored, let expected):
+            return "Pipeline results are incomplete or inconsistent (\(scored) scored, \(expected) expected). Check each sample before validating."
         case .missingMetric(let name):
             return "Pipeline summary is missing required metric: \(name)"
         case .releaseSignoffRequired(let actualTier):
@@ -121,176 +130,190 @@ public enum PipelineValidationError: Error, LocalizedError {
 public enum BenchmarkValidation {
     public static func validatePipeline(
         _ pipeline: PipelineOutput,
-        thresholds: PipelineValidationThresholds
+        thresholds: PipelineValidationThresholds,
+        manifest: BenchmarkManifest? = nil,
+        lexicon: PersonalLexicon? = nil
     ) throws {
-        let releaseSignoffRequired = requiresReleaseSignoff(thresholds)
-        if releaseSignoffRequired,
-           pipeline.evidenceTier != .releaseSignoff {
+        if pipeline.evidenceTier == .releaseSignoff {
+            try validateArtifactIdentity(pipeline)
+        } else if requiresReleaseSignoff(thresholds) {
             throw PipelineValidationError.releaseSignoffRequired(actualTier: pipeline.evidenceTier)
         }
-        if releaseSignoffRequired {
-            try validateArtifactIdentity(pipeline)
+
+        let summary = pipeline.summary
+        let matrix = try releaseLatencyBudgets(for: pipeline)
+        let epsilon = thresholds.epsilon
+        guard epsilon.isFinite, epsilon >= 0, thresholds.maxRegressedSamples >= 0 else {
+            throw PipelineValidationError.invalidThreshold("epsilon or maxRegressedSamples")
+        }
+        func required(_ metric: Double?, _ name: String) throws -> Double {
+            guard let metric, metric.isFinite else { throw PipelineValidationError.missingMetric(name: name) }
+            return metric
         }
 
-        let matrixLatencyBudgets = try releaseLatencyBudgets(for: pipeline)
-
-        guard let werDelta = pipeline.summary.werDelta else {
-            throw PipelineValidationError.missingMetric(name: "werDelta")
-        }
-        if werDelta > thresholds.maxWERDelta + thresholds.epsilon {
-            throw PipelineValidationError.werDeltaExceeded(
-                actual: werDelta,
-                maxAllowed: thresholds.maxWERDelta
-            )
+        func minimum(
+            _ metric: Double?, _ limit: Double?, _ name: String,
+            _ failure: (Double, Double) -> PipelineValidationError
+        ) throws {
+            guard let limit else { return }
+            guard limit.isFinite else { throw PipelineValidationError.invalidThreshold(name) }
+            let actual = try required(metric, name)
+            if actual + epsilon < limit { throw failure(actual, limit) }
         }
 
-        guard let cerDelta = pipeline.summary.cerDelta else {
-            throw PipelineValidationError.missingMetric(name: "cerDelta")
-        }
-        if cerDelta > thresholds.maxCERDelta + thresholds.epsilon {
-            throw PipelineValidationError.cerDeltaExceeded(
-                actual: cerDelta,
-                maxAllowed: thresholds.maxCERDelta
-            )
+        func maximum(
+            _ metric: Double?, _ limit: Double?, _ name: String,
+            _ failure: (Double, Double) -> PipelineValidationError
+        ) throws {
+            guard let limit else { return }
+            guard limit.isFinite else { throw PipelineValidationError.invalidThreshold(name) }
+            let actual = try required(metric, name)
+            if actual > limit + epsilon { throw failure(actual, limit) }
         }
 
-        let regressed = pipeline.summary.regressed
-        if regressed > thresholds.maxRegressedSamples {
+        try validateScores(pipeline, manifest: manifest, lexicon: lexicon)
+        try maximum(summary.werDelta, thresholds.maxWERDelta, "werDelta", PipelineValidationError.werDeltaExceeded)
+        try maximum(summary.cerDelta, thresholds.maxCERDelta, "cerDelta", PipelineValidationError.cerDeltaExceeded)
+        if summary.regressed > thresholds.maxRegressedSamples {
             throw PipelineValidationError.regressedSamplesExceeded(
-                actual: regressed,
-                maxAllowed: thresholds.maxRegressedSamples
+                actual: summary.regressed, maxAllowed: thresholds.maxRegressedSamples
             )
         }
-
-        if let minTermRecallAccuracy = thresholds.minTermRecallAccuracy {
-            guard let termRecallAccuracy = pipeline.summary.termRecallAccuracy else {
-                throw PipelineValidationError.missingMetric(name: "termRecallAccuracy")
+        try minimum(summary.termRecallAccuracy, thresholds.minTermRecallAccuracy, "termRecallAccuracy",
+                    PipelineValidationError.termRecallAccuracyBelowThreshold)
+        try minimum(summary.repairResolutionRate, thresholds.minRepairResolutionRate, "repairResolutionRate",
+                    PipelineValidationError.repairResolutionRateBelowThreshold)
+        if thresholds.maxUnintendedRewriteRate != nil, summary.fillerImpact.samplesWithFillerRemovals == 0 {
+            // A conservative profile can exercise the filler policy without deleting words.
+            let normalizer = TextNormalizer(policy: pipeline.normalizationPolicy)
+            guard let manifest, zip(manifest.samples, pipeline.samples).contains(where: { sample, row in
+                sample.intentLabels.contains(.fillerMeaningBearing)
+                    && sample.hasPreservedPhrases(in: sample.referenceText, normalizer: normalizer)
+                    && sample.hasPreservedPhrases(in: row.rawText ?? "", normalizer: normalizer)
+            }) else {
+                throw PipelineValidationError.missingMetric(name: "filler removal or preservation coverage")
             }
-            if termRecallAccuracy + thresholds.epsilon < minTermRecallAccuracy {
-                throw PipelineValidationError.termRecallAccuracyBelowThreshold(
-                    actual: termRecallAccuracy,
-                    minRequired: minTermRecallAccuracy
-                )
+        }
+        try maximum(summary.unintendedRewriteRate, thresholds.maxUnintendedRewriteRate, "unintendedRewriteRate",
+                    PipelineValidationError.unintendedRewriteRateExceeded)
+        try minimum(summary.literalRepairPhrasePreservationRate, thresholds.minLiteralRepairPhrasePreservationRate,
+                    "literalRepairPhrasePreservationRate", PipelineValidationError.literalRepairPhrasePreservationRateBelowThreshold)
+        try maximum(summary.punctuationArtifactRate, thresholds.maxPunctuationArtifactRate, "punctuationArtifactRate",
+                    PipelineValidationError.punctuationArtifactRateExceeded)
+        if thresholds.minCommandPassthroughAccuracy != nil, summary.commandPassthroughCoverageRate != 1 {
+            throw PipelineValidationError.missingMetric(name: "commandPassthroughCoverageRate")
+        }
+        try minimum(summary.commandPassthroughAccuracy, thresholds.minCommandPassthroughAccuracy,
+                    "commandPassthroughAccuracy", PipelineValidationError.commandPassthroughAccuracyBelowThreshold)
+        try maximum(summary.noSpeechFalseInsertRate, thresholds.maxNoSpeechFalseInsertRate, "noSpeechFalseInsertRate",
+                    PipelineValidationError.noSpeechFalseInsertRateExceeded)
+        try maximum(summary.p90LatencyMS, thresholds.maxP90LatencyMS ?? matrix?.p90, "p90LatencyMS",
+                    PipelineValidationError.p90LatencyExceeded)
+        switch (thresholds.baselineP90LatencyMS, thresholds.maxP90RegressionRatio) {
+        case (nil, nil): break
+        case let (baseline?, ratio?) where baseline > 0 && ratio >= 0:
+            try maximum(summary.p90LatencyMS, baseline * (1 + ratio), "p90LatencyMS") { actual, _ in
+                .p90LatencyRegressionExceeded(actual: actual, baseline: baseline, maxRatio: ratio)
+            }
+        default:
+            throw PipelineValidationError.invalidThreshold("baselineP90LatencyMS and maxP90RegressionRatio are required together")
+        }
+        try maximum(summary.p99LatencyMS, thresholds.maxP99LatencyMS ?? matrix?.p99, "p99LatencyMS",
+                    PipelineValidationError.p99LatencyExceeded)
+    }
+
+    /// A report assembled from saved files must describe the same run in both columns.
+    public static func validateReportInputs(
+        manifest: BenchmarkManifest, raw: RawEngineOutput, pipeline: PipelineOutput
+    ) throws {
+        guard raw.runtime == pipeline.runtime, raw.benchmarkName == pipeline.benchmarkName,
+              raw.evidenceTier == pipeline.evidenceTier, raw.hardwareProfile == pipeline.hardwareProfile,
+              raw.normalizationPolicy == pipeline.normalizationPolicy, raw.manifestSchemaVersion == manifest.schemaVersion,
+              raw.whisperConfiguration == pipeline.whisperConfiguration, raw.samples.count == pipeline.samples.count else {
+            throw PipelineValidationError.inconsistentEvidence("raw results and cleanup must come from the same run")
+        }
+        try validateScores(pipeline, manifest: manifest, lexicon: nil)
+        let inputs = Dictionary(grouping: raw.samples, by: \.id)
+        for (sample, row) in zip(manifest.samples, pipeline.samples) {
+            guard let input = inputs[sample.id]?.first, input.status == .success, input.elapsedMS >= 0,
+                  input.referenceText == sample.referenceText, input.dataset == sample.dataset,
+                  input.audioPath == sample.audioPath, input.hypothesisText == row.rawText, input.metrics == row.rawMetrics else {
+                throw PipelineValidationError.inconsistentEvidence("raw transcript differs for \(sample.id)")
+            }
+        }
+        guard raw.summary == BenchmarkRunner.aggregateRaw(raw.samples),
+              raw.datasetBreakdown == BenchmarkRunner.aggregateRawByDataset(raw.samples) else {
+            throw PipelineValidationError.inconsistentEvidence("the raw totals do not match the samples")
+        }
+    }
+
+    /// The JSON is input. Recompute scores from the text before applying the thresholds.
+    private static func validateScores(
+        _ pipeline: PipelineOutput, manifest: BenchmarkManifest?, lexicon: PersonalLexicon?
+    ) throws {
+        let rows = pipeline.samples
+        let summary = pipeline.summary
+        let expected = manifest?.samples.count ?? summary.totalSamples
+        let scored = rows.filter { $0.status == .success && $0.outcome != .unscored }.count
+        guard expected > 0, scored == expected, rows.count == expected, summary.totalSamples == expected,
+              summary.scoredSamples == expected, summary.unscored == 0 else {
+            throw PipelineValidationError.incompleteRun(scored: scored, expected: expected)
+        }
+        if let manifest {
+            guard manifest.hasValidSampleIDs, manifest.benchmarkName == pipeline.benchmarkName,
+                  manifest.evidenceTier == pipeline.evidenceTier, manifest.hardwareProfile == pipeline.hardwareProfile,
+                  manifest.scoring.normalization == pipeline.normalizationPolicy else {
+                throw PipelineValidationError.inconsistentEvidence("the run does not match the manifest")
             }
         }
 
-        if let minRepairResolutionRate = thresholds.minRepairResolutionRate {
-            guard let repairResolutionRate = pipeline.summary.repairResolutionRate else {
-                throw PipelineValidationError.missingMetric(name: "repairResolutionRate")
+        let normalizer = TextNormalizer(policy: pipeline.normalizationPolicy)
+        var ids = Set<String>()
+        var raw = MetricTotals()
+        var cleaned = MetricTotals()
+        for (index, row) in rows.enumerated() {
+            guard !row.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, ids.insert(row.id).inserted,
+                  let before = row.rawText, let after = row.cleanedText else {
+                throw PipelineValidationError.inconsistentEvidence("missing ID, duplicate ID or missing text at row \(index + 1)")
             }
-            if repairResolutionRate + thresholds.epsilon < minRepairResolutionRate {
-                throw PipelineValidationError.repairResolutionRateBelowThreshold(
-                    actual: repairResolutionRate,
-                    minRequired: minRepairResolutionRate
-                )
+            if pipeline.evidenceTier == .releaseSignoff {
+                guard let count = pipeline.latencyIterations, count > 0,
+                      row.coordinatorObservations.count == count, row.hasCompleteReplay else {
+                    throw PipelineValidationError.inconsistentEvidence("missing or failed replay for \(row.id)")
+                }
             }
+            if let sample = manifest?.samples[index] {
+                guard row.id == sample.id, row.dataset == sample.dataset, row.referenceText == sample.referenceText else {
+                    throw PipelineValidationError.inconsistentEvidence("expected \(sample.id) and its reference at row \(index + 1)")
+                }
+            }
+            let a = BenchmarkScorer.score(reference: row.referenceText, hypothesis: before, normalizer: normalizer)
+            let b = BenchmarkScorer.score(reference: row.referenceText, hypothesis: after, normalizer: normalizer)
+            let change = PipelineSampleDelta(raw: a, cleaned: b)
+            guard a == row.rawMetrics, b == row.cleanedMetrics, change == row.delta, change.outcome == row.outcome else {
+                throw PipelineValidationError.inconsistentEvidence("scores do not match the text for \(row.id)")
+            }
+            raw.add(a)
+            cleaned.add(b)
         }
-
-        if let maxUnintendedRewriteRate = thresholds.maxUnintendedRewriteRate {
-            guard pipeline.summary.fillerImpact.samplesWithFillerRemovals > 0 else {
-                throw PipelineValidationError.missingMetric(name: "fillerImpact.samplesWithFillerRemovals")
+        guard let wer = summary.werDelta else { throw PipelineValidationError.missingMetric(name: "werDelta") }
+        guard let cer = summary.cerDelta else { throw PipelineValidationError.missingMetric(name: "cerDelta") }
+        if let manifest, let lexicon {
+            let aggregate = BenchmarkRunner.aggregatePipeline(
+                sampleResults: rows, normalizer: normalizer, lexicon: lexicon, manifest: manifest
+            )
+            guard lexicon.entries.count == pipeline.lexiconEntryCount, summary == aggregate else {
+                throw PipelineValidationError.inconsistentEvidence("the summary does not match the manifest, lexicon and samples")
             }
-            guard let unintendedRewriteRate = pipeline.summary.unintendedRewriteRate else {
-                throw PipelineValidationError.missingMetric(name: "unintendedRewriteRate")
-            }
-            if unintendedRewriteRate > maxUnintendedRewriteRate + thresholds.epsilon {
-                throw PipelineValidationError.unintendedRewriteRateExceeded(
-                    actual: unintendedRewriteRate,
-                    maxAllowed: maxUnintendedRewriteRate
-                )
-            }
+            return
         }
-
-        if let minLiteralRepairPhrasePreservationRate = thresholds.minLiteralRepairPhrasePreservationRate {
-            guard let literalRepairPhrasePreservationRate = pipeline.summary.literalRepairPhrasePreservationRate else {
-                throw PipelineValidationError.missingMetric(name: "literalRepairPhrasePreservationRate")
-            }
-            if literalRepairPhrasePreservationRate + thresholds.epsilon < minLiteralRepairPhrasePreservationRate {
-                throw PipelineValidationError.literalRepairPhrasePreservationRateBelowThreshold(
-                    actual: literalRepairPhrasePreservationRate,
-                    minRequired: minLiteralRepairPhrasePreservationRate
-                )
-            }
-        }
-
-        if let maxPunctuationArtifactRate = thresholds.maxPunctuationArtifactRate {
-            guard let punctuationArtifactRate = pipeline.summary.punctuationArtifactRate else {
-                throw PipelineValidationError.missingMetric(name: "punctuationArtifactRate")
-            }
-            if punctuationArtifactRate > maxPunctuationArtifactRate + thresholds.epsilon {
-                throw PipelineValidationError.punctuationArtifactRateExceeded(
-                    actual: punctuationArtifactRate,
-                    maxAllowed: maxPunctuationArtifactRate
-                )
-            }
-        }
-
-        if let minCommandPassthroughAccuracy = thresholds.minCommandPassthroughAccuracy {
-            guard let coverage = pipeline.summary.commandPassthroughCoverageRate,
-                  coverage > 0
-            else {
-                throw PipelineValidationError.missingMetric(name: "commandPassthroughCoverageRate")
-            }
-            guard let commandPassthroughAccuracy = pipeline.summary.commandPassthroughAccuracy else {
-                throw PipelineValidationError.missingMetric(name: "commandPassthroughAccuracy")
-            }
-            if commandPassthroughAccuracy + thresholds.epsilon < minCommandPassthroughAccuracy {
-                throw PipelineValidationError.commandPassthroughAccuracyBelowThreshold(
-                    actual: commandPassthroughAccuracy,
-                    minRequired: minCommandPassthroughAccuracy
-                )
-            }
-        }
-
-        if let maxNoSpeechFalseInsertRate = thresholds.maxNoSpeechFalseInsertRate {
-            guard let noSpeechFalseInsertRate = pipeline.summary.noSpeechFalseInsertRate else {
-                throw PipelineValidationError.missingMetric(name: "noSpeechFalseInsertRate")
-            }
-            if noSpeechFalseInsertRate > maxNoSpeechFalseInsertRate + thresholds.epsilon {
-                throw PipelineValidationError.noSpeechFalseInsertRateExceeded(
-                    actual: noSpeechFalseInsertRate,
-                    maxAllowed: maxNoSpeechFalseInsertRate
-                )
-            }
-        }
-
-        if let maxP90LatencyMS = thresholds.maxP90LatencyMS ?? matrixLatencyBudgets?.p90 {
-            guard let p90LatencyMS = pipeline.summary.p90LatencyMS else {
-                throw PipelineValidationError.missingMetric(name: "p90LatencyMS")
-            }
-            if p90LatencyMS > maxP90LatencyMS + thresholds.epsilon {
-                throw PipelineValidationError.p90LatencyExceeded(
-                    actual: p90LatencyMS,
-                    maxAllowed: maxP90LatencyMS
-                )
-            }
-        }
-
-        if let baselineP90LatencyMS = thresholds.baselineP90LatencyMS,
-           let maxP90RegressionRatio = thresholds.maxP90RegressionRatio {
-            guard let p90LatencyMS = pipeline.summary.p90LatencyMS else {
-                throw PipelineValidationError.missingMetric(name: "p90LatencyMS")
-            }
-            let maxAllowed = baselineP90LatencyMS * (1 + maxP90RegressionRatio)
-            if p90LatencyMS > maxAllowed + thresholds.epsilon {
-                throw PipelineValidationError.p90LatencyRegressionExceeded(
-                    actual: p90LatencyMS,
-                    baseline: baselineP90LatencyMS,
-                    maxRatio: maxP90RegressionRatio
-                )
-            }
-        }
-
-        if let maxP99LatencyMS = thresholds.maxP99LatencyMS ?? matrixLatencyBudgets?.p99 {
-            guard let p99LatencyMS = pipeline.summary.p99LatencyMS else {
-                throw PipelineValidationError.missingMetric(name: "p99LatencyMS")
-            }
-            if p99LatencyMS > maxP99LatencyMS + thresholds.epsilon {
-                throw PipelineValidationError.p99LatencyExceeded(
-                    actual: p99LatencyMS,
-                    maxAllowed: maxP99LatencyMS
-                )
-            }
+        let counts = Dictionary(grouping: rows, by: \.outcome).mapValues(\.count)
+        guard let rawWER = raw.wer(), let rawCER = raw.cer(), let cleanedWER = cleaned.wer(), let cleanedCER = cleaned.cer(),
+              summary.rawWER == rawWER, summary.rawCER == rawCER, summary.cleanedWER == cleanedWER, summary.cleanedCER == cleanedCER,
+              wer == cleanedWER - rawWER, cer == cleanedCER - rawCER,
+              summary.improved == counts[.improved, default: 0], summary.regressed == counts[.regressed, default: 0],
+              summary.unchanged == counts[.unchanged, default: 0] else {
+            throw PipelineValidationError.inconsistentEvidence("the totals do not match the samples")
         }
     }
 

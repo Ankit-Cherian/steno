@@ -10,6 +10,7 @@ func retainedProcessRuntimeMatchesCLIContract() async throws {
           let modelPath = environment["STENO_TEST_WHISPER_MODEL"],
           let audioPath = environment["STENO_TEST_WHISPER_AUDIO"]
     else {
+        requireFixturesWhenHelperIsRequired()
         return
     }
 
@@ -74,6 +75,12 @@ func retainedProcessRuntimeMatchesCLIContract() async throws {
     if requiresRetainedHelper {
         #expect(await fallbackState.count == 0, "the retained helper did not serve every request")
     }
+    try writeReceipt(
+        "retainedProcessRuntimeMatchesCLIContract",
+        requests: repetitions,
+        fallbacks: await fallbackState.count,
+        text: expected.text
+    )
 }
 
 @Test("Retained engine streams real speech through the real helper to one final transcript")
@@ -86,6 +93,7 @@ func retainedProcessRuntimeStreamsSpeechToOneFinal() async throws {
           let audioPath = environment["STENO_TEST_WHISPER_AUDIO"],
           let vadPath = environment["STENO_TEST_WHISPER_VAD"]
     else {
+        requireFixturesWhenHelperIsRequired()
         return
     }
 
@@ -148,6 +156,12 @@ func retainedProcessRuntimeStreamsSpeechToOneFinal() async throws {
     }
     await engine.shutdown()
     #expect(await fallbackState.count == 0, "the stream final came from the fallback, not the helper")
+    try writeReceipt(
+        "retainedProcessRuntimeStreamsSpeechToOneFinal",
+        requests: 1,
+        fallbacks: await fallbackState.count,
+        text: final.text
+    )
 }
 
 @Test("Missing and corrupt models fail closed through one fallback")
@@ -251,6 +265,22 @@ func retainedProcessRuntimeRejectsUnknownLanguage() async throws {
 /// Set where the real helper must serve requests; any fallback then fails the test.
 private var requiresRetainedHelper: Bool {
     ProcessInfo.processInfo.environment["STENO_TEST_REQUIRE_RETAINED_HELPER"] == "1"
+}
+
+/// These tests do nothing when run without fixtures. Where the helper is required, that is a failure.
+private func requireFixturesWhenHelperIsRequired() {
+    if requiresRetainedHelper {
+        Issue.record("the retained helper is required, but its fixtures are not all declared")
+    }
+}
+
+/// Tells the caller that a test reached its end, and what the helper served. A filter that matches
+/// no test, or a test that returns early, also exits with success.
+private func writeReceipt(_ test: String, requests: Int, fallbacks: Int, text: String) throws {
+    guard let directory = ProcessInfo.processInfo.environment["STENO_TEST_RETAINED_RECEIPTS"] else { return }
+    let heard = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "empty" : "speech"
+    try Data("requests=\(requests) fallbacks=\(fallbacks) text=\(heard)\n".utf8)
+        .write(to: URL(fileURLWithPath: directory).appendingPathComponent(test), options: .withoutOverwriting)
 }
 
 /// Runners with few CPUs can lower the request with STENO_TEST_WHISPER_THREADS.

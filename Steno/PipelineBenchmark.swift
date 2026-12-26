@@ -18,6 +18,13 @@ import StenoKit
 /// `--bench-cli <whisper-cli>` and optionally `--bench-vad <vad model>`, `--bench-threads <n>`
 /// (6), `--bench-runs <n>` (5), `--bench-out <tsv path>`. Each run steps through every clip once,
 /// so clips alternate across runs. Writes one row per dictation and quits.
+///
+/// Write each value as `--name=value`. AppKit opens a loose word as a document, and then the main
+/// window stays shut. The speech helper needs its app's `Frameworks` folder beside its own.
+///
+/// `--bench-record-minutes=<n>` records the first clip instead, in real time: see `LongRecording`.
+/// `--bench-recordings=2` makes two in one launch, and `--bench-follow=1,3,5` reads memory again
+/// that many minutes after each one's text arrived.
 @MainActor
 enum PipelineBenchmark {
     struct Request {
@@ -32,6 +39,12 @@ enum PipelineBenchmark {
         /// Whether the window stays hidden, as when dictating into another app with Steno's
         /// window closed, instead of being brought forward.
         var hidesWindow: Bool
+        /// Records for this long instead of running the clips. Nil runs the clips.
+        var recordMinutes: Double?
+        var showsCaptions: Bool
+        /// How many recordings to make in the same launch.
+        var recordings: Int
+        var followMinutes: [Double]
     }
 
     struct Clip {
@@ -43,6 +56,7 @@ enum PipelineBenchmark {
     static func request(from arguments: [String]) -> Request? {
         guard arguments.contains("--isolated-ui-preview") else { return nil }
         func value(_ name: String) -> String? {
+            if let joined = arguments.first(where: { $0.hasPrefix(name + "=") }) { return String(joined.dropFirst(name.count + 1)) }
             guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else { return nil }
             return arguments[index + 1]
         }
@@ -59,7 +73,11 @@ enum PipelineBenchmark {
             threads: value("--bench-threads").flatMap(Int.init) ?? 6,
             runs: value("--bench-runs").flatMap(Int.init) ?? 5,
             outputURL: URL(fileURLWithPath: value("--bench-out") ?? NSTemporaryDirectory() + "steno-pipeline-benchmark.tsv"),
-            hidesWindow: value("--bench-window") == "hidden"
+            hidesWindow: value("--bench-window") == "hidden",
+            recordMinutes: value("--bench-record-minutes").flatMap(Double.init),
+            showsCaptions: arguments.contains("--bench-captions"),
+            recordings: max(1, value("--bench-recordings").flatMap(Int.init) ?? 1),
+            followMinutes: (value("--bench-follow") ?? "1").split(separator: ",").compactMap { Double($0) }
         )
     }
 
@@ -82,7 +100,10 @@ enum PipelineBenchmark {
         try? encoder.encode(seeded).write(to: historyURL)
         let history = HistoryStore(storageURL: historyURL)
         let usage = UsageAnalyticsStore(storageURL: directory.appendingPathComponent("usage.json"))
-        let capture = BenchmarkCapture(directory: directory)
+        let levels = InputLevelMeter()
+        let clip = request.recordMinutes == nil ? nil : (try? loadClips(from: request.manifestURL))?.first?.url
+        let capture: any AudioCaptureService = clip.map { GrowingFileCapture(clip: $0, directory: directory, levels: levels) }
+            ?? BenchmarkCapture(directory: directory)
         let engine = RetainedWhisperTranscriptionEngine(
             configuration: RetainedWhisperTranscriptionConfiguration(
                 helperExecutableURL: URL(fileURLWithPath: request.helperPath),
@@ -145,6 +166,7 @@ enum PipelineBenchmark {
                 PermissionStatusSnapshot(microphone: .granted, accessibility: .granted, inputMonitoring: .granted)
             },
             isOptionHeld: { true },
+            inputLevelMeter: request.recordMinutes == nil ? nil : levels,
             launchConfiguration: LaunchConfiguration(
                 storage: StenoStorageRoot(
                     dataDirectory: directory,
@@ -159,6 +181,9 @@ enum PipelineBenchmark {
         controller.preferences.general.showOnboarding = false
         controller.preferences.general.launchAtLoginEnabled = false
         controller.preferences.dictation.modelPath = request.modelPath
+        controller.preferences.recording.showsCaptions = request.showsCaptions
+        // Live words are off until someone turns them on. A long recording has one or the other.
+        controller.preferences.dictation.showLiveTranscriptWhileRecording = request.recordMinutes != nil && !request.showsCaptions
         controller.microphonePermissionStatus = .granted
         controller.accessibilityPermissionStatus = .granted
         controller.inputMonitoringPermissionStatus = .granted
@@ -220,7 +245,34 @@ enum PipelineBenchmark {
         try? await Task.sleep(for: .seconds(2))
 
         // Loads the model and runs one dictation that is not reported.
-        try? await engine.prepareRetainedResources()
+        var began = ProcessInfo.processInfo.systemUptime
+        func spent() -> String {
+            defer { began = ProcessInfo.processInfo.systemUptime }
+            return String(format: "%.0f ms", (ProcessInfo.processInfo.systemUptime - began) * 1000)
+        }
+        do {
+            try await engine.prepareRetainedResources()
+        } catch {
+            // Without this the run would go on and time a crashing helper's fallback.
+            return finish(output: "error\tthe speech helper did not start: \(error)\n", request: request)
+        }
+        if let minutes = request.recordMinutes {
+            var output = "# speech helper and model ready in \(spent())\n"
+            for number in 1...request.recordings {
+                let words = number == 1 ? "json" : "\(number).json"
+                output += await LongRecording(controller: controller, history: history, events: events,
+                                              minutes: minutes, followMinutes: minutes < 1 ? [] : request.followMinutes,
+                                              wordsURL: request.outputURL.appendingPathExtension(words)).run()
+            }
+            _ = spent()
+            await controller.teardownAndWait()
+            output += "# quit with the speech helper running: \(spent())\n"
+            await coordinator.shutdown()
+            await engine.shutdown()
+            output += "# anything left after that: \(spent())\n"
+            try? FileManager.default.removeItem(at: directory)
+            return finish(output: output, request: request)
+        }
         if let first = clips.first {
             _ = await dictate(first, controller: controller, events: events, hidesWindow: request.hidesWindow)
         }
@@ -251,6 +303,7 @@ enum PipelineBenchmark {
 
     private static func finish(output: String, request: Request) {
         try? output.write(to: request.outputURL, atomically: true, encoding: .utf8)
+        if output.hasPrefix("error") { FileHandle.standardError.write(Data(output.utf8)) }
         DictationLatency.sink.withLock { $0 = nil }
         // The runtime and stores are already shut down; the app's own termination path waits
         // on a reply this task would block.
@@ -320,7 +373,7 @@ enum PipelineBenchmark {
         }
         if let tour = recorded.last(where: { $0.name.hasPrefix("tour total") })?.name {
             let numbers = tour.split(whereSeparator: { !"0123456789".contains($0) }).compactMap { Int($0) }
-            // "tour total cpu A ms, B Minstr, C over 16, D over 50, max E ms"
+            // "tour total cpu A ms, B Minstr, C over 16, D over 50, max E ms, F over 8"
             if numbers.count >= 7 {
                 row.mainThread = "\(numbers[0])\t\(numbers[1])\t\(numbers[2])\t\(numbers[4])\t\(numbers[6])"
             }
@@ -353,7 +406,7 @@ enum PipelineBenchmark {
 }
 
 /// Every mark the benchmark has seen, in order.
-private final class EventLog: @unchecked Sendable {
+final class EventLog: @unchecked Sendable {
     struct Event { var name: String; var at: TimeInterval }
     private let lock = NSLock()
     private var events: [Event] = []
@@ -387,14 +440,15 @@ private actor BenchmarkCapture: AudioCaptureService {
     func cancelCapture(sessionID: SessionID) async { sessions.remove(sessionID) }
 }
 
-/// Accepts the text without sending it anywhere.
-private struct BenchmarkInsertion: InsertionTransport {
+/// Accepts the text without sending it anywhere, and keeps it for `LongRecording` to check.
+struct BenchmarkInsertion: InsertionTransport {
+    static let delivered = OSAllocatedUnfairLock<[String]>(initialState: [])
     let method: InsertionMethod = .accessibility
-    func insert(text: String, target: AppContext) async throws {}
+    func insert(text: String, target: AppContext) async throws { Self.delivered.withLock { $0.append(text) } }
 }
 
 @MainActor
-private final class BenchmarkHotkey: HotkeyService {
+final class BenchmarkHotkey: HotkeyService {
     var onPressToTalkStart: (() -> Void)?
     var onPressToTalkStop: (() -> Void)?
     var onToggleHandsFree: (() -> Void)?
@@ -410,7 +464,7 @@ private final class BenchmarkHotkey: HotkeyService {
 
 /// Never pauses or plays anything.
 @MainActor
-private final class BenchmarkMedia: MediaInterruptionService {
+final class BenchmarkMedia: MediaInterruptionService {
     func beginInterruption() async -> MediaInterruptionToken? { nil }
     func endInterruption(token: MediaInterruptionToken) async {}
 }

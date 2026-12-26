@@ -1,6 +1,6 @@
 # Activating Steno's GitHub pipeline
 
-The repository files define the jobs. GitHub settings enforce who can merge, access signing credentials, and publish. Complete this setup before relying on the gates. These instructions do not assert that the settings have already been applied.
+The repository files define the jobs. GitHub settings enforce who can merge, access signing credentials, and publish. Complete this setup before relying on the gates. This page doesn't say whether the settings are already in place.
 
 ## 1. Integrate and observe the workflows
 
@@ -13,7 +13,7 @@ gh api --paginate repos/Ankit-Cherian/steno/commits/main/check-runs \
   --jq '.check_runs[] | {name,conclusion,app:.app.slug,details_url}'
 ```
 
-Select the checks corresponding to `CI Gate` and `Security Gate`, produced by **GitHub Actions**. The reusable validation workflow currently reports `validate / CI Gate`; the security workflow reports `Security Gate`. These names stay the same whichever jobs a pull request runs. Verify them from a real run before applying them. Do not substitute a similarly named check from another integration. Confirm branch protection against an actual test PR; configuration presence alone is not enforcement proof.
+Select the checks corresponding to `CI Gate` and `Security Gate`, produced by **GitHub Actions**. The reusable validation workflow currently reports `validate / CI Gate`; the security workflow reports `Security Gate`. These names stay the same whichever jobs a pull request runs. Verify them from a real run before applying them. Do not substitute a similarly named check from another integration. Confirm branch protection with a real test PR; a saved setting doesn't prove that it works.
 
 ## 2. Enforce main's checks
 
@@ -26,11 +26,11 @@ Create an active **branch ruleset** for the default branch with:
 
 Inspect and preserve any existing review, conversation-resolution, and linear-history protections; configure the intended policy if it is absent. Require code-owner review for outside contributions to the sensitive paths in `.github/CODEOWNERS`.
 
-For a sole maintainer, keep review policy separate from the required-check ruleset: the maintainer may need a review-policy bypass for their own contribution because GitHub does not permit self-approval of a PR. That exception must not bypass CI or security checks. Once there is another trusted maintainer, require independent review for maintainer changes as well. A protection that nobody can satisfy is not a useful release process.
+For a sole maintainer, keep review policy separate from the required-check ruleset: the maintainer may need a review-policy bypass for their own contribution because GitHub does not permit self-approval of a PR. That exception must not bypass CI or security checks. Once there is another trusted maintainer, require independent review for maintainer changes as well. A rule that nobody can meet blocks every merge.
 
 If classic branch protection already requires a review, it also applies alongside the ruleset. Check both surfaces when configuring a maintainer exception; a bypass on one review rule does not remove another rule's requirement. Preserve the separate required-check protection throughout any migration.
 
-Verify that a tag ruleset protects `v*` tags against updates and deletion, preserving any existing protection. Enable immutable releases if available, after reviewing its irreversible effects; attach all intended assets before publishing. Do not rewrite existing release tags.
+Verify that a tag ruleset protects `v*` tags against updates and deletion, preserving any existing protection. Keep immutable releases on. Publishing then locks the files and the tag, so attach and check every asset before publishing. Do not rewrite existing release tags.
 
 ## 3. Harden repository automation
 
@@ -95,6 +95,6 @@ Record the source SHA and links to these results:
 - A successful signed/notarized draft with matching tag, source, final DMG hash and attestation, once release acceptance is approved.
 - A separately approved publication with verified release ID, unchanged uploaded asset digests, and the same release at `/releases/latest`.
 
-A draft is not a public release. A signed build is not proof of notarization. A green local check is not proof of a hosted workflow. Keep the [release checklist](../release/1.0-checklist.md) and [operating guide](../ci-cd.md) with the actual run receipts.
+A draft is not a public release. A signed build is not proof of notarization. A green local check is not proof of a hosted workflow. Keep the [release checklist](../release/1.2-checklist.md) and [operating guide](../ci-cd.md) with the actual run receipts.
 
 GitHub's [environment protection documentation](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments), [ruleset documentation](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets), and [Apple signing setup guide](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications) describe the corresponding platform controls.

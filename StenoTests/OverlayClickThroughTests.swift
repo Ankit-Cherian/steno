@@ -30,8 +30,6 @@ struct OverlayClickThroughTests {
     func marginPassesClicksThrough() async throws {
         let screen = try #require(NSScreen.main)
         let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
-        presenter.appearance = .grove
-        presenter.placementOverride = .capsule
         presenter.setHostedAccessibilityPreferences(.init(
             reduceMotion: false, reduceTransparency: false, increaseContrast: false, preferredBodyPointSize: 13
         ))
@@ -44,8 +42,8 @@ struct OverlayClickThroughTests {
 
         presenter.show(state: .discarded(undoUntil: Date().addingTimeInterval(60)))
         let frame = try #require(presenter.hostedEvidenceWindowFrame())
-        let capsule = try #require(presenter.hostedEvidenceCapsuleFrame())
-        let undo = try #require(presenter.hostedEvidenceControl(.chip))
+        let capsule = presenter.hostedEvidenceLayout().pool
+        let undoFrame = try #require(presenter.hostedEvidenceControlScreenFrames().first)
         try #require(presenter.hostedEvidenceActionTitle() == "Undo")
 
         let below = Self.plainWindow(frame.insetBy(dx: -40, dy: -40), level: Self.bottomLevel + 1)
@@ -65,7 +63,6 @@ struct OverlayClickThroughTests {
         // The capsule's centre line, in screen coordinates; the panel's content view is flipped.
         let y = frame.maxY - capsule.midY
         let capsuleCentre = CGPoint(x: frame.minX + capsule.midX, y: y)
-        let undoFrame = panel.convertToScreen(undo.convert(undo.bounds, to: nil))
         let undoCentre = CGPoint(x: undoFrame.midX, y: undoFrame.midY)
         let margin = CGPoint(x: frame.minX + 10, y: y)
         try #require(frame.minX + capsule.minX - margin.x >= 10, "the point \(margin) is not in the margin: panel \(frame), capsule \(capsule)")

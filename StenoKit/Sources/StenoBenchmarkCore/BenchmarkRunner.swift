@@ -1,16 +1,6 @@
+import AVFAudio
 import Foundation
 import StenoKit
-
-public enum BenchmarkRunnerError: Error, LocalizedError {
-    case rawOutputMissingSample(sampleID: String)
-
-    public var errorDescription: String? {
-        switch self {
-        case .rawOutputMissingSample(let sampleID):
-            return "Raw output did not contain sample id: \(sampleID)"
-        }
-    }
-}
 
 public struct RawRunConfiguration: Sendable {
     public var manifestPath: String
@@ -68,11 +58,11 @@ public enum BenchmarkRunner {
         var sampleResults: [RawEngineSampleResult] = []
         sampleResults.reserveCapacity(manifest.samples.count)
 
-        let manifestDirectory = URL(fileURLWithPath: configuration.manifestPath).deletingLastPathComponent()
+        let manifestURL = URL(fileURLWithPath: configuration.manifestPath)
 
         for sample in manifest.samples {
             let started = Date()
-            let audioURL = resolveSampleAudioPath(sample.audioPath, manifestDirectory: manifestDirectory)
+            let audioURL = sample.audioURL(relativeTo: manifestURL)
             let languageHint = sample.languageHint
                 ?? configuration.whisperConfiguration.defaultLanguageHint
 
@@ -84,6 +74,7 @@ public enum BenchmarkRunner {
                     )
                 )
                 let elapsedMS = elapsedMilliseconds(since: started)
+                let durationMS = measuredDurationMS(at: audioURL)
                 let metrics = BenchmarkScorer.score(
                     reference: sample.referenceText,
                     hypothesis: raw.text,
@@ -100,8 +91,8 @@ public enum BenchmarkRunner {
                         status: .success,
                         errorMessage: nil,
                         elapsedMS: elapsedMS,
-                        audioDurationMS: sample.audioDurationMS,
-                        rtf: computeRTF(elapsedMS: elapsedMS, audioDurationMS: sample.audioDurationMS),
+                        audioDurationMS: durationMS,
+                        rtf: durationMS.map { Double(elapsedMS) / Double($0) },
                         metrics: metrics,
                         segments: raw.segments,
                         avgConfidence: raw.avgConfidence
@@ -120,8 +111,8 @@ public enum BenchmarkRunner {
                         status: .failed,
                         errorMessage: error.localizedDescription,
                         elapsedMS: elapsedMS,
-                        audioDurationMS: sample.audioDurationMS,
-                        rtf: computeRTF(elapsedMS: elapsedMS, audioDurationMS: sample.audioDurationMS),
+                        audioDurationMS: nil,
+                        rtf: nil,
                         metrics: nil
                     )
                 )
@@ -149,132 +140,62 @@ public enum BenchmarkRunner {
     ) async -> PipelineOutput {
         let normalizer = TextNormalizer(policy: manifest.scoring.normalization)
         let cleanup = RuleBasedCleanupEngine()
-        var rawByID: [String: RawEngineSampleResult] = [:]
-        for sample in rawOutput.samples {
-            rawByID[sample.id] = sample
-        }
-
-        let coordinatorObservations = await measureCoordinatorObservationsIfNeeded(
+        let rawByID = Dictionary(grouping: rawOutput.samples, by: \.id)
+        let expectedIDs = Set(manifest.samples.map(\.id))
+        let matchingSet = manifest.hasValidSampleIDs && rawByID.keys.allSatisfy(expectedIDs.contains)
+            && manifest.benchmarkName == rawOutput.benchmarkName && manifest.evidenceTier == rawOutput.evidenceTier
+            && manifest.schemaVersion == rawOutput.manifestSchemaVersion
+        let observations = await measureCoordinatorObservationsIfNeeded(
             manifest: manifest,
             rawOutput: rawOutput,
             configuration: configuration
         )
 
         var sampleResults: [PipelineSampleResult] = []
-        sampleResults.reserveCapacity(manifest.samples.count)
-
         for sample in manifest.samples {
-            guard let rawSample = rawByID[sample.id] else {
-                sampleResults.append(
-                    PipelineSampleResult(
-                        id: sample.id,
-                        dataset: sample.dataset,
-                        referenceText: sample.referenceText,
-                        rawText: nil,
-                        cleanedText: nil,
-                        status: .skipped,
-                        errorMessage: "Missing raw sample result for id \(sample.id)",
-                        edits: [],
-                        removedFillers: [],
-                        rawMetrics: nil,
-                        cleanedMetrics: nil,
-                        delta: nil,
-                        outcome: .unscored,
-                        coordinatorObservations: coordinatorObservations[sample.id] ?? []
-                    )
-                )
+            var result = PipelineSampleResult(
+                id: sample.id, dataset: sample.dataset, referenceText: sample.referenceText,
+                rawText: nil, cleanedText: nil, status: .skipped, errorMessage: nil,
+                edits: [], removedFillers: [], rawMetrics: nil, cleanedMetrics: nil,
+                delta: nil, outcome: .unscored, coordinatorObservations: observations[sample.id] ?? []
+            )
+            defer { sampleResults.append(result) }
+
+            guard matchingSet, let matches = rawByID[sample.id], matches.count == 1,
+                  let raw = matches.first, raw.dataset == sample.dataset,
+                  raw.referenceText == sample.referenceText, raw.audioPath == sample.audioPath else {
+                result.errorMessage = "Expected one matching raw result for \(sample.id). Check the manifest and sample IDs."
+                continue
+            }
+            result.rawText = raw.hypothesisText
+            guard raw.status == .success, let text = raw.hypothesisText else {
+                result.errorMessage = "Raw transcription failed: \(raw.errorMessage ?? "no transcript")"
                 continue
             }
 
-            guard rawSample.status == .success, let rawText = rawSample.hypothesisText else {
-                sampleResults.append(
-                    PipelineSampleResult(
-                        id: sample.id,
-                        dataset: sample.dataset,
-                        referenceText: sample.referenceText,
-                        rawText: rawSample.hypothesisText,
-                        cleanedText: nil,
-                        status: .skipped,
-                        errorMessage: "Raw transcription failed: \(rawSample.errorMessage ?? "no transcript")",
-                        edits: [],
-                        removedFillers: [],
-                        rawMetrics: rawSample.metrics,
-                        cleanedMetrics: nil,
-                        delta: nil,
-                        outcome: .unscored,
-                        coordinatorObservations: coordinatorObservations[sample.id] ?? []
-                    )
-                )
-                continue
-            }
-
-            let rawMetrics = rawSample.metrics
-                ?? BenchmarkScorer.score(
-                    reference: sample.referenceText,
-                    hypothesis: rawText,
-                    normalizer: normalizer
-                )
-
+            let rawMetrics = BenchmarkScorer.score(reference: sample.referenceText, hypothesis: text, normalizer: normalizer)
+            result.rawMetrics = rawMetrics
             do {
                 let cleaned = try await cleanup.cleanup(
                     raw: RawTranscript(
-                        text: rawText,
-                        segments: rawSample.segments ?? [],
-                        avgConfidence: rawSample.avgConfidence,
-                        durationMS: sample.audioDurationMS ?? 0
+                        text: text, segments: raw.segments ?? [],
+                        avgConfidence: raw.avgConfidence, durationMS: raw.audioDurationMS ?? 0
                     ),
                     profile: configuration.profile,
                     lexicon: configuration.lexicon
                 )
-
-                let cleanedMetrics = BenchmarkScorer.score(
-                    reference: sample.referenceText,
-                    hypothesis: cleaned.text,
-                    normalizer: normalizer
-                )
-
-                let delta = PipelineSampleDelta(
-                    werDelta: cleanedMetrics.wer - rawMetrics.wer,
-                    cerDelta: cleanedMetrics.cer - rawMetrics.cer
-                )
-
-                sampleResults.append(
-                    PipelineSampleResult(
-                        id: sample.id,
-                        dataset: sample.dataset,
-                        referenceText: sample.referenceText,
-                        rawText: rawText,
-                        cleanedText: cleaned.text,
-                        status: .success,
-                        errorMessage: nil,
-                        edits: cleaned.edits,
-                        removedFillers: cleaned.removedFillers,
-                        rawMetrics: rawMetrics,
-                        cleanedMetrics: cleanedMetrics,
-                        delta: delta,
-                        outcome: classifyOutcome(raw: rawMetrics, cleaned: cleanedMetrics),
-                        coordinatorObservations: coordinatorObservations[sample.id] ?? []
-                    )
-                )
+                let metrics = BenchmarkScorer.score(reference: sample.referenceText, hypothesis: cleaned.text, normalizer: normalizer)
+                let delta = PipelineSampleDelta(raw: rawMetrics, cleaned: metrics)
+                result.status = .success
+                result.cleanedText = cleaned.text
+                result.edits = cleaned.edits
+                result.removedFillers = cleaned.removedFillers
+                result.cleanedMetrics = metrics
+                result.delta = delta
+                result.outcome = delta.outcome
             } catch {
-                sampleResults.append(
-                    PipelineSampleResult(
-                        id: sample.id,
-                        dataset: sample.dataset,
-                        referenceText: sample.referenceText,
-                        rawText: rawText,
-                        cleanedText: nil,
-                        status: .failed,
-                        errorMessage: error.localizedDescription,
-                        edits: [],
-                        removedFillers: [],
-                        rawMetrics: rawMetrics,
-                        cleanedMetrics: nil,
-                        delta: nil,
-                        outcome: .unscored,
-                        coordinatorObservations: coordinatorObservations[sample.id] ?? []
-                    )
-                )
+                result.status = .failed
+                result.errorMessage = error.localizedDescription
             }
         }
 
@@ -293,6 +214,7 @@ public enum BenchmarkRunner {
             whisperConfiguration: rawOutput.whisperConfiguration,
             profile: configuration.profile,
             lexiconEntryCount: configuration.lexicon.entries.count,
+            latencyIterations: manifest.evidenceTier == .releaseSignoff ? configuration.latencyIterations : nil,
             normalizationPolicy: manifest.scoring.normalization,
             summary: summary,
             samples: sampleResults
@@ -316,20 +238,15 @@ public enum BenchmarkRunner {
         Int(Date().timeIntervalSince(start) * 1000)
     }
 
-    private static func computeRTF(elapsedMS: Int, audioDurationMS: Int?) -> Double? {
-        guard let audioDurationMS, audioDurationMS > 0 else { return nil }
-        return Double(elapsedMS) / Double(audioDurationMS)
+    /// A manifest can describe several sets of recordings. Report speed only for measured audio.
+    static func measuredDurationMS(at url: URL) -> Int? {
+        guard let file = try? AVAudioFile(forReading: url),
+              let ms = Int(exactly: (Double(file.length) * 1_000 / file.fileFormat.sampleRate).rounded()),
+              ms > 0 else { return nil }
+        return ms
     }
 
-    private static func resolveSampleAudioPath(_ rawPath: String, manifestDirectory: URL) -> URL {
-        let url = URL(fileURLWithPath: rawPath)
-        if rawPath.hasPrefix("/") {
-            return url
-        }
-        return manifestDirectory.appendingPathComponent(rawPath)
-    }
-
-    private static func aggregateRaw(_ samples: [RawEngineSampleResult]) -> RawEngineAggregate {
+    static func aggregateRaw(_ samples: [RawEngineSampleResult]) -> RawEngineAggregate {
         let successes = samples.filter { $0.status == .success }
         let failures = samples.filter { $0.status == .failed }
         let latencies = successes.map(\.elapsedMS)
@@ -355,7 +272,7 @@ public enum BenchmarkRunner {
         )
     }
 
-    private static func aggregateRawByDataset(_ samples: [RawEngineSampleResult]) -> [String: RawEngineAggregate] {
+    static func aggregateRawByDataset(_ samples: [RawEngineSampleResult]) -> [String: RawEngineAggregate] {
         let grouped = Dictionary(grouping: samples, by: \.dataset)
         var output: [String: RawEngineAggregate] = [:]
         for (dataset, group) in grouped {
@@ -364,19 +281,7 @@ public enum BenchmarkRunner {
         return output
     }
 
-    private static func classifyOutcome(
-        raw: BenchmarkTextQualityMetrics,
-        cleaned: BenchmarkTextQualityMetrics,
-        epsilon: Double = 1e-9
-    ) -> PipelineOutcome {
-        if cleaned.wer + epsilon < raw.wer { return .improved }
-        if cleaned.wer > raw.wer + epsilon { return .regressed }
-        if cleaned.cer + epsilon < raw.cer { return .improved }
-        if cleaned.cer > raw.cer + epsilon { return .regressed }
-        return .unchanged
-    }
-
-    private static func aggregatePipeline(
+    static func aggregatePipeline(
         sampleResults: [PipelineSampleResult],
         normalizer: TextNormalizer,
         lexicon: PersonalLexicon,
@@ -410,6 +315,9 @@ public enum BenchmarkRunner {
                     .filter { !$0.isEmpty }
             )
         )
+        var missingTermTarget = false
+        var missingLiteralTarget = false
+        var missingSilenceReplay = false
         var termRelevantSamples = 0
         var termRecoveredSamples = 0
         var repairIntentSamples = 0
@@ -426,14 +334,34 @@ public enum BenchmarkRunner {
         var noSpeechFalseInsertSamples = 0
         var punctuationEligibleSamples = 0
         var punctuationArtifactSamples = 0
-        let manifestSamplesByID = Dictionary(uniqueKeysWithValues: manifest.samples.map { ($0.id, $0) })
 
-        for sample in sampleResults {
-            let manifestSample = manifestSamplesByID[sample.id]
+        for (manifestSample, sample) in zip(manifest.samples, sampleResults) {
+            // Coordinator replay is measured separately from raw transcript scoring.
+            let replays = sample.coordinatorObservations.compactMap(\.insertResult)
+            if manifestSample.intentLabels.contains(.command) {
+                commandIntentSamples += 1
+                if sample.hasCompleteReplay, replays.allSatisfy({
+                    $0.status == .inserted && $0.cleanupOutcome?.source == .localOnly
+                }) {
+                    commandRelevantSamples += 1
+                    let reference = commandComparable(manifestSample.referenceText)
+                    if replays.allSatisfy({ commandComparable($0.insertedText) == reference }) {
+                        commandPassthroughSamples += 1
+                    }
+                }
+            }
 
-            if let rawMetrics = sample.rawMetrics, let cleanedMetrics = sample.cleanedMetrics {
-                rawTotals.add(rawMetrics)
-                cleanedTotals.add(cleanedMetrics)
+            if manifestSample.intentLabels.contains(.noSpeech) {
+                if sample.hasCompleteReplay {
+                    noSpeechRelevantSamples += 1
+                    if replays.contains(where: {
+                        $0.status != .noSpeech || $0.method != .none || !$0.insertedText.isEmpty
+                    }) {
+                        noSpeechFalseInsertSamples += 1
+                    }
+                } else {
+                    missingSilenceReplay = true
+                }
             }
 
             switch sample.outcome {
@@ -445,6 +373,12 @@ public enum BenchmarkRunner {
                 regressed += 1
             case .unscored:
                 unscored += 1
+                continue
+            }
+
+            if let rawMetrics = sample.rawMetrics, let cleanedMetrics = sample.cleanedMetrics {
+                rawTotals.add(rawMetrics)
+                cleanedTotals.add(cleanedMetrics)
             }
 
             let normalizedReference = normalizer.normalize(sample.referenceText)
@@ -483,7 +417,7 @@ public enum BenchmarkRunner {
 
             let normalizedCleaned = normalizer.normalize(sample.cleanedText ?? "")
             let normalizedRaw = normalizer.normalize(sample.rawText ?? "")
-            let hasRepairIntent = manifestSample?.intentLabels.contains(.repair) == true
+            let hasRepairIntent = manifestSample.intentLabels.contains(.repair)
 
             let referenceTerms = normalizedPreferredTerms.filter {
                 BenchmarkScorer.containsWholeWordOrPhrase(
@@ -491,8 +425,9 @@ public enum BenchmarkRunner {
                     term: $0
                 )
             }
-            let hasExplicitTermIntent = manifestSample?.intentLabels.contains(.termRecall) == true
-            if hasExplicitTermIntent || referenceTerms.isEmpty == false {
+            if referenceTerms.isEmpty {
+                if manifestSample.intentLabels.contains(.termRecall) { missingTermTarget = true }
+            } else {
                 termRelevantSamples += 1
                 let recoveredAllTerms = referenceTerms.allSatisfy {
                     BenchmarkScorer.containsWholeWordOrPhrase(
@@ -520,41 +455,18 @@ public enum BenchmarkRunner {
                 }
             }
 
-            if let manifestSample,
-               manifestSample.intentLabels.contains(.literal) {
-                literalRelevantSamples += 1
-                let preservedAllPhrases = preservesPhrases(
-                    manifestSample.preservedPhrases,
-                    in: sample.cleanedText ?? "",
-                    normalizer: normalizer
-                )
-                if preservedAllPhrases {
-                    literalPreservedSamples += 1
-                }
-                if preservedAllPhrases == false {
-                    unintendedRewriteSamples += 1
-                }
-            }
-
-            if let manifestSample,
-               manifestSample.intentLabels.contains(.command) {
-                commandIntentSamples += 1
-                if isCommandPassthroughEligible(sample.coordinatorObservations) {
-                    commandRelevantSamples += 1
-                    if commandMatchesReference(
-                        sample.coordinatorObservations,
-                        referenceText: manifestSample.referenceText
-                    ) {
-                        commandPassthroughSamples += 1
+            let literal = manifestSample.intentLabels.contains(.literal)
+            var lostPhrase = false
+            if literal || manifestSample.intentLabels.contains(.fillerMeaningBearing) {
+                if manifestSample.hasPreservedPhrases(in: sample.referenceText, normalizer: normalizer) {
+                    let preserved = manifestSample.hasPreservedPhrases(in: sample.cleanedText ?? "", normalizer: normalizer)
+                    lostPhrase = !preserved && manifestSample.hasPreservedPhrases(in: sample.rawText ?? "", normalizer: normalizer)
+                    if literal {
+                        literalRelevantSamples += 1
+                        if preserved { literalPreservedSamples += 1 }
                     }
-                }
-            }
-
-            if let manifestSample,
-               manifestSample.intentLabels.contains(.noSpeech) {
-                noSpeechRelevantSamples += 1
-                if hasNoSpeechFalseInsert(sample.coordinatorObservations) {
-                    noSpeechFalseInsertSamples += 1
+                } else if literal {
+                    missingLiteralTarget = true
                 }
             }
 
@@ -566,10 +478,7 @@ public enum BenchmarkRunner {
                 }
             }
 
-            if let rawMetrics = sample.rawMetrics,
-               let cleanedMetrics = sample.cleanedMetrics,
-               normalizedRaw != normalizedCleaned,
-               cleanedMetrics.wer > rawMetrics.wer {
+            if lostPhrase || (normalizedRaw != normalizedCleaned && (sample.delta?.werDelta ?? 0) > 0) {
                 unintendedRewriteSamples += 1
             }
         }
@@ -607,7 +516,7 @@ public enum BenchmarkRunner {
             referenceMatchAccuracy: lexiconAccuracy
         )
 
-        let termRecallAccuracy = termRelevantSamples > 0
+        let termRecallAccuracy = !missingTermTarget && termRelevantSamples > 0
             ? Double(termRecoveredSamples) / Double(termRelevantSamples)
             : nil
         let repairMarkerPreservationRate = repairIntentSamples > 0
@@ -619,7 +528,7 @@ public enum BenchmarkRunner {
         let repairExactMatchRate = repairRecognizableSamples > 0
             ? Double(repairExactMatchSamples) / Double(repairRecognizableSamples)
             : nil
-        let literalRepairPhrasePreservationRate = literalRelevantSamples > 0
+        let literalRepairPhrasePreservationRate = !missingLiteralTarget && literalRelevantSamples > 0
             ? Double(literalPreservedSamples) / Double(literalRelevantSamples)
             : nil
         let punctuationArtifactRate = punctuationEligibleSamples > 0
@@ -631,22 +540,23 @@ public enum BenchmarkRunner {
         let commandPassthroughAccuracy = commandRelevantSamples > 0
             ? Double(commandPassthroughSamples) / Double(commandRelevantSamples)
             : nil
-        let noSpeechFalseInsertRate = noSpeechRelevantSamples > 0
+        let noSpeechFalseInsertRate = !missingSilenceReplay && noSpeechRelevantSamples > 0
             ? Double(noSpeechFalseInsertSamples) / Double(noSpeechRelevantSamples)
             : nil
-        let unintendedRewriteRate = sampleResults.isEmpty == false
-            ? Double(unintendedRewriteSamples) / Double(max(sampleResults.count - unscored, 1))
-            : nil
-        let latencyValues = sampleResults
-            .compactMap { representativeLatencyMS(for: $0.coordinatorObservations) }
-            .sorted()
+        let scored = sampleResults.count - unscored
+        let unintendedRewriteRate = scored > 0 ? Double(unintendedRewriteSamples) / Double(scored) : nil
+        let iterations = sampleResults.first?.coordinatorObservations.count
+        let complete = sampleResults.allSatisfy { $0.hasCompleteReplay && $0.coordinatorObservations.count == iterations }
+        let latencyValues = complete
+            ? sampleResults.compactMap { representativeLatencyMS(for: $0.coordinatorObservations) }
+            : []
         let p50LatencyMS = latencyValues.isEmpty ? nil : BenchmarkScorer.percentile(latencyValues, percentile: 0.5)
         let p90LatencyMS = latencyValues.isEmpty ? nil : BenchmarkScorer.percentile(latencyValues, percentile: 0.9)
         let p99LatencyMS = latencyValues.isEmpty ? nil : BenchmarkScorer.percentile(latencyValues, percentile: 0.99)
 
         return PipelineAggregate(
             totalSamples: sampleResults.count,
-            scoredSamples: sampleResults.count - unscored,
+            scoredSamples: scored,
             rawWER: rawWER,
             rawCER: rawCER,
             cleanedWER: cleanedWER,
@@ -692,17 +602,10 @@ public enum BenchmarkRunner {
         }
 
         let manifestURL = URL(fileURLWithPath: manifestPath)
-        let manifestDirectory: URL
-        if manifestURL.hasDirectoryPath {
-            manifestDirectory = manifestURL
-        } else {
-            manifestDirectory = manifestURL.deletingLastPathComponent()
-        }
         var results: [String: [PipelineCoordinatorObservation]] = [:]
 
         for sample in manifest.samples {
-            let audioSourceURL = resolveSampleAudioPath(sample.audioPath, manifestDirectory: manifestDirectory)
-            let captureService = BenchmarkAudioCaptureService(sourceAudioURL: audioSourceURL)
+            let audioSourceURL = sample.audioURL(relativeTo: manifestURL)
             let engine = WhisperCLITranscriptionEngine(
                 config: .init(
                     whisperCLIPath: URL(fileURLWithPath: rawOutput.whisperConfiguration.whisperCLIPath),
@@ -716,46 +619,33 @@ public enum BenchmarkRunner {
 
             for iteration in 1...configuration.latencyIterations {
                 let timingRecorder = CoordinatorTimingRecorder()
-                let insertionService = TimedInsertionService(
-                    base: InsertionService(
-                        transports: [
-                            ClosureInsertionTransport(method: .direct) { _, _ in },
-                            ClipboardInsertionTransport(
-                                clipboard: MemoryClipboardService(),
-                                autoPaste: { _, _ in .attempted }
-                            ),
-                        ]
-                    ),
-                    recorder: timingRecorder
-                )
-                let historyStore = TimedHistoryStore(
-                    base: HistoryStore(
-                        storageURL: URL(fileURLWithPath: NSTemporaryDirectory())
-                            .appendingPathComponent("benchmark-history-\(UUID().uuidString).json")
-                    ),
-                    recorder: timingRecorder
-                )
-                let coordinator = SessionCoordinator(
-                    captureService: captureService,
-                    transcriptionEngine: TimedTranscriptionEngine(base: engine, recorder: timingRecorder),
-                    cleanupEngine: TimedCleanupEngine(base: RuleBasedCleanupEngine(), recorder: timingRecorder),
-                    insertionService: insertionService,
-                    historyStore: historyStore,
-                    lexiconService: PersonalLexiconService(entries: configuration.lexicon.entries),
-                    styleProfileService: StyleProfileService(globalProfile: configuration.profile)
-                )
-
                 do {
-                    let sessionID = try await coordinator.startPressToTalk(
-                        appContext: sample.appContextPreset?.appContext ?? .unknown
-                    )
-                    let started = Date()
-                    let insertResult = try await coordinator.stopPressToTalk(
-                        sessionID: sessionID,
-                        languageHints: sample.languageHint.map { [$0] } ?? ["en-US"]
-                    )
-                    observations.append(
-                        PipelineCoordinatorObservation(
+                    let observation = try await BenchmarkReplay.run(source: audioSourceURL) { captureService in
+                        let insertionService = TimedInsertionService(
+                            base: InsertionService(
+                                transports: [ClosureInsertionTransport(method: .direct) { _, _ in }]
+                            ),
+                            recorder: timingRecorder
+                        )
+                        let coordinator = SessionCoordinator(
+                            captureService: captureService,
+                            transcriptionEngine: TimedTranscriptionEngine(base: engine, recorder: timingRecorder),
+                            cleanupEngine: TimedCleanupEngine(base: RuleBasedCleanupEngine(), recorder: timingRecorder),
+                            insertionService: insertionService,
+                            historyStore: TimedHistoryStore(base: captureService.history, recorder: timingRecorder),
+                            lexiconService: PersonalLexiconService(entries: configuration.lexicon.entries),
+                            styleProfileService: StyleProfileService(globalProfile: configuration.profile)
+                        )
+
+                        let sessionID = try await coordinator.startPressToTalk(
+                            appContext: sample.appContextPreset?.appContext ?? .unknown
+                        )
+                        let started = Date()
+                        let insertResult = try await coordinator.stopPressToTalk(
+                            sessionID: sessionID,
+                            languageHints: sample.languageHint.map { [$0] } ?? ["en-US"]
+                        )
+                        return PipelineCoordinatorObservation(
                             timingBreakdownMS: await timingRecorder.snapshot(),
                             iteration: iteration,
                             latencyMS: elapsedMilliseconds(since: started),
@@ -763,7 +653,8 @@ public enum BenchmarkRunner {
                             insertResult: insertResult,
                             errorMessage: nil
                         )
-                    )
+                    }
+                    observations.append(observation)
                 } catch {
                     observations.append(
                         PipelineCoordinatorObservation(
@@ -782,41 +673,6 @@ public enum BenchmarkRunner {
         }
 
         return results
-    }
-
-    private static func preservesPhrases(
-        _ phrases: [String],
-        in text: String,
-        normalizer: TextNormalizer
-    ) -> Bool {
-        guard phrases.isEmpty == false else { return true }
-        let normalizedText = normalizer.normalize(text)
-        return phrases.map(normalizer.normalize).allSatisfy { phrase in
-            phrase.isEmpty == false
-                && BenchmarkScorer.containsWholeWordOrPhrase(in: normalizedText, term: phrase)
-        }
-    }
-
-    private static func commandMatchesReference(
-        _ observations: [PipelineCoordinatorObservation],
-        referenceText: String
-    ) -> Bool {
-        let successfulResults = observations.compactMap(\.insertResult)
-        guard successfulResults.isEmpty == false else { return false }
-        let normalizedReference = commandComparable(referenceText)
-        return successfulResults.allSatisfy {
-            commandComparable($0.insertedText) == normalizedReference
-        }
-    }
-
-    private static func hasNoSpeechFalseInsert(_ observations: [PipelineCoordinatorObservation]) -> Bool {
-        guard observations.isEmpty == false else { return true }
-        return observations.contains { observation in
-            guard let insertResult = observation.insertResult else { return true }
-            return insertResult.status != .noSpeech
-                || insertResult.method != .none
-                || insertResult.insertedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        }
     }
 
     private static func containsPunctuationArtifact(_ text: String) -> Bool {
@@ -841,16 +697,6 @@ public enum BenchmarkRunner {
         text
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-    }
-
-    private static func isCommandPassthroughEligible(
-        _ observations: [PipelineCoordinatorObservation]
-    ) -> Bool {
-        let successfulResults = observations.compactMap(\.insertResult)
-        guard successfulResults.isEmpty == false else { return false }
-        return successfulResults.allSatisfy {
-            $0.cleanupOutcome?.source == .localOnly
-        }
     }
 
     private static func containsRecognizableRepairMarker(_ text: String) -> Bool {
@@ -881,29 +727,39 @@ public enum BenchmarkRunner {
     }
 }
 
-private actor BenchmarkAudioCaptureService: AudioCaptureService {
-    private let sourceAudioURL: URL
+/// Owns only the replay's disposable audio copy, history and lock files.
+struct BenchmarkReplay: AudioCaptureService {
+    private let source: URL
+    private let directory: URL
+    let history: HistoryStore
 
-    init(sourceAudioURL: URL) {
-        self.sourceAudioURL = sourceAudioURL
+    static func run<T>(source: URL, measure: (Self) async throws -> T) async throws -> T {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent("steno-replay-\(UUID())", isDirectory: true)
+        try files.createDirectory(at: directory, withIntermediateDirectories: false)
+        let result: T
+        do {
+            result = try await measure(Self(
+                source: source, directory: directory,
+                history: HistoryStore(storageURL: directory.appendingPathComponent("history.json"))
+            ))
+        } catch {
+            try? files.removeItem(at: directory)
+            throw error
+        }
+        try files.removeItem(at: directory)
+        return result
     }
 
-    func beginCapture(sessionID: SessionID) async throws {
-        _ = sessionID
-    }
+    func beginCapture(sessionID: SessionID) async throws {}
+    func cancelCapture(sessionID: SessionID) async {}
 
     func endCapture(sessionID: SessionID) async throws -> URL {
-        _ = sessionID
-        let tempDirectory = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("benchmark-audio-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
-        let copiedURL = tempDirectory.appendingPathComponent(sourceAudioURL.lastPathComponent)
-        try FileManager.default.copyItem(at: sourceAudioURL, to: copiedURL)
-        return copiedURL
-    }
-
-    func cancelCapture(sessionID: SessionID) async {
-        _ = sessionID
+        let audio = directory.appendingPathComponent("audio", isDirectory: true)
+        try FileManager.default.createDirectory(at: audio, withIntermediateDirectories: false)
+        let copy = audio.appendingPathComponent(source.lastPathComponent)
+        try FileManager.default.copyItem(at: source, to: copy)
+        return copy
     }
 }
 

@@ -41,32 +41,32 @@ struct WordFixRepeatedPressTests {
     )
     func doubleFixMakesOneFix(yieldsBetweenPresses: Bool) async throws {
         let entry = F.entry("Dana met Dana.")
-        let session = try await WindowDictation.make(entries: [entry])
-        defer { Task { await session.close() } }
-        let host = host(session.controller, selected: entry.id)
-        defer { host.close() }
-        try #require(await host.settle { readerText(host)?.contains("Dana met Dana") == true }, "the reader says \(readerText(host) ?? "nothing")")
+        try await withDictation(entries: [entry]) { session, _ in
+            let host = host(session.controller, selected: entry.id)
+            defer { host.close() }
+            try #require(await host.settle { readerText(host)?.contains("Dana met Dana") == true }, "the reader says \(readerText(host) ?? "nothing")")
 
-        try await openFixForm(host, word: "Dana", replacement: "Danna")
-        let before = try #require(await session.history.recent(limit: 10).first { $0.id == entry.id })
-        try #require(before.fixes == nil, "probe: nothing is fixed yet")
-        let fix = try #require(host.node(named: "Fix"), "no Fix button: \(host.names())")
+            try await openFixForm(host, word: "Dana", replacement: "Danna")
+            let before = try #require(await session.history.recent(limit: 10).first { $0.id == entry.id })
+            try #require(before.fixes == nil, "probe: nothing is fixed yet")
+            let fix = try #require(host.node(named: "Fix"), "no Fix button: \(host.names())")
 
-        // Two activations before the first apply has returned: in one main-actor turn, or with
-        // one yield between them so the first apply has started and is waiting on History.
-        let first = fix.press()
-        if yieldsBetweenPresses { await Task.yield() }
-        // The second press may find the button already disabled; either way it makes no second change.
-        _ = fix.press()
-        try #require(first, "probe: the first press reached the button")
+            // Two activations before the first apply has returned: in one main-actor turn, or with
+            // one yield between them so the first apply has started and is waiting on History.
+            let first = fix.press()
+            if yieldsBetweenPresses { await Task.yield() }
+            // The second press may find the button already disabled; either way it makes no second change.
+            _ = fix.press()
+            try #require(first, "probe: the first press reached the button")
 
-        try #require(await host.settle { host.node(named: "Copy Corrected Text") != nil }, "the fix never finished: \(host.names())")
-        for _ in 0..<25 { await host.pump(.milliseconds(20)) }
+            try #require(await host.settle { host.node(named: "Copy Corrected Text") != nil }, "the fix never finished: \(host.names())")
+            for _ in 0..<25 { await host.pump(.milliseconds(20)) }
 
-        let stored = try #require(await session.history.recent(limit: 10).first { $0.id == entry.id })
-        try #require(stored.fixes?.first?.replacement == "Danna", "probe: the fix really ran: \(String(describing: stored.fixes))")
-        #expect(stored.cleanText == "Danna met Dana.", "the text is \(stored.cleanText)")
-        #expect(stored.fixes?.count == 1, "fixes: \(String(describing: stored.fixes))")
+            let stored = try #require(await session.history.recent(limit: 10).first { $0.id == entry.id })
+            try #require(stored.fixes?.first?.replacement == "Danna", "probe: the fix really ran: \(String(describing: stored.fixes))")
+            #expect(stored.cleanText == "Danna met Dana.", "the text is \(stored.cleanText)")
+            #expect(stored.fixes?.count == 1, "fixes: \(String(describing: stored.fixes))")
+        }
     }
 
     @Test(
@@ -75,39 +75,38 @@ struct WordFixRepeatedPressTests {
     )
     func doubleUndoRevertsOnlyTheNewestFix(yieldsBetweenPresses: Bool) async throws {
         let entry = F.entry("Dana met Bryan.")
-        let session = try await WindowDictation.make(entries: [entry])
-        defer { Task { await session.close() } }
+        try await withDictation(entries: [entry]) { session, _ in
+            // Fix A, made earlier.
+            _ = try await session.controller.applyWordFix(
+                entryID: entry.id, original: "Dana", occurrence: 0, replacement: "Danna", appliesToFuture: false
+            )
+            let host = host(session.controller, selected: entry.id)
+            defer { host.close() }
+            try #require(await host.settle { readerText(host)?.contains("Danna met Bryan") == true }, "the reader says \(readerText(host) ?? "nothing")")
 
-        // Fix A, made earlier.
-        _ = try await session.controller.applyWordFix(
-            entryID: entry.id, original: "Dana", occurrence: 0, replacement: "Danna", appliesToFuture: false
-        )
-        let host = host(session.controller, selected: entry.id)
-        defer { host.close() }
-        try #require(await host.settle { readerText(host)?.contains("Danna met Bryan") == true }, "the reader says \(readerText(host) ?? "nothing")")
+            // Fix B, made in this view, so the note offers Undo.
+            try await openFixForm(host, word: "Bryan", replacement: "Brian")
+            try await host.press("Fix")
+            try #require(await host.settle { host.node(named: "Undo") != nil }, "no Undo: \(host.names())")
+            let both = try #require(await session.history.recent(limit: 10).first { $0.id == entry.id })
+            try #require(both.cleanText == "Danna met Brian.", "probe: both fixes are in: \(both.cleanText)")
+            try #require(both.fixes?.count == 2)
 
-        // Fix B, made in this view, so the note offers Undo.
-        try await openFixForm(host, word: "Bryan", replacement: "Brian")
-        try await host.press("Fix")
-        try #require(await host.settle { host.node(named: "Undo") != nil }, "no Undo: \(host.names())")
-        let both = try #require(await session.history.recent(limit: 10).first { $0.id == entry.id })
-        try #require(both.cleanText == "Danna met Brian.", "probe: both fixes are in: \(both.cleanText)")
-        try #require(both.fixes?.count == 2)
+            // Two Undo activations before the first has returned (see the Fix test).
+            let undo = try #require(host.node(named: "Undo"))
+            let first = undo.press()
+            if yieldsBetweenPresses { await Task.yield() }
+            // The second press may find the button already disabled; either way it makes no second change.
+            _ = undo.press()
+            try #require(first, "probe: the first press reached the button")
 
-        // Two Undo activations before the first has returned (see the Fix test).
-        let undo = try #require(host.node(named: "Undo"))
-        let first = undo.press()
-        if yieldsBetweenPresses { await Task.yield() }
-        // The second press may find the button already disabled; either way it makes no second change.
-        _ = undo.press()
-        try #require(first, "probe: the first press reached the button")
+            try #require(await host.settle { host.node(named: "Undo") == nil }, "Undo never finished")
+            for _ in 0..<25 { await host.pump(.milliseconds(20)) }
 
-        try #require(await host.settle { host.node(named: "Undo") == nil }, "Undo never finished")
-        for _ in 0..<25 { await host.pump(.milliseconds(20)) }
-
-        let stored = try #require(await session.history.recent(limit: 10).first { $0.id == entry.id })
-        try #require(stored.cleanText != "Danna met Brian.", "probe: Undo really ran")
-        #expect(stored.cleanText == "Danna met Bryan.", "the text is \(stored.cleanText)")
-        #expect(stored.fixes?.count == 1, "fixes: \(String(describing: stored.fixes))")
+            let stored = try #require(await session.history.recent(limit: 10).first { $0.id == entry.id })
+            try #require(stored.cleanText != "Danna met Brian.", "probe: Undo really ran")
+            #expect(stored.cleanText == "Danna met Bryan.", "the text is \(stored.cleanText)")
+            #expect(stored.fixes?.count == 1, "fixes: \(String(describing: stored.fixes))")
+        }
     }
 }

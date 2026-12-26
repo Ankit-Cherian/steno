@@ -152,6 +152,11 @@ public actor HistoryStore: HistoryStoreProtocol {
         }
     }
 
+    /// True when `notice` says the History file couldn't be read, and by now it has been.
+    public func hasRecovered(from notice: StorageRecoveryNotice) -> Bool {
+        notice.fileURL == storageURL && hasLoaded && !loadFailed
+    }
+
     public func recent(limit: Int) async -> [TranscriptEntry] {
         refreshFromDisk()
         guard limit > 0 else { return [] }
@@ -247,7 +252,7 @@ public actor HistoryStore: HistoryStoreProtocol {
             working[index].cleanText = retried.text
             working[index].originalCleanText = retried.text == original ? nil : original
             // The fixes belonged to the text cleanup just replaced.
-            working[index].fixes = nil
+            working[index].fixes = retried.text == original ? [] : nil
             changed = true
             return true
         }
@@ -268,7 +273,8 @@ public actor HistoryStore: HistoryStoreProtocol {
             }
             working[index].cleanText = original
             working[index].originalCleanText = nil
-            working[index].fixes = nil
+            // Empty, not nil, so Insights still knows to count this text again.
+            working[index].fixes = []
             restored = working[index]
             return true
         }
@@ -359,6 +365,7 @@ public actor HistoryStore: HistoryStoreProtocol {
                 throw WordFixError.fixNoLongerApplies
             }
             working[index] = try working[index].undoingLastWordFix()
+            working[index].fixes = working[index].fixes ?? []
             undone = working[index]
             return true
         }

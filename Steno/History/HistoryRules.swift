@@ -3,15 +3,11 @@ import SwiftUI
 
 enum HistoryFilter: String, CaseIterable, Identifiable {
     case all = "All"
-    case inserted = "Inserted"
+    case sent = "Sent to App"
     case copied = "Copied"
-    case notInserted = "Not inserted"
+    case needsReview = "Needs Review"
     var id: String { rawValue }
-
-    /// The filter's name as a menu item, in Mac title case: "Not Inserted".
-    var menuTitle: String {
-        self == .notInserted ? "Not Inserted" : rawValue
-    }
+    var menuTitle: String { rawValue }
 }
 
 /// What the History page should open with, set when another tab sends you here.
@@ -28,13 +24,7 @@ enum HistoryRules {
     static func entries(_ entries: [TranscriptEntry], matching query: String, filter: HistoryFilter) -> [TranscriptEntry] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return entries.filter { entry in
-            let matchesFilter: Bool
-            switch filter {
-            case .all: matchesFilter = true
-            case .inserted: matchesFilter = entry.insertionStatus == .inserted || entry.wasPasted
-            case .copied: matchesFilter = entry.insertionStatus == .copiedOnly && !entry.wasPasted && !entry.wasNotPasted
-            case .notInserted: matchesFilter = entry.insertionStatus == .failed || entry.wasNotPasted
-            }
+            let matchesFilter = filter == .all || entry.delivery.historyFilter == filter
             return matchesFilter && (query.isEmpty || entry.cleanText.localizedCaseInsensitiveContains(query)
                 || entry.rawText.localizedCaseInsensitiveContains(query)
                 || AppNames.name(for: entry).localizedCaseInsensitiveContains(query))
@@ -75,7 +65,7 @@ enum HistoryRules {
     static let deleteOneTitle = "Delete this dictation?"
     static let deleteOneMessage = "It’s removed from History on this Mac. Text already inserted into other apps stays there. This can’t be undone."
     static let deleteOneButton = "Delete"
-    static let deleteAllMessage = "Every dictation is removed from History on this Mac, including the backup copies Steno keeps. Text already inserted into other apps stays there. This can’t be undone."
+    static let deleteAllMessage = "Every dictation is removed from History on this Mac, including the backup copies Steno keeps. Insights keeps its totals, which hold none of your words. Text already inserted into other apps stays there. This can’t be undone."
     static let deleteAllButton = "Delete All History"
 
     /// Names the listed dictations. With none listed, files may still be on disk, so the

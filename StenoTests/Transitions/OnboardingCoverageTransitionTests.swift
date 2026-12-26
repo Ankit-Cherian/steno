@@ -62,49 +62,52 @@ struct OnboardingCoverageTransitionTests {
 
     @Test("With no speech model, the permissions step says so and offers Open Settings")
     func missingSpeechModel() async throws {
-        let session = try await WindowDictation.make()
-        defer { Task { await session.close() } }
-        session.controller.preferences.dictation.modelPath = "/nonexistent/Steno/ggml-missing.bin"
-        let host = host(session.controller, step: 1)
-        defer { host.close() }
-        #expect(await host.settle { says(host, "Steno needs a speech model to dictate.") }, "\(host.names())")
-        #expect(host.node(named: "Open Settings") != nil)
+        try await withDictation { session, _ in
+            session.controller.preferences.dictation.modelPath = "/nonexistent/Steno/ggml-missing.bin"
+            let host = host(session.controller, step: 1)
+            defer { host.close() }
+            #expect(await host.settle { says(host, "Steno needs a speech model to dictate.") }, "\(host.names())")
+            #expect(host.node(named: "Open Settings") != nil)
+        }
     }
 
     @Test("The first dictation goes waiting, listening, transcribing, then shows its words, and Start Dictating finishes setup")
     func firstDictation() async throws {
-        let session = try await WindowDictation.make(outcome: .init(text: "Hello from my first dictation.", status: .inserted))
-        defer { Task { await session.close() } }
-        session.controller.preferences.general.showOnboarding = true
-        await session.coordinator.hold()
-        let host = host(session.controller, step: 2)
-        defer { host.close() }
-        #expect(await host.settle { host.node { $0.name.hasPrefix("First dictation.") } != nil }, "not waiting: \(host.names())")
+        try await withDictation(outcome: .init(text: "Hello from my first dictation.", status: .inserted)) { session, coordinator in
+            session.controller.preferences.general.showOnboarding = true
+            await coordinator.hold()
+            let host = host(session.controller, step: 2)
+            defer { host.close() }
+            #expect(await host.settle { says(host, "Your words appear here") }, "not waiting: \(host.names())")
+            #expect(says(host, "Hold Option and say a sentence."))
+            #expect(host.node { $0.text.contains("Click the box") } == nil)
 
-        session.controller.toggleHandsFree()
-        #expect(await host.settle { says(host, "Listening") }, "not listening: \(host.names())")
-        session.controller.stopRecording()
-        #expect(await host.settle { says(host, "Transcribing") }, "not transcribing: \(host.names())")
-        await session.coordinator.release()
-        #expect(await host.settle { says(host, "That’s your first dictation") }, "no result: \(host.names())")
-        #expect(host.node { $0.text.contains("Hello from my first dictation") } != nil)
-        #expect(host.node(named: "Skip the first dictation and finish setup") == nil)
+            session.controller.toggleHandsFree()
+            #expect(await host.settle { says(host, "Listening") }, "not listening: \(host.names())")
+            session.controller.stopRecording()
+            #expect(await host.settle { says(host, "Transcribing") }, "not transcribing: \(host.names())")
+            await coordinator.release()
+            #expect(await host.settle { says(host, "That’s your first dictation") }, "no result: \(host.names())")
+            #expect(host.node { $0.text.contains("Heard and written") } == nil)
+            #expect(host.node { $0.text.contains("Hello from my first dictation") } != nil)
+            #expect(host.node(named: "Skip for Now") == nil)
 
-        try await host.press("Start dictating, finish setup")
-        #expect(await host.settle { !session.controller.preferences.general.showOnboarding }, "setup did not finish")
+            try await host.press("Start dictating, finish setup")
+            #expect(await host.settle { !session.controller.preferences.general.showOnboarding }, "setup did not finish")
+        }
     }
 
     @Test("No speech on the first dictation says how to try again")
     func firstDictationNoSpeech() async throws {
-        let session = try await WindowDictation.make(outcome: .init(text: "", status: .noSpeech))
-        defer { Task { await session.close() } }
-        let host = host(session.controller, step: 2)
-        defer { host.close() }
-        await host.settle { host.node { $0.name.hasPrefix("First dictation.") } != nil }
-        session.controller.toggleHandsFree()
-        await host.settle { says(host, "Listening") }
-        session.controller.stopRecording()
-        #expect(await host.settle { says(host, "No speech detected.") }, "\(host.names())")
+        try await withDictation(outcome: .init(text: "", status: .noSpeech)) { session, _ in
+            let host = host(session.controller, step: 2)
+            defer { host.close() }
+            try #require(await host.settle { says(host, "Your words appear here") })
+            session.controller.toggleHandsFree()
+            try #require(await host.settle { says(host, "Listening") }, "While recording: \(host.names())")
+            session.controller.stopRecording()
+            #expect(await host.settle { says(host, "No speech detected.") }, "\(host.names())")
+        }
     }
 
     @Test("A no-speech result left from before the step does not open the practice step as a failed attempt")
@@ -115,7 +118,7 @@ struct OnboardingCoverageTransitionTests {
         defer { host.close() }
         #expect(await host.settle { host.node(named: "Continue to First dictation") != nil }, "\(host.names())")
         try await host.press("Continue to First dictation")
-        #expect(await host.settle { host.node { $0.name.hasPrefix("First dictation.") } != nil }, "\(host.names())")
+        #expect(await host.settle { says(host, "Your words appear here") }, "\(host.names())")
         #expect(!says(host, "No speech detected."), "\(host.names())")
     }
 
@@ -126,7 +129,7 @@ struct OnboardingCoverageTransitionTests {
         let controller = F.sampleController([])
         let host = host(controller, step: 2)
         defer { host.close() }
-        await host.settle { host.node { $0.name.hasPrefix("First dictation.") } != nil }
+        try #require(await host.settle { says(host, "Your words appear here") })
         controller.microphonePermissionStatus = .denied
         #expect(await host.settle { says(host, "Microphone access is off, so Steno can’t hear you.") }, "\(host.names())")
         #expect(host.node(named: "Open System Settings") != nil)
@@ -134,13 +137,13 @@ struct OnboardingCoverageTransitionTests {
 
     @Test("Skip for Now finishes setup without a dictation")
     func skipForNow() async throws {
-        let session = try await WindowDictation.make()
-        defer { Task { await session.close() } }
-        session.controller.preferences.general.showOnboarding = true
-        let host = host(session.controller, step: 2)
-        defer { host.close() }
-        await host.settle { host.node(named: "Skip the first dictation and finish setup") != nil }
-        try await host.press("Skip the first dictation and finish setup")
-        #expect(await host.settle { !session.controller.preferences.general.showOnboarding })
+        try await withDictation { session, _ in
+            session.controller.preferences.general.showOnboarding = true
+            let host = host(session.controller, step: 2)
+            defer { host.close() }
+            await host.settle { host.node(named: "Skip for Now") != nil }
+            try await host.press("Skip for Now")
+            #expect(await host.settle { !session.controller.preferences.general.showOnboarding })
+        }
     }
 }

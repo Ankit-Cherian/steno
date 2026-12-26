@@ -2,9 +2,12 @@ import Foundation
 
 public enum BenchmarkIOError: Error, LocalizedError {
     case missingFile(path: String)
+    case invalidSampleIDs
 
     public var errorDescription: String? {
         switch self {
+        case .invalidSampleIDs:
+            return "A benchmark needs at least one sample and a unique, nonempty ID for every sample."
         case .missingFile(let path):
             return "Required file not found: \(path)"
         }
@@ -12,8 +15,13 @@ public enum BenchmarkIOError: Error, LocalizedError {
 }
 
 public enum BenchmarkIO {
-    public static func loadManifest(at path: String) throws -> BenchmarkManifest {
-        try loadJSON(BenchmarkManifest.self, from: path)
+    public static func loadManifest(at path: String, matching digest: String? = nil) throws -> BenchmarkManifest {
+        if let digest, BenchmarkArtifactIdentity.sha256(of: URL(fileURLWithPath: path)) != digest {
+            throw PipelineValidationError.inconsistentEvidence("manifest checksum differs from the original run")
+        }
+        let manifest = try loadJSON(BenchmarkManifest.self, from: path)
+        guard manifest.hasValidSampleIDs else { throw BenchmarkIOError.invalidSampleIDs }
+        return manifest
     }
 
     public static func loadRawOutput(at path: String) throws -> RawEngineOutput {

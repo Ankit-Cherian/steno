@@ -26,6 +26,10 @@ public struct TranscriptEntry: Sendable, Codable, Equatable, Identifiable {
     /// Words corrected with Fix a word, oldest first. Nil when there are none.
     public var fixes: [WordFix]?
 
+    /// Whether the text was ever corrected or cleaned up again. An empty list of fixes says it was
+    /// and has gone back to what was written.
+    var wasCorrected: Bool { originalCleanText != nil || fixes != nil }
+
     public init(
         id: UUID = UUID(),
         createdAt: Date = Date(),
@@ -96,15 +100,22 @@ public struct TranscriptEntry: Sendable, Codable, Equatable, Identifiable {
         }
     }
 
-    /// A clipboard insertion whose paste keystroke was sent.
-    public var wasPasted: Bool {
-        insertionStatus == .copiedOnly && pasteAttempted == true
+    public var delivery: DictationDelivery {
+        let outcome = record?.outcome.flatMap(DictationDelivery.init(rawValue:))
+        switch insertionStatus {
+        case .noSpeech: return .noSpeech
+        case .failed: return outcome == .unconfirmed ? .unconfirmed : .failed
+        case .inserted, .copiedOnly:
+            // Older entries can have just the status or contradictory paste flags.
+            if outcome == .notPasted { return .notPasted }
+            if pasteAttempted ?? (outcome == .pasteSent) { return .pasteSent }
+            if insertionStatus == .copiedOnly { return .copied }
+            let acknowledged = record?.insertionMethod == InsertionMethodKind.accessibility.rawValue
+            return acknowledged && outcome != .sent ? .inserted : .sent
+        }
     }
 
-    /// A clipboard insertion whose paste was skipped because another app wrote to the clipboard
-    /// first. The words are saved in History but were never put where the person was typing,
-    /// so it reads as not inserted, not as a copy. An entry with no record is never one.
-    public var wasNotPasted: Bool {
-        insertionStatus == .copiedOnly && record?.outcome == DictationRecord.notPastedOutcome
-    }
+    /// Compatibility with entries that predate detailed records.
+    public var wasPasted: Bool { delivery == .pasteSent }
+    public var wasNotPasted: Bool { delivery == .notPasted }
 }

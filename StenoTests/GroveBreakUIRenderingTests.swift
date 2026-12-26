@@ -102,16 +102,15 @@ struct GroveBreakUIRenderingTests {
         }
     }
 
-    @Test("Today's Earlier list ends with how many more are in History, at the default and a larger text size, light and dark")
-    func todayEarlierMore() async throws {
-        // Tall enough for the whole list: the latest card, twelve rows and the last line.
-        let tall = CGSize(width: Harness.minimumSize.width, height: 2_000)
+    @Test("Today with a thousand dictations, at the default and a larger text size, light and dark")
+    func todayThousand() async throws {
+        let tall = CGSize(width: Harness.minimumSize.width, height: 1_200)
         for variant in [Variant.light, .dark] {
             let controller = Harness.sampleController(variant)
             controller.recentEntries = WindowSampleData.heavyDay()
             for (suffix, textSize) in [("", DynamicTypeSize.large), ("-xxlarge", .xxLarge)] {
                 try await write(ContentView(initialTab: .today), controller: controller, surface: "today",
-                                scene: "earlier-more-1000\(suffix)", variant: variant, size: tall, textSize: textSize)
+                                scene: "today-1000\(suffix)", variant: variant, size: tall, textSize: textSize)
             }
             await controller.teardownAndWait()
         }
@@ -202,7 +201,7 @@ struct GroveBreakUIRenderingTests {
             for (size, label) in [(Harness.minimumSize, "minimum"), (Harness.windowSize, "default")] where label == "minimum" || name == "email" {
                 let controller = worstController(.light)
                 controller.stageIsolatedPreviewLifecycle(.recordingHandsFree)
-                controller.recordingStartedAt = Date().addingTimeInterval(-3_541)
+                controller.recordingStartedAt = Date().addingTimeInterval(-1_741)
                 controller.stageIsolatedPreviewRecording(targetApp: app, words: words)
                 try await write(ContentView(initialTab: .today), controller: controller, surface: "today",
                                 scene: "live-\(name)-\(label)", size: size)
@@ -296,11 +295,10 @@ struct GroveBreakUIRenderingTests {
         }
         // How it was written for a four-minute dictation through a long-named microphone.
         let latest = try #require(entries.first { $0.id == WindowSampleData.worstLatestID })
-        let record = try #require(latest.record)
-        let model = try #require(GroveHowItWasWritten.Model.make(entry: latest, record: record, appName: "Microsoft Word"))
+        let model = try #require(WhatHappenedSummary(entry: latest, appName: "Microsoft Word"))
         #expect(model.steps.first?.time == "4 min 1 s")
         for variant in [Variant.light, .contrastDark] {
-            let section = GroveHowItWasWrittenSample(model: model).groveTheme(accentStyle: .citron)
+            let section = GroveHowItWasWrittenSample(model: model).groveTheme(color: .forest)
             try await write(section, controller: nil, surface: "history", scene: "how-it-was-written-four-minutes", variant: variant,
                             size: CGSize(width: 560, height: 220))
         }
@@ -377,7 +375,8 @@ struct GroveBreakUIRenderingTests {
     // MARK: Insights
 
     static let usageCases: [(String, UsageAnalyticsSnapshot)] = {
-        let normal = Dictionary(uniqueKeysWithValues: (0..<180).compactMap { day in day % 3 == 0 ? (day, 300 + day * 7) : nil })
+        var normal: [Int: Int] = [:]
+        for day in stride(from: 0, to: 180, by: 3) { normal[day] = 300 + day * 7 }
         var enormous = normal
         enormous[9] = 9_999_999
         return [
@@ -468,14 +467,14 @@ struct GroveBreakUIRenderingTests {
         var recording = idle
         recording.lifecycle = .recordingHandsFree
         recording.isRecording = true
-        recording.recordingStartedAt = Date().addingTimeInterval(-3_541)
+        recording.recordingStartedAt = Date().addingTimeInterval(-1_741)
         cases.append(("recording-long-app", recording, Self.longApp, nil))
         // The header names only a shortcut that works, and says when Steno can't dictate.
         var handsFreeOnly = idle
-        handsFreeOnly.shortcuts = TodayShortcuts(optionHold: false, handsFreeKey: "F18")
+        handsFreeOnly.shortcuts = .handsFree("F18")
         cases.append(("header-hands-free-only", handsFreeOnly, nil, nil))
         var shortcutsOff = idle
-        shortcutsOff.shortcuts = TodayShortcuts(optionHold: false, handsFreeKey: nil)
+        shortcutsOff.shortcuts = .off
         cases.append(("header-shortcuts-off", shortcutsOff, nil, nil))
         var microphoneOff = idle
         microphoneOff.microphoneDenied = true
@@ -500,10 +499,10 @@ struct GroveBreakUIRenderingTests {
         let base = MenuBarSnapshot(entries: entries, canPasteLast: true)
         var states: [(String, MenuBarSnapshot, String?)] = [("ready-option", base, nil)]
         var handsFree = base
-        handsFree.shortcuts = TodayShortcuts(optionHold: false, handsFreeKey: "F18")
+        handsFree.shortcuts = .handsFree("F18")
         states.append(("ready-hands-free-only", handsFree, nil))
         var off = base
-        off.shortcuts = TodayShortcuts(optionHold: false, handsFreeKey: nil)
+        off.shortcuts = .off
         states.append(("ready-shortcuts-off", off, nil))
         var denied = base
         denied.microphoneDenied = true
@@ -536,7 +535,7 @@ struct GroveBreakUIRenderingTests {
 
     @Test("The window's status pill in every state, light and dark")
     func statusPill() async throws {
-        let start = Date().addingTimeInterval(-3_541)
+        let start = Date().addingTimeInterval(-1_741)
         let states: [(String, WindowStatusInputs)] = [
             ("ready", WindowStatusInputs()),
             ("listening", WindowStatusInputs(lifecycle: .recordingHandsFree, recordingStartedAt: start)),
@@ -553,7 +552,7 @@ struct GroveBreakUIRenderingTests {
         for variant in [Variant.light, .dark] {
             let controller = Harness.sampleController(variant)
             for (name, inputs) in states {
-                let view = GroveWindowContent(accent: controller.preferences.appearance.accent, feedback: GroveFeedback()) {
+                let view = GroveWindowContent(color: controller.preferences.appearance.color, feedback: GroveFeedback()) {
                     InlineWindowChrome(tab: .constant(.history), inputs: inputs)
                         .frame(maxHeight: .infinity, alignment: .top)
                 }
@@ -678,7 +677,7 @@ struct GroveBreakUIRenderingTests {
 
     static let islandCases: [IslandCase] = {
         let inserted = OverlayState.result(.inserted(appName: longApp, method: .typed), showsWords: true)
-        let listening = OverlayState.listening(handsFree: true, elapsedSeconds: 3_541)
+        let listening = OverlayState.listening(handsFree: true, elapsedSeconds: 1_741)
         return [
             IslandCase(name: "inserted-long-app", state: .listening(handsFree: false, elapsedSeconds: 4),
                        after: .result(.inserted(appName: longApp, method: .typed), showsWords: false)),
@@ -711,36 +710,33 @@ struct GroveBreakUIRenderingTests {
 
     @Test("The island with long app names and live or inserted words it cannot show in full")
     func island() throws {
-        let display = GroveOverlayRenderingTests.display
-        for notch in [true, false] {
-            for dark in [false, true] {
-                for item in Self.islandCases {
-                    let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
-                    presenter.hostedEvidencePrepareOffscreen()
-                    presenter.hostedEvidenceSetPlacement(notch ? .notch(display: display, notch: display.notch!) : .capsule(display: display))
-                    presenter.appearance = .grove
-                    presenter.updateAppearance(NSAppearance(named: dark ? .darkAqua : .aqua))
-                    presenter.setHostedAccessibilityPreferences(.init(reduceMotion: true, reduceTransparency: false,
-                                                                      increaseContrast: false, preferredBodyPointSize: 13))
-                    presenter.setLiveTranscriptEnabled(item.after == nil)
-                    presenter.setStopAction {}
-                    presenter.onCopyResult = {}
-                    presenter.show(state: item.state, insertedWords: nil)
-                    if !item.stable.isEmpty || !item.tail.isEmpty {
-                        let session = LiveTranscriptionSession(sessionID: UUID(), controllerGeneration: UUID(), runtimeGeneration: 1,
-                                                               runtimeIdentity: .pending)
-                        presenter.updateLiveTranscript(LiveTranscriptionSnapshot(
-                            session: session, stablePrefix: item.stable, revisableTail: item.tail,
-                            lastAcceptedRevision: 1, decodedAudioWatermark: 1_600))
-                        presenter.hostedEvidenceFlushLiveTranscript()
-                    }
-                    if let after = item.after { presenter.show(state: after, insertedWords: item.words) }
-                    let backdrop = dark ? NSColor(white: 0.12, alpha: 1) : NSColor(white: 0.9, alpha: 1)
-                    let data = try #require(presenter.hostedEvidenceRenderCurrentPNG(backdrop: backdrop, scale: 2))
-                    let file = "\(item.name)-\(notch ? "notch" : "capsule")-\(dark ? "dark" : "light").png"
-                    try data.write(to: Self.directory("island").appendingPathComponent(file))
-                    presenter.hide()
+        let display = OverlayRenderingTests.display
+        for dark in [false, true] {
+            for item in Self.islandCases {
+                let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
+                presenter.hostedEvidencePrepareOffscreen()
+                presenter.hostedEvidenceSetDisplay(display)
+                presenter.updateAppearance(NSAppearance(named: dark ? .darkAqua : .aqua))
+                presenter.setHostedAccessibilityPreferences(.init(reduceMotion: true, reduceTransparency: false,
+                                                                  increaseContrast: false, preferredBodyPointSize: 13))
+                presenter.setLiveTranscriptEnabled(item.after == nil)
+                presenter.setStopAction {}
+                presenter.onCopyResult = {}
+                presenter.show(state: item.state, insertedWords: nil)
+                if !item.stable.isEmpty || !item.tail.isEmpty {
+                    let session = LiveTranscriptionSession(sessionID: UUID(), controllerGeneration: UUID(), runtimeGeneration: 1,
+                                                           runtimeIdentity: .pending)
+                    presenter.updateLiveTranscript(LiveTranscriptionSnapshot(
+                        session: session, stablePrefix: item.stable, revisableTail: item.tail,
+                        lastAcceptedRevision: 1, decodedAudioWatermark: 1_600))
+                    presenter.hostedEvidenceFlushLiveTranscript()
                 }
+                if let after = item.after { presenter.show(state: after, insertedWords: item.words) }
+                let backdrop = dark ? NSColor(white: 0.12, alpha: 1) : NSColor(white: 0.9, alpha: 1)
+                let data = try #require(presenter.hostedEvidenceRenderCurrentPNG(backdrop: backdrop, scale: 2))
+                let file = "\(item.name)-\(dark ? "dark" : "light").png"
+                try data.write(to: Self.directory("island").appendingPathComponent(file))
+                presenter.hide()
             }
         }
     }
@@ -749,8 +745,7 @@ struct GroveBreakUIRenderingTests {
     /// fit inside the screen.
     static let smallDisplay = OverlayDisplayDescriptor(
         id: 2, frame: CGRect(x: 0, y: 0, width: 1024, height: 640),
-        visibleFrame: CGRect(x: 0, y: 0, width: 1024, height: 616), isBuiltIn: false, safeAreaTop: 0,
-        auxiliaryTopLeft: nil, auxiliaryTopRight: nil
+        visibleFrame: CGRect(x: 0, y: 0, width: 1024, height: 616), safeAreaTop: 0
     )
 
     @Test("The island as a capsule with every worst case, light, dark and Increase Contrast, staying on screen")
@@ -759,13 +754,12 @@ struct GroveBreakUIRenderingTests {
                                                       ("contrast", false, true, 13), ("contrast-dark", true, true, 13),
                                                       ("large-text", false, false, 20)]
         for (look, dark, contrast, bodySize) in looks {
-            for (displayName, display) in [("display", GroveOverlayRenderingTests.display), ("small-display", Self.smallDisplay)]
+            for (displayName, display) in [("display", OverlayRenderingTests.display), ("small-display", Self.smallDisplay)]
             where displayName == "display" || look == "large-text" {
                 for item in Self.islandCases {
                     let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
                     presenter.hostedEvidencePrepareOffscreen()
-                    presenter.hostedEvidenceSetPlacement(.capsule(display: display))
-                    presenter.appearance = .grove
+                    presenter.hostedEvidenceSetDisplay(display)
                     presenter.updateAppearance(NSAppearance(named: dark ? .darkAqua : .aqua))
                     presenter.setHostedAccessibilityPreferences(.init(reduceMotion: true, reduceTransparency: false,
                                                                       increaseContrast: contrast, preferredBodyPointSize: bodySize))
@@ -783,15 +777,15 @@ struct GroveBreakUIRenderingTests {
                     }
                     if let after = item.after { presenter.show(state: after, insertedWords: item.words) }
                     let label = "\(item.name)/\(look)/\(displayName)"
-                    // The island stays inside its panel, and the panel inside the screen.
-                    let layout = presenter.hostedEvidenceGroveLayout()
-                    let island = try #require(presenter.hostedEvidenceCapsuleFrame(), "\(label)")
-                    #expect(island.minX >= 0 && island.maxX <= layout.panelSize.width, "\(label): \(island) in \(layout.panelSize)")
-                    #expect(display.frame.contains(layout.panelFrame), "\(label): \(layout.panelFrame)")
+                    // The island stays inside its panel, and every piece on screen, here and moved to each corner.
+                    let layout = presenter.hostedEvidenceLayout()
+                    let pieces = layout.frames.values.reduce(layout.pool) { $0.union($1) }
+                    #expect(CGRect(origin: .zero, size: layout.panelSize).contains(pieces), "\(label): \(pieces) in \(layout.panelSize)")
                     let backdrop = dark ? NSColor(white: 0.12, alpha: 1) : NSColor(white: 0.9, alpha: 1)
                     let data = try #require(presenter.hostedEvidenceRenderCurrentPNG(backdrop: backdrop, scale: 2))
                     let file = "\(item.name)-\(look)\(displayName == "display" ? "" : "-small").png"
                     try data.write(to: Self.directory("island-fit").appendingPathComponent(file))
+                    expectPiecesOnScreen(presenter, display, label)
                     presenter.hide()
                 }
             }
@@ -904,12 +898,13 @@ struct GroveBreakUIRulesTests {
                             durationMS: 1, audioURL: nil, insertionStatus: .inserted)
         }
         let eve = entry(DateComponents(year: 2025, month: 12, day: 31, hour: 23, minute: 58))
-        #expect(GroveEntryMeta.whenText(eve, showsDay: true, now: now, calendar: calendar) == "Yesterday, 23:58")
+        let locale = Locale(identifier: "en_GB")
+        #expect(GroveEntryMeta.whenText(eve, showsDay: true, now: now, calendar: calendar, locale: locale) == "Yesterday, 23:58")
         let older = entry(DateComponents(year: 2023, month: 1, day: 1, hour: 14, minute: 0))
-        let text = GroveEntryMeta.whenText(older, showsDay: true, now: now, calendar: calendar)
+        let text = GroveEntryMeta.whenText(older, showsDay: true, now: now, calendar: calendar, locale: locale)
         #expect(text.contains("2023") && text.hasSuffix(", 14:00"))
         let sameYear = entry(DateComponents(year: 2026, month: 1, day: 1, hour: 0, minute: 1))
-        #expect(GroveEntryMeta.whenText(sameYear, showsDay: true, now: now, calendar: calendar) == "00:01")
+        #expect(GroveEntryMeta.whenText(sameYear, showsDay: true, now: now, calendar: calendar, locale: locale) == "00:01")
     }
 
     @Test("An app's share is 100% only when it holds every word")
@@ -918,20 +913,11 @@ struct GroveBreakUIRulesTests {
         #expect(GroveAppWordRows.share(5, of: 5) == "100%")
         #expect(GroveAppWordRows.share(9_850, of: 10_000) == "99%")
     }
-
-    @Test("The window's times are 24-hour whatever the locale")
-    func clock() {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        let date = calendar.date(from: DateComponents(year: 2026, month: 10, day: 8, hour: 17, minute: 5))!
-        #expect(TranscriptMargin.timeText(date, calendar: calendar) == "17:05")
-        #expect(ClockTime.string(date, timeZone: calendar.timeZone) == "17:05")
-    }
 }
 
 /// How it was written on the panel colour, for a render of that section alone.
 private struct GroveHowItWasWrittenSample: View {
-    let model: GroveHowItWasWritten.Model
+    let model: WhatHappenedSummary
     @Environment(\.groveTheme) private var theme
 
     var body: some View {

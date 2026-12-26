@@ -1,11 +1,11 @@
 import Foundation
 
-/// Counts words for display. Text is split at whitespace, and each piece in a script written
+/// Counts words: under a dictation in Today and History, and in Insights. Text is split at whitespace, and each piece in a script written
 /// without spaces between words (Chinese, Japanese, Thai and their neighbours) is split again
 /// with the system's word breaking, so “我们明天开会” counts as three words instead of one. Pieces
 /// in other scripts count as one word each, exactly as a whitespace split does.
 ///
-/// Only for counts people read. Counts kept in the usage ledger have their own rule.
+/// The usage ledger saves the count, so changing this rule changes only dictations made afterwards.
 public enum WordCount {
     public static func count<S: StringProtocol>(_ text: S) -> Int {
         var total = 0

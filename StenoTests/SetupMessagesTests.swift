@@ -51,3 +51,23 @@ func startupWarningSurvivesRuntimeRebuild() async throws {
                  "this check needs a host without a bundled or development runtime")
     #expect(controller.status.hasSuffix("Check Settings \u{2192} Speech Model."))
 }
+
+@MainActor
+@Test("The missing speech model is noticed at launch, and its return when Steno comes to the front")
+func missingModelFollowsTheFile() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("StenoModelCheck-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let controller = makeTestDictationController(hotkey: CountingHotkeyService(), testDirectory: directory)
+    defer { controller.teardown() }
+    let model = directory.appendingPathComponent("ggml-small.en.bin")
+    controller.preferences.dictation.modelPath = model.path
+    await controller.bootstrap()
+    controller.preferences.dictation.modelPath = model.path
+    #expect(await eventuallyOnMain { controller.speechModelIsMissing })
+
+    try Data("model".utf8).write(to: model)
+    controller.refreshSpeechModelAvailability()
+    #expect(await eventuallyOnMain { !controller.speechModelIsMissing })
+}

@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Carbon.HIToolbox
 
 /// Shared state between MacHotkeyMonitor and its CGEventTap C callback.
 /// All access occurs on the main thread (tap is on the main run loop),
@@ -9,10 +10,10 @@ private final class TapContext: @unchecked Sendable {
     var onToggle: (() -> Void)?
     var shortcutFilter = GlobalShortcutFilter(shortcut: nil)
     var onShortcut: (() -> Void)?
-    var machPort: CFMachPort?
-    /// Timestamp of the last tap re-enable, used to debounce rapid
-    /// disable/re-enable cycles that can occur when the system times out the tap.
-    var lastReenableTime: CFAbsoluteTime = 0
+    var escapeFilter = HandsFreeEscapeFilter()
+    var onEscape: (() -> Void)?
+    var onEscapeEnded: (() -> Void)?
+    var onDisabled: (() -> Void)?
 }
 
 /// macOS disables an event tap after a callback timeout or during secure
@@ -20,6 +21,18 @@ private final class TapContext: @unchecked Sendable {
 /// notice, so a re-enable inside the debounce interval is deferred, not dropped.
 enum EventTapReenablePolicy {
     static let minimumInterval: TimeInterval = 0.1
+    /// macOS can refuse the request, for example while a password field has the keyboard. It is
+    /// asked again after half a second, then less and less often.
+    static func retryDelay(afterFailures failures: Int) -> TimeInterval {
+        min(0.5 * pow(2, Double(max(0, failures - 1))), 30)
+    }
+
+    /// macOS accepts an enable request without returning its outcome.
+    static func ensureEnabled(isEnabled: () -> Bool, enable: () -> Void) -> Bool {
+        if isEnabled() { return true }
+        enable()
+        return isEnabled()
+    }
 
     static func delay(now: TimeInterval, lastReenable: TimeInterval) -> TimeInterval {
         max(0, minimumInterval - (now - lastReenable))
@@ -58,12 +71,46 @@ public final class MacHotkeyMonitor: HotkeyService {
     public var pasteLastShortcut: GlobalShortcut? {
         didSet {
             tapContext.shortcutFilter.shortcut = pasteLastShortcut
+            resolveShortcutKey()
             guard hasStarted, pasteLastShortcut != oldValue else { return }
             updateHandsFreeStatus()
         }
     }
+    /// What a key types on the current layout. Replaceable in tests.
+    var typedCharacter: (@MainActor (_ keyCode: UInt16, _ withCommand: Bool) -> String?)? {
+        didSet { resolveShortcutKey() }
+    }
+    private var layoutObserver: NSObjectProtocol?
+
+    /// The shortcut is on the key that types its letter, which moves with the keyboard layout.
+    private func resolveShortcutKey() {
+        guard let pasteLastShortcut else {
+            tapContext.shortcutFilter.layoutKeyCode = nil
+            return
+        }
+        if let typedCharacter {
+            tapContext.shortcutFilter.layoutKeyCode = pasteLastShortcut.keyCode(character: typedCharacter)
+            return
+        }
+        let layout = MacPasteKeyCode.CurrentKeyboardLayout()
+        tapContext.shortcutFilter.layoutKeyCode = pasteLastShortcut.keyCode { layout?.character(for: $0, withCommand: $1) }
+    }
     public var onPasteLastShortcut: (() -> Void)?
     public var onPasteLastShortcutStatusChanged: ((HotkeyRegistrationStatus) -> Void)?
+    /// On while a hands-free recording runs: a plain Escape then calls `onHandsFreeEscape` and is
+    /// kept from every app. The event tap is installed for it even when no key needs one.
+    public var discardsHandsFreeWithEscape: Bool {
+        get { tapContext.escapeFilter.isArmed }
+        set {
+            guard newValue != tapContext.escapeFilter.isArmed else { return }
+            tapContext.escapeFilter.isArmed = newValue
+            guard hasStarted else { return }
+            updateHandsFreeStatus()
+        }
+    }
+    public var onHandsFreeEscape: (() -> Void)?
+    public var onHandsFreeEscapeAvailabilityChanged: ((Bool) -> Void)?
+    private var escapeIsAvailable = false
     private var lastReportedShortcutStatus: HotkeyRegistrationStatus = .disabled
 
     private var optionMonitors: [Any] = []
@@ -77,6 +124,10 @@ public final class MacHotkeyMonitor: HotkeyService {
     private var lastReportedStatus: HotkeyRegistrationStatus?
 
     private var eventTap: CFMachPort?
+    var hasEventTap: Bool { eventTap != nil }
+    private var lastReenableTime: TimeInterval = 0
+    private var tapEnableFailures = 0
+    private var tapRetry: DispatchWorkItem?
     private var runLoopSource: CFRunLoopSource?
     private let tapContext = TapContext()
 
@@ -84,6 +135,8 @@ public final class MacHotkeyMonitor: HotkeyService {
     private let modifierResyncInterval: TimeInterval
     private let currentModifierFlags: @MainActor () -> NSEvent.ModifierFlags
     private let makeEventTap: @MainActor (UnsafeMutableRawPointer) -> CFMachPort?
+    private let isTapEnabled: @MainActor (CFMachPort) -> Bool
+    private let enableTap: @MainActor (CFMachPort) -> Void
 
     /// - Parameters:
     ///   - modifierResyncInterval: how often held modifiers are re-read while
@@ -103,20 +156,39 @@ public final class MacHotkeyMonitor: HotkeyService {
     }
 
     /// `makeEventTap` creates the keyboard event tap, or returns nil when
-    /// macOS refuses it.
+    /// macOS refuses it. The other two read and request its enabled state.
     init(
         optionFlag: NSEvent.ModifierFlags = .option,
         modifierResyncInterval: TimeInterval = 1,
         currentModifierFlags: @escaping @MainActor () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags },
-        makeEventTap: @escaping @MainActor (UnsafeMutableRawPointer) -> CFMachPort?
+        makeEventTap: @escaping @MainActor (UnsafeMutableRawPointer) -> CFMachPort?,
+        isTapEnabled: @escaping @MainActor (CFMachPort) -> Bool = { CGEvent.tapIsEnabled(tap: $0) },
+        enableTap: @escaping @MainActor (CFMachPort) -> Void = { CGEvent.tapEnable(tap: $0, enable: true) }
     ) {
         self.optionFlag = optionFlag
         self.modifierResyncInterval = modifierResyncInterval
         self.currentModifierFlags = currentModifierFlags
         self.makeEventTap = makeEventTap
+        self.isTapEnabled = isTapEnabled
+        self.enableTap = enableTap
         tapContext.filter.keyCode = globalToggleKeyCode
         tapContext.onShortcut = { [weak self] in
             MainActor.assumeIsolated { self?.receivePasteLastShortcut() }
+        }
+        tapContext.onEscape = { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.hasStarted else { return }
+                self.onHandsFreeEscape?()
+            }
+        }
+        tapContext.onEscapeEnded = { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.hasStarted else { return }
+                self.updateHandsFreeStatus()
+            }
+        }
+        tapContext.onDisabled = { [weak self] in
+            MainActor.assumeIsolated { self?.recoverEventTap() }
         }
     }
 
@@ -142,6 +214,12 @@ public final class MacHotkeyMonitor: HotkeyService {
         guard !hasStarted else { return }
         callbackGeneration &+= 1
         hasStarted = true
+        layoutObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.resolveShortcutKey() }
+        }
+        resolveShortcutKey()
         if isOptionPressToTalkEnabled {
             installOptionMonitors()
         }
@@ -151,8 +229,14 @@ public final class MacHotkeyMonitor: HotkeyService {
     public func stop() {
         callbackGeneration &+= 1
         hasStarted = false
+        stopObservingLayout()
         uninstallEventTap()
         uninstallOptionMonitors()
+    }
+
+    private func stopObservingLayout() {
+        if let layoutObserver { DistributedNotificationCenter.default().removeObserver(layoutObserver) }
+        layoutObserver = nil
     }
 
     // MARK: - Option (Press-to-Talk) Monitors
@@ -315,34 +399,60 @@ public final class MacHotkeyMonitor: HotkeyService {
         )
     }
 
-    /// Returns false when macOS refused the tap.
     private func installEventTap() -> Bool {
-        if let eventTap {
-            // Settings saves and runtime rebuilds recover a tap macOS left disabled.
-            if !CGEvent.tapIsEnabled(tap: eventTap) {
-                tapContext.lastReenableTime = CFAbsoluteTimeGetCurrent()
-                CGEvent.tapEnable(tap: eventTap, enable: true)
+        if eventTap == nil {
+            let refcon = Unmanaged.passUnretained(tapContext).toOpaque()
+            guard let tap = makeEventTap(refcon) else { return false }
+            guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+                CFMachPortInvalidate(tap)
+                return false
             }
-            return true
+            eventTap = tap
+            runLoopSource = source
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         }
-
-        let refcon = Unmanaged.passUnretained(tapContext).toOpaque()
-        guard let tap = makeEventTap(refcon) else {
-            return false
+        guard let eventTap else { return false }
+        return EventTapReenablePolicy.ensureEnabled(isEnabled: { isTapEnabled(eventTap) }) {
+            lastReenableTime = ProcessInfo.processInfo.systemUptime
+            enableTap(eventTap)
         }
+    }
 
-        // Keep this assignment immediately after tap creation so callback re-enable
-        // logic can always find the live mach port.
-        eventTap = tap
-        tapContext.machPort = tap
+    /// Leave the callback before checking the new state. A later registration owns its own tap.
+    /// The tap is held strongly: a Mach port aborts the process when a weak reference is formed.
+    private func recoverEventTap() {
+        guard let eventTap else { return }
+        let delay = EventTapReenablePolicy.delay(now: ProcessInfo.processInfo.systemUptime, lastReenable: lastReenableTime)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, eventTap === self.eventTap, self.hasStarted else { return }
+            self.updateHandsFreeStatus()
+        }
+    }
 
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        runLoopSource = source
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        return true
+    /// A tap macOS would not turn on hears nothing, not even that it is still off, so ask again.
+    private func scheduleTapRetry() {
+        guard tapRetry == nil else { return }
+        tapEnableFailures += 1
+        let retry = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.hasStarted else { return }
+                self.tapRetry = nil
+                self.updateHandsFreeStatus()
+            }
+        }
+        tapRetry = retry
+        let delay = EventTapReenablePolicy.retryDelay(afterFailures: tapEnableFailures)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: retry)
+    }
+
+    private func cancelTapRetry() {
+        tapRetry?.cancel()
+        tapRetry = nil
+        tapEnableFailures = 0
     }
 
     private func uninstallEventTap() {
+        cancelTapRetry()
         if let source = runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             runLoopSource = nil
@@ -352,33 +462,38 @@ public final class MacHotkeyMonitor: HotkeyService {
             CFMachPortInvalidate(tap)
             eventTap = nil
         }
-        tapContext.machPort = nil
     }
 
-    /// Installs the event tap while the hands-free key or the Paste Last
-    /// Dictation shortcut needs it, and reports each one's status.
+    /// Installs the event tap while the hands-free key, the Paste Last Dictation shortcut or a
+    /// hands-free recording's Escape needs it, and reports each one's status.
     private func updateHandsFreeStatus() {
-        guard globalToggleKeyCode != nil || pasteLastShortcut != nil else {
+        let escape = tapContext.escapeFilter
+        // A swallowed Escape keeps the tap until its key-up, which no app may see on its own.
+        guard globalToggleKeyCode != nil || pasteLastShortcut != nil || escape.isArmed || escape.isHoldingKey else {
             uninstallEventTap()
             reportStatus(.disabled)
             reportShortcutStatus(.disabled)
+            reportEscapeAvailability(false)
             return
         }
         let installed = installEventTap()
-        if globalToggleKeyCode == nil {
-            reportStatus(.disabled)
-        } else {
-            reportStatus(installed
-                ? .registered
-                : .unavailable(reason: "Accessibility permission required for global hotkey."))
+        if installed {
+            cancelTapRetry()
+        } else if eventTap != nil {
+            scheduleTapRetry()
         }
-        if pasteLastShortcut == nil {
-            reportShortcutStatus(.disabled)
-        } else {
-            reportShortcutStatus(installed
-                ? .registered
-                : .unavailable(reason: "The Paste Last Dictation shortcut needs Accessibility permission."))
+        reportEscapeAvailability(installed && escape.isArmed)
+        func status(for name: String) -> HotkeyRegistrationStatus {
+            installed ? .registered : .unavailable(reason: "\(name) unavailable. In Settings › Permissions, choose Check Again.")
         }
+        reportStatus(globalToggleKeyCode == nil ? .disabled : status(for: "Hands-free key"))
+        reportShortcutStatus(pasteLastShortcut == nil ? .disabled : status(for: "Paste Last Dictation"))
+    }
+
+    private func reportEscapeAvailability(_ isAvailable: Bool) {
+        guard isAvailable != escapeIsAvailable else { return }
+        escapeIsAvailable = isAvailable
+        onHandsFreeEscapeAvailabilityChanged?(isAvailable)
     }
 
     private func reportShortcutStatus(_ status: HotkeyRegistrationStatus) {
@@ -399,14 +514,15 @@ public final class MacHotkeyMonitor: HotkeyService {
 
     /// C-compatible callback for the CGEventTap. Runs on the main thread
     /// (tap is installed on the main run loop). Accesses TapContext via userInfo
-    /// to avoid @MainActor isolation issues.
-    private static let eventTapCallback: CGEventTapCallBack = { _, type, event, userInfo in
+    /// to avoid @MainActor isolation issues. Internal so tests can deliver
+    /// the notice macOS sends when it disables the tap.
+    static let eventTapCallback: CGEventTapCallBack = { _, type, event, userInfo in
         // Re-enable tap if macOS disabled it due to timeout or user input,
         // with a debounce to avoid rapid re-enable cycling.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let userInfo {
                 let ctx = Unmanaged<TapContext>.fromOpaque(userInfo).takeUnretainedValue()
-                reenableTap(ctx)
+                ctx.onDisabled?()
             }
             return Unmanaged.passUnretained(event)
         }
@@ -440,6 +556,17 @@ public final class MacHotkeyMonitor: HotkeyService {
             return nil
         }
 
+        let escapeDecision = ctx.escapeFilter.handle(filterEvent)
+        if escapeDecision.discard {
+            DispatchQueue.main.async { ctx.onEscape?() }
+        }
+        if escapeDecision.ended {
+            DispatchQueue.main.async { ctx.onEscapeEnded?() }
+        }
+        if escapeDecision.swallow {
+            return nil
+        }
+
         let shortcutDecision = ctx.shortcutFilter.handle(type == .keyDown
             ? .keyDown(
                 keyCode: keyCode,
@@ -462,30 +589,18 @@ public final class MacHotkeyMonitor: HotkeyService {
         return modifiers
     }
 
-    private static func reenableTap(_ ctx: TapContext) {
-        guard let machPort = ctx.machPort else { return }
-        let now = CFAbsoluteTimeGetCurrent()
-        let delay = EventTapReenablePolicy.delay(now: now, lastReenable: ctx.lastReenableTime)
-        guard delay > 0 else {
-            ctx.lastReenableTime = now
-            CGEvent.tapEnable(tap: machPort, enable: true)
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            guard let machPort = ctx.machPort, !CGEvent.tapIsEnabled(tap: machPort) else { return }
-            ctx.lastReenableTime = CFAbsoluteTimeGetCurrent()
-            CGEvent.tapEnable(tap: machPort, enable: true)
-        }
-    }
-
     deinit {
         MainActor.assumeIsolated {
+            stopObservingLayout()
             uninstallEventTap()
             uninstallOptionMonitors()
             // Clear callback state defensively after uninstall.
-            tapContext.machPort = nil
+            tapContext.onDisabled = nil
             tapContext.onToggle = nil
             tapContext.onShortcut = nil
+            tapContext.onEscape = nil
+            tapContext.onEscapeEnded = nil
+            tapContext.escapeFilter.isArmed = false
             tapContext.filter.keyCode = nil
             tapContext.shortcutFilter.shortcut = nil
         }

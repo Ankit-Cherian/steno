@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 import Testing
 @testable import Steno
-import StenoKit
+@testable import StenoKit
 
 @MainActor
 @Test("A transcript inserted before History fails is reported as inserted and stays copyable")
@@ -28,7 +28,7 @@ func historyFailureAfterInsertionIsNotATranscriptionFailure() async throws {
     controller.pressToTalkStop()
     #expect(await waitForStorageRecoveryCondition { controller.storageNotice != nil })
 
-    #expect(controller.status.hasPrefix("Transcript inserted."))
+    #expect(controller.status.hasPrefix("Transcript typed."))
     #expect(controller.status.contains("couldn't be saved to History"))
     #expect(!controller.status.contains("Transcription failed"))
     #expect(controller.lastError.isEmpty)
@@ -39,8 +39,10 @@ func historyFailureAfterInsertionIsNotATranscriptionFailure() async throws {
 }
 
 @MainActor
-@Test("A pasted transcript whose History save fails is described as pasted")
-func historyFailureAfterPasteSaysPasted() async throws {
+@Test("A failed History save preserves the clipboard outcome and one recoverable copy", arguments: [
+    (true, "Paste sent."), (false, "Not pasted. Clipboard changed.")
+])
+func historyFailureAfterClipboardDelivery(sent: Bool, notice: String) async throws {
     let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("StenoStorageRecoveryTests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -50,10 +52,14 @@ func historyFailureAfterPasteSaysPasted() async throws {
         status: .copiedOnly,
         method: .clipboardPaste,
         insertedText: "Meeting notes are ready",
-        pasteAttempted: true
+        pasteAttempted: sent ? true : nil,
+        copyReason: sent ? nil : .clipboardChanged
     ))
+    let overlay = WaveformOverlayPresenter(observeAccessibilityChanges: false)
+    overlay.hostedEvidencePrepareOffscreen()
     let controller = makeTestDictationController(
         hotkey: StorageRecoveryTestHotkeyService(),
+        overlay: overlay,
         coordinator: coordinator,
         historyStore: HistoryStore(
             storageURL: directory.appendingPathComponent("history.json")
@@ -66,11 +72,17 @@ func historyFailureAfterPasteSaysPasted() async throws {
     controller.pressToTalkStop()
     #expect(await waitForStorageRecoveryCondition { controller.storageNotice != nil })
 
-    #expect(controller.status.hasPrefix("Transcript pasted."))
-    #expect(controller.storageNotice?.message == "This transcript was pasted but couldn't be saved to History.")
+    #expect(controller.status == "\(notice) It couldn't be saved to History.")
+    #expect(controller.storageNotice?.message == controller.status)
     #expect(controller.storageNotice?.recoverableText == "Meeting notes are ready")
     #expect(await coordinator.completionCount == 1)
     #expect(await waitForStorageRecoveryCondition { controller.recordingLifecycleState == .idle })
+    #expect(controller.recentEntries.isEmpty)
+    controller.pasteLastDictation()
+    #expect(await waitForStorageRecoveryCondition { controller.status == "Last dictation couldn't be inserted." })
+    #expect(overlay.hostedEvidenceRequestedStates().last == .result(.failed(savedInHistory: false), showsWords: true))
+    #expect(controller.storageNotice?.recoverableText == "Meeting notes are ready")
+    #expect(await coordinator.completionCount == 1)
 }
 
 private actor HistoryFailureCoordinator: DictationSessionCoordinating {

@@ -640,3 +640,12 @@ final class StepRecorder: @unchecked Sendable {
     func record(_ step: DictationStep) { lock.withLock { steps.append(step) } }
     var all: [DictationStep] { lock.withLock { steps } }
 }
+
+@Test("A malformed token probability cannot become a plausible average")
+func invalidProbabilityIsUnknown() throws {
+    let payload = Data(#"{"transcription":[{"text":"test","tokens":[{"p":0.8},{"p":-0.2}]}]}"#.utf8)
+    let raw = try #require(WhisperTranscriptDecoder.decodeRichJSON(payload))
+    #expect(raw.text == "test")
+    #expect(raw.segments.first?.confidence == nil)
+    #expect(raw.avgConfidence == nil)
+}

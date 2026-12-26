@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -684,12 +685,45 @@ struct TokenView {
 struct SegmentView {
     int64_t processed_start = 0;
     int64_t processed_end = 0;
+    // The stretch of prepared audio this text was decoded from, in centiseconds.
+    // Unset (-1) when the segment can't be placed in a decoded window.
+    int64_t window_start = -1;
+    int64_t window_end = -1;
+    // The first words heard in the window when speech at its start is missing
+    // from the text.
+    std::vector<std::string> skipped_opening;
     std::string text;
     std::vector<TokenView> tokens;
 };
 
+// One decoded window is 30 s of audio. Without timestamps whisper.cpp completes
+// each window as a single segment whose end time is the window start plus that
+// fixed span, which locates the window the segment came from.
+constexpr int64_t kWindowCentiseconds = 100 * WHISPER_CHUNK_SIZE;
+constexpr int kSamplesPerCentisecond = WHISPER_SAMPLE_RATE / 100;
+// whisper.cpp stops when no more than this much audio is left.
+constexpr int64_t kMinimumSeekStep = 10;
+// whisper.cpp's default limit (max_initial_ts) on the first timestamp of a window.
+constexpr int64_t kMaximumTextDelay = 100;
+// The most audio that may lie between the end of one window's text and the next
+// window, or the end of the recording, before it is decoded by itself.
+constexpr int64_t kMaximumUnwrittenAudio = 100;
+
+int64_t window_limit_for(size_t sample_count) {
+    return static_cast<int64_t>(sample_count) / kSamplesPerCentisecond;
+}
+
+// Without timestamps whisper.cpp advances a whole window even when the decoder
+// stopped early, and the speech it had not written is lost. With them it
+// resumes where the text stopped. A recording that fits one window has nothing
+// to resume, so it keeps the plain decode.
+bool needs_timestamps(size_t sample_count) {
+    return window_limit_for(sample_count) > kWindowCentiseconds + kMinimumSeekStep;
+}
+
 std::vector<SegmentView> collect_segments(whisper_context * context, whisper_state * state) {
     std::vector<SegmentView> segments;
+    const whisper_token first_timestamp = whisper_token_beg(context);
     const int segment_count = whisper_full_n_segments_from_state(state);
     segments.reserve(static_cast<size_t>(std::max(segment_count, 0)));
     for (int segment_index = 0; segment_index < segment_count; ++segment_index) {
@@ -708,6 +742,10 @@ std::vector<SegmentView> collect_segments(whisper_context * context, whisper_sta
                 segment_index,
                 token_index
             );
+            // A timestamp is not text and must not count towards confidence.
+            if (token.id >= first_timestamp) {
+                continue;
+            }
             TokenView view;
             const char * token_text = whisper_token_to_str(context, token.id);
             if (token_text != nullptr) {
@@ -722,6 +760,197 @@ std::vector<SegmentView> collect_segments(whisper_context * context, whisper_sta
         segments.push_back(std::move(segment));
     }
     return segments;
+}
+
+void locate_fixed_windows(std::vector<SegmentView> & segments, int64_t window_limit) {
+    for (SegmentView & segment : segments) {
+        const int64_t start = segment.processed_end - kWindowCentiseconds;
+        if (start >= 0 && (start % kWindowCentiseconds) == 0 && start < window_limit) {
+            segment.window_start = start;
+            segment.window_end = start + kWindowCentiseconds;
+        }
+    }
+}
+
+// Whether the window that `state` still holds encoded starts with speech its
+// text doesn't have. Decodes the first few words again with no text in front of
+// the audio, which is what makes the decoder skip them. The audio is encoded
+// already, and most windows agree within a few tokens. The end of the text is
+// never an answer: a window can start on the last words of the sentence before,
+// and its own text shows that more speech follows.
+bool window_skips_opening(
+    whisper_context * context,
+    whisper_state * state,
+    const whisper_full_params & parameters,
+    const std::vector<std::string> & window,
+    const std::vector<std::string> & previous,
+    std::vector<std::string> & heard
+) {
+    heard.clear();
+    if (window.empty() || std::any_of(window.begin(), window.end(), steno::runs_words_together)) {
+        return false;
+    }
+    std::vector<whisper_token> tokens{whisper_token_sot(context)};
+    if (whisper_is_multilingual(context) != 0) {
+        const int language = std::strcmp(parameters.language, "auto") == 0
+            ? whisper_full_lang_id_from_state(state)
+            : whisper_lang_id(parameters.language);
+        if (language < 0) {
+            return false;
+        }
+        tokens.push_back(whisper_token_lang(context, language));
+        tokens.push_back(whisper_token_transcribe(context));
+    }
+    tokens.push_back(whisper_token_not(context));
+
+    const int end_of_text = whisper_token_eot(context);
+    const size_t vocabulary_size = static_cast<size_t>(whisper_n_vocab(context));
+    int past = 0;
+    int decoded = 0;
+    std::string text;
+    while (decoded < steno::kMaximumOpeningTokens) {
+        if (parameters.abort_callback != nullptr
+            && parameters.abort_callback(parameters.abort_callback_user_data)) {
+            return false;
+        }
+        if (whisper_decode_with_state(
+                context, state, tokens.data(), static_cast<int>(tokens.size()), past, parameters.n_threads
+            ) != 0) {
+            return false;
+        }
+        const float * row = whisper_get_logits_from_state(state) + (tokens.size() - 1) * vocabulary_size;
+        past += static_cast<int>(tokens.size());
+        const int next = static_cast<int>(std::max_element(row, row + end_of_text) - row);
+        ++decoded;
+        text += whisper_token_to_str(context, next);
+        heard = steno::comparison_words(text);
+        // The last word may still be growing.
+        if (!heard.empty()) {
+            heard.pop_back();
+        }
+        if (steno::locate_opening(heard, window).found) {
+            break;
+        }
+        tokens.assign(1, next);
+    }
+    // "[silence]" and the like describe a sound.
+    return text.find_first_of("[(") == std::string::npos && steno::skips_opening(heard, window, previous);
+}
+
+// What decode_windows learns while whisper.cpp decodes a long recording.
+struct TimedWindows {
+    const whisper_full_params * parameters = nullptr;
+    // The number of segments that existed when each window began.
+    std::vector<int> first_segments;
+    std::vector<std::vector<std::string>> skipped_openings;
+    std::vector<std::string> previous;
+
+    // Checks the window decoded last, which `state` still holds encoded.
+    void finish_window(whisper_context * context, whisper_state * state) {
+        if (skipped_openings.size() == first_segments.size()) {
+            return;
+        }
+        std::string text;
+        const int count = whisper_full_n_segments_from_state(state);
+        for (int index = first_segments.back(); index < count; ++index) {
+            const char * part = whisper_full_get_segment_text_from_state(state, index);
+            text += part == nullptr ? "" : part;
+        }
+        std::vector<std::string> words = steno::comparison_words(text);
+        std::vector<std::string> heard;
+        if (!window_skips_opening(context, state, *parameters, words, previous, heard)) {
+            heard.clear();
+        }
+        skipped_openings.push_back(std::move(heard));
+        previous = std::move(words);
+    }
+};
+
+// A decode with timestamps splits each window into several segments and starts
+// the next window where the last one's text ended. The checks below judge whole
+// windows, so join the segments of each window.
+std::vector<SegmentView> join_timed_windows(
+    whisper_context * context,
+    whisper_state * state,
+    const TimedWindows & timed,
+    int64_t window_limit
+) {
+    const std::vector<int> & first_segments = timed.first_segments;
+    std::vector<SegmentView> parts = collect_segments(context, state);
+    std::vector<SegmentView> windows;
+    for (size_t index = 0; index < first_segments.size(); ++index) {
+        const size_t first = static_cast<size_t>(first_segments[index]);
+        const size_t last = index + 1 < first_segments.size()
+            ? static_cast<size_t>(first_segments[index + 1])
+            : parts.size();
+        if (first >= last || last > parts.size()) {
+            continue;
+        }
+        SegmentView window = std::move(parts[first]);
+        window.skipped_opening = timed.skipped_openings[index];
+        // whisper.cpp doesn't report where a window began, only where its text
+        // starts, which is at most kMaximumTextDelay later. The window itself
+        // began where the one before it stopped: at the end of its text, or a
+        // whole window on.
+        window.window_start = window.processed_start;
+        int64_t reached = 0;
+        if (!windows.empty()) {
+            const SegmentView & previous = windows.back();
+            reached = window.processed_start - previous.window_start >= kWindowCentiseconds
+                ? previous.window_end
+                : previous.processed_end;
+        }
+        const int64_t delay = window.processed_start - reached;
+        if (delay >= 0 && delay <= kMaximumTextDelay) {
+            window.window_start = reached;
+        }
+        window.window_end = std::min(window.window_start + kWindowCentiseconds, window_limit);
+        for (size_t part = first + 1; part < last; ++part) {
+            window.processed_end = parts[part].processed_end;
+            window.text += parts[part].text;
+            std::move(parts[part].tokens.begin(), parts[part].tokens.end(), std::back_inserter(window.tokens));
+        }
+        if (!windows.empty()) {
+            windows.back().window_end = std::min(windows.back().window_end, window.window_start);
+        }
+        windows.push_back(std::move(window));
+    }
+    return windows;
+}
+
+// Decodes prepared audio into one segment per decoded window.
+bool decode_windows(
+    whisper_context * context,
+    whisper_state * state,
+    whisper_full_params parameters,
+    const float * samples,
+    size_t sample_count,
+    std::vector<SegmentView> & segments
+) {
+    TimedWindows timed;
+    timed.parameters = &parameters;
+    parameters.no_timestamps = !needs_timestamps(sample_count);
+    if (!parameters.no_timestamps) {
+        parameters.encoder_begin_callback = [](whisper_context * active, whisper_state * window, void * user_data) {
+            TimedWindows & windows = *static_cast<TimedWindows *>(user_data);
+            windows.finish_window(active, window);
+            windows.first_segments.push_back(whisper_full_n_segments_from_state(window));
+            return true;
+        };
+        parameters.encoder_begin_callback_user_data = &timed;
+    }
+    if (whisper_full_with_state(context, state, parameters, samples, static_cast<int>(sample_count)) != 0) {
+        return false;
+    }
+    const int64_t window_limit = window_limit_for(sample_count);
+    if (parameters.no_timestamps) {
+        segments = collect_segments(context, state);
+        locate_fixed_windows(segments, window_limit);
+    } else {
+        timed.finish_window(context, state);
+        segments = join_timed_windows(context, state, timed, window_limit);
+    }
+    return true;
 }
 
 // The acoustic support of one scored hypothesis, as reported in the rich
@@ -897,7 +1126,7 @@ bool prepare_vad_audio(
         return false;
     }
 
-    const int segment_count = whisper_vad_segments_n_segments(segments.get());
+    int segment_count = whisper_vad_segments_n_segments(segments.get());
     if (segment_count == 0) {
         prepared.samples.clear();
         prepared.time_mapping.clear();
@@ -916,6 +1145,35 @@ bool prepare_vad_audio(
             static_cast<int64_t>(whisper_vad_segments_get_segment_t0(segments.get(), index)),
             static_cast<int64_t>(whisper_vad_segments_get_segment_t1(segments.get(), index)),
         });
+    }
+
+    // An opening word before a short pause can be under the speech limit. The
+    // limit alone still decides whether a recording holds speech; once it does,
+    // also keep one shorter stretch that ends up to 300 ms before that speech.
+    constexpr int opening_speech_ms = 100;
+    if (parameters.min_speech_duration_ms > opening_speech_ms) {
+        const int64_t reach = (300 - 2 * parameters.speech_pad_ms) / 10;
+        whisper_vad_params opening_parameters = parameters;
+        opening_parameters.min_speech_duration_ms = opening_speech_ms;
+        std::unique_ptr<whisper_vad_segments, decltype(&whisper_vad_free_segments)> shorter(
+            whisper_vad_segments_from_probs(vad_context, opening_parameters),
+            &whisper_vad_free_segments
+        );
+        const int64_t speech_start = detected.front().start;
+        for (int index = shorter ? whisper_vad_segments_n_segments(shorter.get()) - 1 : -1; index >= 0; --index) {
+            const auto start = static_cast<int64_t>(whisper_vad_segments_get_segment_t0(shorter.get(), index));
+            const auto end = static_cast<int64_t>(whisper_vad_segments_get_segment_t1(shorter.get(), index));
+            if (start >= speech_start) {
+                continue;
+            }
+            if (end >= speech_start) {
+                detected.front().start = start;
+            } else if (speech_start - end <= reach) {
+                detected.insert(detected.begin(), {start, end});
+            }
+            break;
+        }
+        segment_count = static_cast<int>(detected.size());
     }
 
     const int sample_count = static_cast<int>(input.size());
@@ -1018,42 +1276,20 @@ bool prepare_vad_audio(
     return true;
 }
 
-// One decoded window is 30 s of audio. With timestamps disabled whisper.cpp
-// completes each window as a single segment whose end time is the window start
-// plus that fixed span, which locates the window the segment came from.
-constexpr int64_t kWindowCentiseconds = 100 * WHISPER_CHUNK_SIZE;
-constexpr int kSamplesPerCentisecond = WHISPER_SAMPLE_RATE / 100;
 bool verification_reencodes_every_window() {
     const char * value = std::getenv("STENO_RUNTIME_VERIFICATION_REENCODE");
     return value != nullptr && std::strcmp(value, "1") == 0;
 }
 
-bool window_seek_for_segment(
-    const SegmentView & segment,
-    int64_t window_limit,
-    int64_t & seek
-) {
-    const int64_t candidate = segment.processed_end - kWindowCentiseconds;
-    if (candidate < 0 || (candidate % kWindowCentiseconds) != 0 || candidate >= window_limit) {
-        return false;
-    }
-    seek = candidate;
-    return true;
-}
-
-const SegmentView * segment_for_seek(
-    const std::vector<SegmentView> & segments,
-    int64_t window_limit,
-    int64_t seek
-) {
+const SegmentView * segment_for_seek(const std::vector<SegmentView> & segments, int64_t seek) {
     for (const SegmentView & segment : segments) {
-        int64_t candidate = 0;
-        if (window_seek_for_segment(segment, window_limit, candidate) && candidate == seek) {
+        if (segment.window_start == seek) {
             return &segment;
         }
     }
     return nullptr;
 }
+
 // Reject prompt-conditioned windows that the audio does not support.
 //
 // The prompted result is produced by the unchanged decode path. Verification
@@ -1087,10 +1323,10 @@ bool verify_prompted_segments(
         return true;
     }
 
-    const int64_t window_limit = static_cast<int64_t>(samples.size()) / kSamplesPerCentisecond;
     struct Pending {
         size_t segment_index = 0;
         int64_t seek = 0;
+        int64_t end = 0;
         size_t window_index = 0;
         steno::SupportScores prompted;
         bool scored = false;
@@ -1098,14 +1334,14 @@ bool verify_prompted_segments(
     };
     std::vector<Pending> pending;
     for (size_t index = 0; index < segments.size(); ++index) {
-        int64_t seek = 0;
-        if (!window_seek_for_segment(segments[index], window_limit, seek)) {
+        if (segments[index].window_start < 0) {
             continue;
         }
         if (steno::triggers_verification(segments[index].text, labels, terms)) {
             Pending entry;
             entry.segment_index = index;
-            entry.seek = seek;
+            entry.seek = segments[index].window_start;
+            entry.end = segments[index].window_end;
             pending.push_back(entry);
         }
     }
@@ -1118,7 +1354,8 @@ bool verify_prompted_segments(
     // produced a segment. The cross-attention state it leaves behind therefore
     // belongs to the last such window, which is derived from the mel length
     // rather than from the segments (a trailing window can emit no text).
-    constexpr int64_t kMinimumSeekStep = 10;
+    // Timed windows have no fixed spacing, so those are always encoded again.
+    const bool timed_windows = !is_preview && needs_timestamps(samples.size());
     const int64_t mel_length = whisper_n_len_from_state(prompted_state);
     int64_t last_encoded_seek = -1;
     if (mel_length > kMinimumSeekStep) {
@@ -1143,7 +1380,7 @@ bool verify_prompted_segments(
 
     // whisper_full_with_state leaves the cross-attention state at the last
     // window it decoded, so a single-window result needs no re-encoding.
-    bool encoder_positioned = !forces_reencode && last_encoded_seek >= 0;
+    bool encoder_positioned = !forces_reencode && !timed_windows && last_encoded_seek >= 0;
     int64_t encoded_seek = last_encoded_seek;
     const auto ensure_encoded = [&](int64_t seek) {
         if (encoder_positioned && encoded_seek == seek) {
@@ -1175,7 +1412,8 @@ bool verify_prompted_segments(
                 text,
                 labels,
                 terms,
-                scores
+                scores,
+                abort_requested
             );
     };
 
@@ -1215,24 +1453,66 @@ bool verify_prompted_segments(
         return false;
     }
 
-    whisper_full_params prompt_free_parameters = prompted_parameters;
-    prompt_free_parameters.initial_prompt = nullptr;
-    std::unique_ptr<whisper_state, decltype(&whisper_free_state)> prompt_free_state(
-        whisper_init_state(context),
-        &whisper_free_state
-    );
-    if (prompt_free_state == nullptr
-        || whisper_full_with_state(
-            context,
-            prompt_free_state.get(),
-            prompt_free_parameters,
-            samples.data(),
-            static_cast<int>(samples.size())
-        ) != 0) {
-        return false;
+    // Decodes the same audio with another prompt. Fixed windows line up between
+    // decodes, so one decode of the recording serves them all. Timed windows
+    // don't, so each is decoded by itself from its own audio.
+    const auto decode_alternative = [&](
+        const char * prompt,
+        const Pending & entry,
+        std::vector<SegmentView> & alternatives
+    ) {
+        whisper_full_params alternative_parameters = prompted_parameters;
+        alternative_parameters.initial_prompt = prompt;
+        alternative_parameters.no_timestamps = true;
+        const size_t start = timed_windows ? static_cast<size_t>(entry.seek) * kSamplesPerCentisecond : 0;
+        const size_t end = timed_windows
+            ? std::min(samples.size(), static_cast<size_t>(entry.end) * kSamplesPerCentisecond)
+            : samples.size();
+        std::unique_ptr<whisper_state, decltype(&whisper_free_state)> alternative_state(
+            whisper_init_state(context),
+            &whisper_free_state
+        );
+        if (start >= end || alternative_state == nullptr
+            || whisper_full_with_state(
+                context,
+                alternative_state.get(),
+                alternative_parameters,
+                samples.data() + start,
+                static_cast<int>(end - start)
+            ) != 0) {
+            return false;
+        }
+        std::vector<SegmentView> decoded = collect_segments(context, alternative_state.get());
+        if (!timed_windows) {
+            locate_fixed_windows(decoded, window_limit_for(samples.size()));
+            alternatives = std::move(decoded);
+            return true;
+        }
+        // The window's audio fits one window, so it decodes to at most one segment.
+        if (!decoded.empty()) {
+            SegmentView alternative = std::move(decoded.front());
+            alternative.window_start = entry.seek;
+            alternative.window_end = entry.end;
+            alternative.processed_start = entry.seek;
+            alternative.processed_end = entry.end;
+            for (TokenView & token : alternative.tokens) {
+                token.start += token.start >= 0 ? entry.seek : 0;
+                token.end += token.end >= 0 ? entry.seek : 0;
+            }
+            alternatives.push_back(std::move(alternative));
+        }
+        return true;
+    };
+
+    std::vector<SegmentView> prompt_free;
+    for (const Pending & entry : pending) {
+        if (entry.needs_prompt_free && !decode_alternative(nullptr, entry, prompt_free)) {
+            return false;
+        }
+        if (entry.needs_prompt_free && !timed_windows) {
+            break;
+        }
     }
-    const std::vector<SegmentView> prompt_free = collect_segments(context, prompt_free_state.get());
-    prompt_free_state.reset();
 
     std::vector<SegmentView> vocabulary_segments;
     bool vocabulary_decoded = false;
@@ -1243,7 +1523,7 @@ bool verify_prompted_segments(
             continue;
         }
         WindowVerification & window = report.windows[entry.window_index];
-        const SegmentView * alternative = segment_for_seek(prompt_free, window_limit, entry.seek);
+        const SegmentView * alternative = segment_for_seek(prompt_free, entry.seek);
         const std::string alternative_text = alternative == nullptr ? std::string() : alternative->text;
         const std::vector<std::string> prompt_free_words =
             steno::alphabetic_words(alternative_text, labels, terms);
@@ -1256,33 +1536,15 @@ bool verify_prompted_segments(
         }
 
         if (steno::attempts_vocabulary_retry(is_preview, !request.vocabulary_prompt.empty())) {
-            if (!vocabulary_decoded) {
+            if (timed_windows || !vocabulary_decoded) {
                 vocabulary_decoded = true;
                 if (abort_requested == nullptr
                     || !abort_requested->load(std::memory_order_relaxed)) {
-                    whisper_full_params vocabulary_parameters = prompted_parameters;
-                    vocabulary_parameters.initial_prompt = request.vocabulary_prompt.c_str();
-                    std::unique_ptr<whisper_state, decltype(&whisper_free_state)> vocabulary_state(
-                        whisper_init_state(context),
-                        &whisper_free_state
-                    );
-                    if (vocabulary_state != nullptr
-                        && whisper_full_with_state(
-                            context,
-                            vocabulary_state.get(),
-                            vocabulary_parameters,
-                            samples.data(),
-                            static_cast<int>(samples.size())
-                        ) == 0) {
-                        vocabulary_segments = collect_segments(context, vocabulary_state.get());
-                    }
+                    // A retry that fails leaves the other alternatives in place.
+                    (void) decode_alternative(request.vocabulary_prompt.c_str(), entry, vocabulary_segments);
                 }
             }
-            const SegmentView * retried = segment_for_seek(
-                vocabulary_segments,
-                window_limit,
-                entry.seek
-            );
+            const SegmentView * retried = segment_for_seek(vocabulary_segments, entry.seek);
             // A retry that spells the rejected window's words carries the
             // same verdict and is not rescored.
             if (retried != nullptr && !retried->text.empty()
@@ -1311,6 +1573,16 @@ bool verify_prompted_segments(
                 window.prompt_free = summarize_support(alternative_scores);
                 prompt_free_supported = steno::replacement_supported(alternative_scores, prompt_free_words);
             }
+        }
+        // Counting words needs text with spaces. A preview is replaced soon
+        // anyway, so nothing extra is let through there.
+        if (!prompt_free_supported && !is_preview
+            && !steno::runs_words_together(alternative_text)
+            && !steno::runs_words_together(segments[entry.segment_index].text)
+            && steno::stands_without_prompt_free(entry.prompted, prompt_free_words)) {
+            window.decision = "accepted";
+            window.tier = 1;
+            continue;
         }
         if (!prompt_free_supported || (is_preview && !steno::kPreviewSubstitutesPromptFreeText)) {
             window.decision = "dropped";
@@ -1361,6 +1633,311 @@ std::string recovery_context(const std::string & text) {
     return text.substr(start);
 }
 
+// Decodes one stretch of the prepared audio on its own and appends its text and
+// tokens, timed from the start of the recording.
+bool decode_span(
+    whisper_context * context,
+    whisper_state * state,
+    const whisper_full_params & parameters,
+    const std::vector<float> & samples,
+    size_t start,
+    size_t end,
+    std::string & text,
+    std::vector<TokenView> & tokens
+) {
+    if (whisper_full_with_state(
+            context, state, parameters, samples.data() + start, static_cast<int>(end - start)
+        ) != 0) {
+        return false;
+    }
+    const int64_t offset = static_cast<int64_t>(start / kSamplesPerCentisecond);
+    for (SegmentView & part : collect_segments(context, state)) {
+        text += part.text;
+        for (TokenView & token : part.tokens) {
+            if (token.start >= 0) {
+                token.start += offset;
+            }
+            if (token.end >= 0) {
+                token.end += offset;
+            }
+            tokens.push_back(std::move(token));
+        }
+    }
+    return true;
+}
+
+// Drops the end-of-text token, which has a name but is not part of the text.
+void drop_special_tokens(whisper_context * context, std::vector<TokenView> & tokens) {
+    tokens.erase(
+        std::remove_if(tokens.begin(), tokens.end(), [&](const TokenView & token) {
+            return token.id >= whisper_token_eot(context);
+        }),
+        tokens.end()
+    );
+}
+
+// How much better the audio `state` holds encoded explains the text than
+// silence does. The decoder is sure of itself when it writes "Thanks for
+// watching!" on a quiet stretch, so its own confidence can't tell invented text
+// from speech, but silence explains such text just as well. Returns false when
+// the text can't be scored.
+bool score_against_silence(
+    whisper_context * context,
+    whisper_state * state,
+    const whisper_full_params & parameters,
+    std::atomic<bool> * abort_requested,
+    const std::string & text,
+    steno::SupportScores & scores
+) {
+    // The first use encodes the silence, which takes as long as a window.
+    const auto cancelled = [&] {
+        return abort_requested != nullptr && abort_requested->load(std::memory_order_relaxed);
+    };
+    whisper_state * silent = cancelled() ? nullptr : g_silent_reference.state_for(context, parameters.n_threads);
+    const int language = std::strcmp(parameters.language, "auto") == 0
+        ? whisper_full_lang_id_from_state(state)
+        : whisper_lang_id(parameters.language);
+    return silent != nullptr && !cancelled()
+        && steno::score_hypothesis_support(
+            context, state, silent, language, parameters.n_threads, steno::blank_token_id(context), text, {}, {},
+            scores, abort_requested);
+}
+
+// Whether words may be added to a recording: the audio must support them as
+// well as it must support any replacement text.
+bool may_add(
+    whisper_context * context,
+    whisper_state * state,
+    const whisper_full_params & parameters,
+    std::atomic<bool> * abort_requested,
+    const std::string & text
+) {
+    steno::SupportScores scores;
+    return score_against_silence(context, state, parameters, abort_requested, text, scores)
+        && scores.other_word_tokens > 0 && steno::replacement_supported(scores, {});
+}
+
+// The number of tokens before the word at `position`.
+size_t tokens_before_word(const std::vector<TokenView> & tokens, size_t position) {
+    std::string text;
+    for (size_t index = 0; index < tokens.size(); ++index) {
+        text += tokens[index].text;
+        if (steno::comparison_words(text).size() > position) {
+            return index;
+        }
+    }
+    return tokens.size();
+}
+
+// Gives text that skipped its opening the words a new decode of the same audio
+// found. The words before the text's own opening are put in front of it, and
+// the text keeps every word it had. When the new decode doesn't reach that
+// opening, it replaces the text only if the text after it holds the rest, or
+// goes in front of the text if they share no speech. `confirmation` is another
+// decode of the same audio, or empty. `supported` judges the new words last.
+template <typename Supported>
+bool restore_opening(
+    whisper_context * context,
+    std::string & text,
+    std::vector<TokenView> & tokens,
+    std::vector<TokenView> recovered,
+    const std::vector<std::string> & previous,
+    const std::vector<std::string> & following,
+    const std::vector<std::string> & confirmation,
+    const Supported & supported
+) {
+    drop_special_tokens(context, recovered);
+    const auto joined = [](const std::vector<TokenView> & parts) {
+        std::string whole;
+        for (const TokenView & part : parts) {
+            whole += part.text;
+        }
+        return whole;
+    };
+    const std::vector<std::string> original = steno::comparison_words(text);
+    // The audio can start on the last words of the text before it.
+    const size_t repeated = steno::repeated_start(steno::comparison_words(joined(recovered)), previous);
+    recovered.erase(
+        recovered.begin(),
+        recovered.begin() + static_cast<std::ptrdiff_t>(repeated == 0 ? 0 : tokens_before_word(recovered, repeated))
+    );
+    const std::vector<std::string> words = steno::comparison_words(joined(recovered));
+    const steno::Opening opening = steno::locate_opening(words, original);
+    if (opening.found
+        ? steno::skips_opening(words, original, previous)
+        : steno::comes_before(words, original, confirmation)) {
+        recovered.resize(tokens_before_word(recovered, opening.heard_at));
+        const std::vector<std::string> added = steno::comparison_words(joined(recovered));
+        if (steno::is_repetition_loop(steno::longest_repetition(added))
+            || steno::copied_fraction(added, previous) >= steno::kMinimumCopiedFraction
+            || steno::copied_fraction(added, following) >= steno::kMinimumCopiedFraction
+            || steno::copied_fraction(added, original) >= steno::kMinimumCopiedFraction
+            || !supported(joined(recovered))) {
+            return false;
+        }
+        std::vector<TokenView> kept = tokens;
+        drop_special_tokens(context, kept);
+        recovered.insert(
+            recovered.end(),
+            kept.begin() + static_cast<std::ptrdiff_t>(tokens_before_word(kept, opening.window_at)),
+            kept.end()
+        );
+    } else if (opening.found || !steno::opening_restored(original, words, previous, following)
+        || !supported(joined(recovered))) {
+        return false;
+    }
+    text = joined(recovered);
+    tokens = std::move(recovered);
+    return true;
+}
+
+// Decode again, from the same audio and with no text in front of it, every
+// window that skipped its opening. The new text is used only when it has the
+// opening and nothing the window held is lost. A window that skipped
+// far ahead can hold the next window's words, so the last window goes first and
+// each one is judged against the finished text of the window after it. Every
+// other window keeps its place and its text.
+//
+// Returns false only when the request was cancelled.
+bool recover_skipped_openings(
+    whisper_context * context,
+    const whisper_full_params & decoded_parameters,
+    const std::vector<float> & samples,
+    std::atomic<bool> * abort_requested,
+    std::vector<SegmentView> & segments
+) {
+    whisper_full_params parameters = decoded_parameters;
+    parameters.no_context = true;
+    parameters.initial_prompt = nullptr;
+    // Never the text of one window in front of the next, either.
+    parameters.n_max_text_ctx = 0;
+    std::unique_ptr<whisper_state, decltype(&whisper_free_state)> state(nullptr, &whisper_free_state);
+    for (size_t index = segments.size(); index-- > 0;) {
+        SegmentView & window = segments[index];
+        if (window.skipped_opening.empty()) {
+            continue;
+        }
+        const size_t start = static_cast<size_t>(window.window_start) * kSamplesPerCentisecond;
+        const size_t end = std::min(samples.size(), static_cast<size_t>(window.window_end) * kSamplesPerCentisecond);
+        if (start >= end) {
+            continue;
+        }
+        if (state == nullptr) {
+            state.reset(whisper_init_state(context));
+            if (state == nullptr) {
+                return true;
+            }
+        }
+        const std::vector<std::string> previous =
+            steno::comparison_words(index > 0 ? segments[index - 1].text : std::string());
+        const std::vector<std::string> following =
+            steno::comparison_words(index + 1 < segments.size() ? segments[index + 1].text : std::string());
+        // A decode without timestamps can stop early, so the second try has
+        // them. That one can stop early too, so the last goes in short pieces.
+        enum class Try { Plain, Timed, Pieces };
+        std::vector<std::string> last_words;
+        for (const Try way : {Try::Plain, Try::Timed, Try::Pieces}) {
+            parameters.no_timestamps = way != Try::Timed;
+            std::string text;
+            std::vector<TokenView> tokens;
+            for (const auto & piece : steno::recovery_pieces(
+                     samples.data() + start,
+                     end - start,
+                     way == Try::Pieces ? kRecoveryPieceSamples : end - start,
+                     kRecoveryEnergyFrameSamples,
+                     kRecoveryMinimumTailSamples)) {
+                if (abort_requested != nullptr && abort_requested->load(std::memory_order_relaxed)) {
+                    return false;
+                }
+                if (!decode_span(
+                        context, state.get(), parameters, samples,
+                        start + piece.first, start + piece.second, text, tokens)) {
+                    return abort_requested == nullptr
+                        || !abort_requested->load(std::memory_order_relaxed);
+                }
+            }
+            // The decode can end on a later stretch, so encode the window again.
+            const auto supported = [&](const std::string & added) {
+                return whisper_pcm_to_mel_with_state(
+                           context, state.get(), samples.data() + start, static_cast<int>(end - start),
+                           parameters.n_threads) == 0
+                    && whisper_encode_with_state(context, state.get(), 0, parameters.n_threads) == 0
+                    && may_add(context, state.get(), parameters, abort_requested, added);
+            };
+            if (restore_opening(
+                    context, window.text, window.tokens, std::move(tokens), previous, following, last_words,
+                    supported)) {
+                break;
+            }
+            last_words = steno::comparison_words(text);
+            if (way == Try::Plain && steno::is_false_alarm(
+                    window.skipped_opening, steno::comparison_words(window.text), last_words)) {
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+// The decoder can end a window's text early and call the rest of the window
+// finished, which mostly happens at the end of a recording. Decode what it left
+// by itself and add the words, unless a window beside it already holds them.
+//
+// Returns false only when the request was cancelled.
+bool recover_unwritten_audio(
+    whisper_context * context,
+    const whisper_full_params & decoded_parameters,
+    const std::vector<float> & samples,
+    std::atomic<bool> * abort_requested,
+    std::vector<SegmentView> & segments
+) {
+    whisper_full_params parameters = decoded_parameters;
+    parameters.no_context = true;
+    parameters.no_timestamps = true;
+    parameters.initial_prompt = nullptr;
+    std::unique_ptr<whisper_state, decltype(&whisper_free_state)> state(nullptr, &whisper_free_state);
+    for (size_t index = 0; index < segments.size(); ++index) {
+        SegmentView & window = segments[index];
+        const bool last = index + 1 == segments.size();
+        const int64_t limit = last ? window_limit_for(samples.size()) : segments[index + 1].window_start;
+        if (window.window_start < 0 || limit - window.processed_end < kMaximumUnwrittenAudio
+            || limit - window.processed_end > kWindowCentiseconds) {
+            continue;
+        }
+        if (abort_requested != nullptr && abort_requested->load(std::memory_order_relaxed)) {
+            return false;
+        }
+        if (state == nullptr) {
+            state.reset(whisper_init_state(context));
+            if (state == nullptr) {
+                return true;
+            }
+        }
+        std::string text;
+        std::vector<TokenView> tokens;
+        if (!decode_span(
+                context, state.get(), parameters, samples,
+                static_cast<size_t>(window.processed_end) * kSamplesPerCentisecond,
+                std::min(samples.size(), static_cast<size_t>(limit) * kSamplesPerCentisecond),
+                text, tokens)) {
+            return abort_requested == nullptr || !abort_requested->load(std::memory_order_relaxed);
+        }
+        const std::vector<std::string> words = steno::comparison_words(text);
+        if (words.size() < steno::kMinimumSkippedWords
+            || steno::runs_words_together(text) || steno::runs_words_together(window.text)
+            || steno::already_written(words, steno::comparison_words(window.text))
+            || (!last && steno::copied_fraction(words, steno::comparison_words(segments[index + 1].text))
+                >= steno::kMinimumCopiedFraction)
+            || !may_add(context, state.get(), parameters, abort_requested, text)) {
+            continue;
+        }
+        window.text += text;
+        std::move(tokens.begin(), tokens.end(), std::back_inserter(window.tokens));
+        window.processed_end = limit;
+    }
+    return true;
+}
+
 // Decode again every window that lost the speech it holds (see
 // steno_window_recovery.h), and keep the recovered text where it is clearly
 // better. A recovered window is decoded in short pieces with a fresh state,
@@ -1380,38 +1957,36 @@ bool recover_defective_windows(
     std::atomic<bool> * abort_requested,
     std::vector<SegmentView> & segments
 ) {
-    const int64_t window_limit = static_cast<int64_t>(samples.size()) / kSamplesPerCentisecond;
-    std::vector<int64_t> seeks(segments.size(), -1);
     std::vector<std::vector<std::string>> decoded_words(segments.size());
     for (size_t index = 0; index < segments.size(); ++index) {
-        int64_t seek = 0;
-        if (window_seek_for_segment(segments[index], window_limit, seek)) {
-            seeks[index] = seek;
-        }
         decoded_words[index] = steno::comparison_words(segments[index].text);
     }
 
     whisper_full_params parameters = decoded_parameters;
     parameters.no_context = true;
+    // Each piece is shorter than a window.
+    parameters.no_timestamps = true;
     std::unique_ptr<whisper_state, decltype(&whisper_free_state)> state(nullptr, &whisper_free_state);
     std::string context_text;
-    int64_t context_seek = -1;
+    int64_t context_end = -1;
     const std::vector<std::string> no_words;
+    bool emptied = false;
     for (size_t index = 0; index < segments.size(); ++index) {
-        const int64_t seek = seeks[index];
+        const int64_t seek = segments[index].window_start;
+        const int64_t window_end = segments[index].window_end;
         if (seek < 0) {
             continue;
         }
         const std::vector<std::string> * previous = &no_words;
         for (size_t candidate = 0; candidate < index; ++candidate) {
-            if (seeks[candidate] == seek - kWindowCentiseconds) {
+            if (segments[candidate].window_end == seek) {
                 previous = &decoded_words[candidate];
             }
         }
         const size_t start = static_cast<size_t>(seek) * kSamplesPerCentisecond;
         const size_t end = std::min(
             samples.size(),
-            start + static_cast<size_t>(kWindowCentiseconds) * kSamplesPerCentisecond
+            static_cast<size_t>(window_end) * kSamplesPerCentisecond
         );
         if (start >= end) {
             continue;
@@ -1421,7 +1996,7 @@ bool recover_defective_windows(
             steno::classify_window(decoded_words[index], *previous, seconds);
         if (defect == steno::WindowDefect::None) {
             context_text = segments[index].text;
-            context_seek = seek;
+            context_end = window_end;
             continue;
         }
         if (abort_requested != nullptr && abort_requested->load(std::memory_order_relaxed)) {
@@ -1437,7 +2012,11 @@ bool recover_defective_windows(
         SegmentView recovered;
         recovered.processed_start = segments[index].processed_start;
         recovered.processed_end = segments[index].processed_end;
-        std::string preceding = context_seek == seek - kWindowCentiseconds ? context_text : std::string();
+        recovered.window_start = seek;
+        recovered.window_end = window_end;
+        // Everything the pieces wrote, with the text the audio doesn't support.
+        std::string written;
+        std::string preceding = context_end == seek ? context_text : std::string();
         const std::vector<std::string> prompt_words = steno::comparison_words(recovery_context(preceding));
         for (const auto & piece : steno::recovery_pieces(
                  samples.data() + start,
@@ -1447,45 +2026,81 @@ bool recover_defective_windows(
                  kRecoveryMinimumTailSamples)) {
             const std::string prompt = recovery_context(preceding);
             parameters.initial_prompt = prompt.empty() ? nullptr : prompt.c_str();
-            if (whisper_full_with_state(
-                    context,
-                    state.get(),
-                    parameters,
-                    samples.data() + start + piece.first,
-                    static_cast<int>(piece.second - piece.first)
-                ) != 0) {
+            std::string piece_text;
+            std::vector<TokenView> piece_tokens;
+            if (!decode_span(
+                    context, state.get(), parameters, samples, start + piece.first, start + piece.second,
+                    piece_text, piece_tokens)) {
                 return abort_requested == nullptr
                     || !abort_requested->load(std::memory_order_relaxed);
             }
-            const int64_t offset = static_cast<int64_t>((start + piece.first) / kSamplesPerCentisecond);
-            std::string piece_text;
-            for (SegmentView & part : collect_segments(context, state.get())) {
-                piece_text += part.text;
-                for (TokenView & token : part.tokens) {
-                    if (token.start >= 0) {
-                        token.start += offset;
-                    }
-                    if (token.end >= 0) {
-                        token.end += offset;
-                    }
-                    recovered.tokens.push_back(std::move(token));
+            // The text in front of a piece can make the decoder skip its
+            // opening too.
+            const std::vector<std::string> piece_words = steno::comparison_words(piece_text);
+            const std::vector<std::string> preceding_words = steno::comparison_words(preceding);
+            std::vector<std::string> heard;
+            if (!prompt.empty() && needs_timestamps(samples.size())
+                && window_skips_opening(context, state.get(), parameters, piece_words, preceding_words, heard)) {
+                std::string text;
+                std::vector<TokenView> tokens;
+                parameters.initial_prompt = nullptr;
+                if (!decode_span(
+                        context, state.get(), parameters, samples, start + piece.first, start + piece.second,
+                        text, tokens)) {
+                    return abort_requested == nullptr
+                        || !abort_requested->load(std::memory_order_relaxed);
+                }
+                const double piece_seconds = static_cast<double>(piece.second - piece.first) / WHISPER_SAMPLE_RATE;
+                if (steno::recovery_replaces(
+                        steno::classify_window(piece_words, preceding_words, piece_seconds),
+                        piece_words, steno::comparison_words(text), preceding_words, no_words)) {
+                    piece_text = std::move(text);
+                    piece_tokens = std::move(tokens);
+                } else {
+                    restore_opening(
+                        context, piece_text, piece_tokens, std::move(tokens), preceding_words, no_words, no_words,
+                        [&](const std::string & added) { return may_add(context, state.get(), parameters, abort_requested, added); });
                 }
             }
+            written += piece_text;
+            // A long recording has room for long pauses, and the decoder
+            // invents text for them. Short dictations keep today's text.
+            steno::SupportScores scores;
+            if (needs_timestamps(samples.size()) && !piece_text.empty()
+                && score_against_silence(context, state.get(), parameters, abort_requested, piece_text, scores)
+                && !steno::other_words_supported(scores)) {
+                piece_text.clear();
+                piece_tokens.clear();
+            }
             recovered.text += piece_text;
+            std::move(piece_tokens.begin(), piece_tokens.end(), std::back_inserter(recovered.tokens));
             if (!piece_text.empty()) {
                 preceding = piece_text;
             }
         }
-        if (steno::recovery_replaces(
-                defect,
-                decoded_words[index],
-                steno::comparison_words(recovered.text),
-                *previous,
-                prompt_words)) {
+        const auto replaces = [&](const std::string & text) {
+            return steno::recovery_replaces(
+                defect, decoded_words[index], steno::comparison_words(text), *previous, prompt_words);
+        };
+        // Leaving out unsupported text must not keep a loop that the whole
+        // retry would have replaced.
+        if (replaces(recovered.text)
+            || (defect == steno::WindowDefect::RepetitionLoop && replaces(written))) {
             segments[index] = std::move(recovered);
+            if (segments[index].text.empty()) {
+                emptied = true;
+                continue;
+            }
             context_text = segments[index].text;
-            context_seek = seek;
+            context_end = window_end;
         }
+    }
+    // A window without speech has no segment.
+    if (emptied) {
+        segments.erase(
+            std::remove_if(
+                segments.begin(), segments.end(), [](const SegmentView & segment) { return segment.text.empty(); }),
+            segments.end());
     }
     return true;
 }
@@ -1526,6 +2141,7 @@ bool transcribe(
     parameters.strategy = request.beam_size > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY;
     parameters.n_threads = request.threads;
     parameters.no_context = true;
+    // decode_windows turns timestamps on for a recording longer than one window.
     parameters.no_timestamps = true;
     parameters.token_timestamps = true;
     parameters.print_realtime = false;
@@ -1600,19 +2216,23 @@ bool transcribe(
     if (state == nullptr) {
         return false;
     }
+    std::vector<SegmentView> segments;
     if (prepared.speech_detected
-        && whisper_full_with_state(
+        && !decode_windows(
             context,
             state.get(),
             parameters,
             prepared.samples.data(),
-            static_cast<int>(prepared.samples.size())
-        ) != 0) {
+            prepared.samples.size(),
+            segments
+        )) {
         return false;
     }
-    std::vector<SegmentView> segments = collect_segments(context, state.get());
     // Recovered windows still pass through prompt verification below.
-    if (!recover_defective_windows(context, parameters, prepared.samples, abort_requested, segments)) {
+    if (!recover_defective_windows(context, parameters, prepared.samples, abort_requested, segments)
+        || !recover_skipped_openings(context, parameters, prepared.samples, abort_requested, segments)
+        || (needs_timestamps(prepared.samples.size())
+            && !recover_unwritten_audio(context, parameters, prepared.samples, abort_requested, segments))) {
         return false;
     }
     VerificationReport verification;
@@ -1697,6 +2317,7 @@ bool transcribe_preview(
         return false;
     }
     std::vector<SegmentView> segments = collect_segments(context, state.get());
+    locate_fixed_windows(segments, window_limit_for(samples.size()));
     VerificationReport verification;
     // Provisional text is display-only, so a rejected preview window carries
     // the prompt-free hypothesis without a vocabulary retry.

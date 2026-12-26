@@ -73,20 +73,6 @@ RUN_DATE="$(date +%F)"
 HOST_SLUG="$(hostname -s | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-*//;s/-*$//')"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 
-SMOKE_MANIFEST="$REPO_ROOT/research/benchmarks/manifest.json"
-SMOKE_LEXICON="$REPO_ROOT/research/benchmarks/lexicon.json"
-SMOKE_WORKSPACE="$(mktemp -d "${TMPDIR:-/tmp}/steno-smoke.XXXXXX")"
-"$PYTHON_BIN" "$SCRIPT_DIR/prepare-smoke-fixtures.py" "$SMOKE_MANIFEST" "$SMOKE_WORKSPACE/inputs"
-SMOKE_MANIFEST="$SMOKE_WORKSPACE/inputs/manifest.json"
-SMOKE_CLI="$SMOKE_WORKSPACE/inputs/fake-whisper-cli.sh"
-SMOKE_MODEL="$SMOKE_WORKSPACE/inputs/fake-model.bin"
-
-require_file "$SMOKE_MANIFEST" "Smoke manifest"
-require_file "$SMOKE_LEXICON" "Smoke lexicon"
-require_file "$SMOKE_CLI" "Smoke fake whisper-cli"
-require_file "$SMOKE_MODEL" "Smoke fake model"
-[[ -x "$SMOKE_CLI" ]] || die "Smoke fake whisper-cli is not executable: $SMOKE_CLI"
-
 MODEL_ID=""
 MODEL_SLUG=""
 CHIP_CLASS=""
@@ -164,34 +150,12 @@ mkdir -p "$(dirname "$BUNDLE_ROOT")"
 mkdir "$BUNDLE_ROOT"
 
 SMOKE_ROOT="$BUNDLE_ROOT/smoke"
-mkdir -p "$SMOKE_ROOT"
-
-SMOKE_RAW="$SMOKE_ROOT/raw_engine.json"
 SMOKE_PIPELINE="$SMOKE_ROOT/steno_pipeline.json"
-SMOKE_MAC="$SMOKE_ROOT/mac_sanity.json"
 SMOKE_REPORT="$SMOKE_ROOT/REPORT.md"
 
 echo "==> swift test"
 swift test --package-path StenoKit
-
-echo "==> smoke benchmark"
-swift run --package-path StenoKit StenoBenchmarkCLI run-all \
-  --manifest "$SMOKE_MANIFEST" \
-  --raw-output "$SMOKE_RAW" \
-  --pipeline-output "$SMOKE_PIPELINE" \
-  --mac-sanity "$SMOKE_MAC" \
-  --report-output "$SMOKE_REPORT" \
-  --whisper-cli "$SMOKE_CLI" \
-  --model "$SMOKE_MODEL" \
-  --default-language en \
-  --lexicon "$SMOKE_LEXICON"
-
-swift run --package-path StenoKit StenoBenchmarkCLI validate-report --report "$SMOKE_REPORT"
-swift run --package-path StenoKit StenoBenchmarkCLI validate-pipeline \
-  --pipeline "$SMOKE_PIPELINE" \
-  --max-wer-delta 0 \
-  --max-cer-delta 0 \
-  --max-regressed-samples 0
+"$SCRIPT_DIR/run-smoke-benchmark.sh" "$SMOKE_ROOT"
 
 if [[ "$SMOKE_ONLY" -eq 1 ]]; then
   echo "Smoke-only eval complete."
@@ -663,7 +627,7 @@ swift run --package-path StenoKit StenoBenchmarkCLI validate-report --report "$R
 
 RELEASE_VALIDATION_STATUS="pass"
 if ! swift run --package-path StenoKit StenoBenchmarkCLI validate-pipeline \
-  --pipeline "$RELEASE_PIPELINE" \
+  --pipeline "$RELEASE_PIPELINE" --manifest "$RELEASE_MANIFEST" --lexicon "$RELEASE_LEXICON" \
   --max-wer-delta 0 \
   --max-cer-delta 0 \
   --max-regressed-samples 0 \

@@ -58,7 +58,8 @@ struct GroveMarkRenderingTests {
                 try big.write(to: directory.appendingPathComponent("app-icon-\(px)-enlarged.png"))
             }
             // The tile is the forest at every size.
-            let tile = try #require(rep.colorAt(x: px / 2, y: px - 1 - Int(Double(px) * 0.2))?.usingColorSpace(.sRGB))
+            let low: Int = px - 1 - Int(Double(px) * 0.2)
+            let tile = try #require(rep.colorAt(x: px / 2, y: low)?.usingColorSpace(.sRGB))
             #expect(tile.greenComponent > tile.redComponent && tile.greenComponent > tile.blueComponent, "forest at \(px)")
         }
     }
@@ -79,8 +80,11 @@ struct GroveMarkRenderingTests {
             let box = BrandMark.box(inTile: BrandIconArtwork.tileRect(px: CGFloat(px)))
             let k = box.width / 100
             // On the rachis curve (nib 10,94, bend 30,30, tip 92,6) at t = 0.18.
-            let t: CGFloat = 0.18, u = 1 - t
-            let calamus = CGPoint(x: u * u * 10 + 2 * u * t * 30 + t * t * 92, y: u * u * 94 + 2 * u * t * 30 + t * t * 6)
+            let t: CGFloat = 0.18, u: CGFloat = 1 - t
+            let nib: CGFloat = u * u, bend: CGFloat = 2 * u * t, tip: CGFloat = t * t
+            let across: CGFloat = nib * 10 + bend * 30 + tip * 92
+            let down: CGFloat = nib * 94 + bend * 30 + tip * 6
+            let calamus = CGPoint(x: across, y: down)
             let at = CGPoint(x: box.minX + calamus.x * k, y: box.minY + calamus.y * k)
             #expect(BrandMark.shaft(in: box, cut: .full).contains(at))
             let probe = try #require(rep.colorAt(x: Int(at.x), y: Int(at.y))?.usingColorSpace(.sRGB))
@@ -189,7 +193,7 @@ struct GroveMarkRenderingTests {
     func places() async throws {
         for variant in [GroveRenderHarness.Variant.light, .dark, .contrast] {
             let data = try await GroveRenderHarness.render(
-                Places().groveTheme(accentStyle: .dodger), controller: nil, variant: variant,
+                Places().groveTheme(color: .forest), controller: nil, variant: variant,
                 size: CGSize(width: 520, height: 330),
                 prepare: { for level: Float in [0.3, 0.7, 0.9, 0.6, 0.8, 0.5, 0.75] { Self.voice.send(level) } })
             let name = "places-\(variant.rawValue)"

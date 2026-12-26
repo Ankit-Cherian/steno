@@ -45,6 +45,30 @@ struct MicrophoneSettingsWiringTests {
         )
     }
 
+    @Test("The open menu bar panel follows a microphone that connects and one chosen elsewhere")
+    func openPanelFollowsMicrophones() async throws {
+        var connected = [Self.devices[0]]
+        let controller = controller(tester: Tester(), devices: { connected })
+        defer { controller.teardown() }
+        controller.microphone.refreshDevices()
+        let presenter = GroveMenuPresenter(installsMonitors: false, present: { _ in }, dismiss: { _ in })
+        let menuBar = MenuBarController(makePanelPresenter: { presenter })
+        menuBar.observeInputLevel(of: controller)
+        menuBar.observeMicrophones(of: controller)
+        menuBar.toggleGrovePanel(keyboardInitiated: false)
+        #expect(presenter.state.snapshot.devices.map(\.id) == ["builtin"])
+
+        connected = Self.devices
+        controller.microphone.refreshDevices()
+        _ = await eventuallyOnMain { presenter.state.snapshot.devices.count == 2 }
+        #expect(presenter.state.snapshot.devices.map(\.id) == ["builtin", "usb"])
+
+        controller.preferences.inputDeviceID = "usb"
+        _ = await eventuallyOnMain { presenter.state.snapshot.selectedDeviceID != nil }
+        #expect(presenter.state.snapshot.selectedDeviceID == "usb")
+        presenter.close()
+    }
+
     @Test("The page lists the connected inputs and runs a test of the chosen one")
     func listsInputsAndRunsTest() throws {
         let tester = Tester()
@@ -95,13 +119,13 @@ struct MicrophoneSettingsWiringTests {
 
     @Test("A newly connected input appears on the page")
     func hotPlug() async {
-        var connected = Array(Self.devices.prefix(1))
-        let live = controller(tester: Tester(), devices: { connected })
+        let connected = TestInput(Array(Self.devices.prefix(1)))
+        let live = controller(tester: Tester(), devices: { connected.value })
         defer { live.teardown() }
         let model = MicrophoneTestModel()
         model.connect(to: live.microphone)
         #expect(model.devices.map(\.id) == ["builtin"])
-        connected = Self.devices
+        connected.value = Self.devices
         live.microphone.refreshDevices()
         #expect(await waitForShortcutCondition { model.devices.map(\.id) == ["builtin", "usb"] })
     }

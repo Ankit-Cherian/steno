@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import StenoKit
@@ -204,3 +205,22 @@ final class LevelLog: @unchecked Sendable {
         lock.withLock { storage.removeAll() }
     }
 }
+
+#if os(macOS)
+@Suite("Input power across channels")
+struct AudioPowerReadingTests {
+    @Test("The level meter hears a microphone whose voice is on the second channel")
+    func meterReadsEveryChannel() throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480))
+        buffer.frameLength = 480
+        let channels = try #require(buffer.floatChannelData)
+        for frame in 0..<480 {
+            channels[0][frame] = 0
+            channels[1][frame] = frame.isMultiple(of: 2) ? 0.5 : -0.5
+        }
+        let level = try #require(AudioPowerReading.decibels(of: buffer))
+        #expect(level > -20, "the meter read \(level) dB")
+    }
+}
+#endif

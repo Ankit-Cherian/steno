@@ -3,7 +3,7 @@ import Foundation
 /// The "After inserting" setting: what the overlay shows after a successful
 /// insertion. Copies and problems always show.
 public enum SuccessNoticeStyle: String, Sendable, Equatable, CaseIterable {
-    /// A brief check, with words when the text was pasted and during the
+    /// A brief check, with words when a paste was sent and during the
     /// first `DictationResultPresentation.wordsNoticeLimit` dictations.
     case matters
     /// Always say where the text went.
@@ -30,24 +30,26 @@ public enum DictationResultPresentation {
 
     /// The overlay result for a completed dictation, or nil when nothing was
     /// recognized as speech. `appName` is the app the text was meant for.
-    public static func overlayResult(for result: InsertResult, appName: String?) -> OverlayResult? {
+    public static func overlayResult(
+        for result: InsertResult, appName: String?, hasHistoryEntry: Bool = false
+    ) -> OverlayResult? {
         let microphoneStopped = result.captureWarning != nil
-        switch result.status {
+        switch result.delivery {
         case .noSpeech:
             return nil
-        case .inserted:
+        case .inserted, .sent:
             if microphoneStopped { return .microphoneDisconnected(insertedPartial: true) }
             return .inserted(appName: appName, method: result.method == .accessibility ? .accessibility : .typed)
-        case .copiedOnly:
-            if result.pasteAttempted == true {
-                if microphoneStopped { return .microphoneDisconnected(insertedPartial: true) }
-                return .inserted(appName: appName, method: .pasted)
-            }
-            if result.copyReason == .clipboardChanged { return .notPasted }
+        case .pasteSent:
+            if microphoneStopped { return .microphoneDisconnected(insertedPartial: true) }
+            return .inserted(appName: appName, method: .pasted)
+        case .notPasted: return .notPasted
+        case .unconfirmed: return .unconfirmed
+        case .copied:
             if microphoneStopped { return .microphoneDisconnected(insertedPartial: false) }
             return .copied(CopyReason(result.copyReason))
         case .failed:
-            return .failed(savedInHistory: result.historyWarning == nil)
+            return .failed(savedInHistory: hasHistoryEntry && result.historyWarning == nil)
         }
     }
 
@@ -63,7 +65,7 @@ public enum DictationResultPresentation {
         }
         switch style {
         case .nothing:
-            return .silent(announcement: insertedAnnouncement(appName: appName))
+            return .silent(announcement: method.announcement(appName: appName))
         case .always:
             return .overlay(.result(result, showsWords: true))
         case .matters:
@@ -74,8 +76,8 @@ public enum DictationResultPresentation {
     /// True for a successful insertion shown with words, which counts toward
     /// `wordsNoticeLimit`.
     public static func isSuccessNoticeWithWords(_ state: OverlayState) -> Bool {
-        guard case .result(.inserted, showsWords: true) = state else { return false }
-        return true
+        guard case .result(.inserted(_, let method), showsWords: true) = state else { return false }
+        return method != .pasted
     }
 
     /// The most characters of the inserted words the overlay is ever handed.
@@ -103,8 +105,26 @@ public enum DictationResultPresentation {
     }
 
     public static func insertedAnnouncement(appName: String?) -> String {
-        guard let appName, !appName.isEmpty else { return "Inserted" }
-        return "Inserted into \(appName)"
+        InsertionMethodKind.accessibility.announcement(appName: appName)
+    }
+
+    public static func pasteAnnouncement(appName: String? = nil) -> String {
+        InsertionMethodKind.pasted.announcement(appName: appName)
+    }
+
+    public static let unconfirmed = "Check the app before pasting again."
+    public static let clipboardChanged = "Not pasted. Clipboard changed."
+}
+
+extension InsertionMethodKind {
+    public func announcement(appName: String? = nil) -> String {
+        let verb = switch self {
+        case .typed: "Typed"
+        case .accessibility: "Inserted"
+        case .pasted: "Paste sent"
+        }
+        guard let appName, !appName.isEmpty else { return verb }
+        return "\(verb) \(self == .pasted ? "to" : "into") \(appName)"
     }
 }
 
@@ -120,6 +140,18 @@ extension CopyReason {
         case .accessibilityOff: self = .accessibilityOff
         case .noTextField: self = .noTextField
         case .clipboardChanged, .other, nil: self = .other
+        }
+    }
+
+    public var detail: String? {
+        switch self {
+        case .secureField: "Password field"
+        case .fieldChanged: "Field changed"
+        case .appChanged: "App changed"
+        case .appNotResponding: "App didn\u{2019}t respond"
+        case .accessibilityOff: "Accessibility off"
+        case .noTextField: "No text field"
+        case .other: nil
         }
     }
 }

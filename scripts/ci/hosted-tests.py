@@ -8,7 +8,8 @@ Every shard after the first runs a named list of suites. The first runs every
 test outside those lists, so a new, renamed or unlisted test always runs. The
 timings file only balances the shards. When the shards finish, the tests
 recorded in their result bundles must match the @Test declarations in the
-sources exactly, with nothing missing and nothing run twice.
+sources exactly, with nothing missing and nothing run twice. Each must have
+passed; only a test named in OPTIONAL may be skipped.
 """
 
 import argparse
@@ -28,24 +29,33 @@ TIMINGS = Path(__file__).with_name('hosted-test-timings.json')
 TARGET = 'StenoTests'
 DECLARATION = re.compile(r'^[ \t]*@Test(?=[\s(])', re.M)
 FUNCTION = re.compile(r'\bfunc\s+(`[^`]+`|\w+)')
-RECORDED = {'Passed', 'Failed', 'Skipped', 'Expected Failure'}
+# The only tests that may be skipped, each with its reason. A test that needs a
+# drawing window server is not optional: GitHub's Macs have one.
+OPTIONAL = {
+    'OverlayTransitionFrameTests/survey': 'saves pictures for a person to look at, and runs only when given a folder for them',
+}
 
 
 class HostedTestError(Exception):
     pass
 
 
+def declared_tests_in(text, file_name):
+    names = Counter()
+    starts = [match.end() for match in DECLARATION.finditer(text)]
+    for start, end in zip(starts, starts[1:] + [len(text)]):
+        function = FUNCTION.search(text, start, end)
+        if not function:
+            raise HostedTestError(f'a @Test in {file_name} has no function')
+        names[function.group(1).strip('`')] += 1
+    return names
+
+
 def declared_tests(sources):
     """How many times each test function name is declared under sources."""
     names = Counter()
     for path in sorted(sources.rglob('*.swift')):
-        text = path.read_text()
-        starts = [match.end() for match in DECLARATION.finditer(text)]
-        for start, end in zip(starts, starts[1:] + [len(text)]):
-            function = FUNCTION.search(text, start, end)
-            if not function:
-                raise HostedTestError(f'a @Test in {path.name} has no function')
-            names[function.group(1).strip('`')] += 1
+        names += declared_tests_in(path.read_text(), path.name)
     if not names:
         raise HostedTestError(f'no @Test declarations under {sources}')
     return names
@@ -94,8 +104,12 @@ def recorded_tests(document):
     return found
 
 
+def without_arguments(identifier):
+    return re.sub(r'\(.*\)$', '', identifier)
+
+
 def function_name(identifier):
-    return re.sub(r'\(.*\)$', '', identifier.rsplit('/', 1)[-1]).strip('`')
+    return without_arguments(identifier.rsplit('/', 1)[-1]).strip('`')
 
 
 def verify(declared, reports):
@@ -106,10 +120,13 @@ def verify(declared, reports):
         if count > 1:
             errors.append(f'ran {count} times: {identifier}')
     for identifier, result in recorded:
-        if result not in RECORDED:
-            errors.append(f'unknown result {result}: {identifier}')
-        elif result == 'Failed':
+        if result == 'Failed':
             errors.append(f'failed: {identifier}')
+        elif result == 'Skipped':
+            if without_arguments(identifier) not in OPTIONAL:
+                errors.append(f'skipped, but not listed as optional: {identifier}')
+        elif result != 'Passed':
+            errors.append(f'did not pass ({result}): {identifier}')
     ran = Counter(function_name(identifier) for identifier in {identifier for identifier, _ in recorded})
     for name, count in sorted((declared - ran).items()):
         errors.append(f'declared but not run: {name} ({count})')
@@ -188,15 +205,18 @@ def main():
     except (OSError, ValueError, KeyError, HostedTestError) as error:
         print(f'Error: {error}', file=sys.stderr)
         return 1
-    for identifier, result in sorted(test for report in reports for test in report):
+    recorded = sorted(test for report in reports for test in report)
+    for identifier, result in recorded:
         if result == 'Skipped':
-            print(f'Skipped: {identifier}')
+            print(f'Skipped: {identifier}: {OPTIONAL.get(without_arguments(identifier), "not listed as optional")}')
     if errors:
         print('Error: the hosted tests did not all run and pass:', file=sys.stderr)
         for error in errors:
             print(f'  {error}', file=sys.stderr)
         return 1
-    print(f'All {sum(declared.values())} declared hosted tests ran once across {args.shards} processes.')
+    results = Counter(result for _, result in recorded)
+    print(f'All {sum(declared.values())} declared hosted tests are accounted for once across {args.shards} processes: '
+          f'{results["Passed"]} passed, {results["Skipped"]} skipped.')
     return 0
 
 

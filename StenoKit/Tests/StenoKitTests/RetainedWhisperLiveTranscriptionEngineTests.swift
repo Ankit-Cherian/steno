@@ -309,6 +309,27 @@ func retainedLiveAndOrdinaryFinalShareOneModel() async throws {
     #expect(await state.oneShotRequests.count == 1)
 }
 
+@Test("The latency log gets the helper's steps for a live dictation, the path every normal one takes")
+func liveFinalReportsHelperSteps() async throws {
+    let state = FakeLiveRuntimeState()
+    let steps = StepRecorder()
+    let engine = RetainedWhisperTranscriptionEngine(
+        configuration: liveConfiguration(),
+        sessionFactory: FakeLiveRuntimeFactory(state: state),
+        fallback: FakeLiveFallbackEngine(state: state),
+        stepObserver: { steps.record($0) }
+    )
+    let live = try await engine.startLiveTranscription(sessionID: UUID(), controllerGeneration: UUID(), request: .init())
+    let frame = LivePCMFrame(sequenceNumber: 0, sampleOffset: 0, pcmS16LE: Data([1, 0, 2, 0, 3, 0]))
+    try await engine.appendLiveAudio(frame, session: live)
+    #expect(steps.all.isEmpty)
+    _ = try await engine.finishLiveTranscription(
+        session: live, canonicalAudioURL: URL(fileURLWithPath: "/tmp/live-steps.wav"),
+        streamSummary: liveSummary(for: frame), request: .init()
+    )
+    #expect(steps.all == [.helperRequested, .helperReplied, .artifactsStripped])
+}
+
 @Test("Live append maps exact ordered PCM accounting and bounded prompt configuration")
 func retainedLiveAppendMapsExactPCMAndPrompt() async throws {
     let state = FakeLiveRuntimeState()

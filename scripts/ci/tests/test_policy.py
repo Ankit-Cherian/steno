@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -31,6 +32,22 @@ jobs:
           echo 'uses: not-a-real-action@v1'
           echo 'permissions: write-all'
 '''
+
+
+def jobs_that_run(jobs, failed):
+    """The jobs GitHub starts when one fails: by default a failure or a skip stops
+    every job that needs it, directly or not, unless its condition says otherwise."""
+    started, stopped = set(), set()
+    while len(started) + len(stopped) < len(jobs):
+        for name, job in jobs.items():
+            needs = job.get('needs', [])
+            needs = {needs} if isinstance(needs, str) else set(needs)
+            if name in started | stopped or not needs <= started | stopped:
+                continue
+            overrides = re.search(r'\b(always|cancelled|failure)\(', str(job.get('if', '')))
+            blocked = needs & (stopped | {failed})
+            (stopped if blocked and not overrides else started).add(name)
+    return started
 
 
 class WorkflowPolicyTests(unittest.TestCase):
@@ -103,6 +120,40 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assert_rejected(VALID.replace('permissions:\n  contents: read', 'permissions: write-all'), 'least-privilege')
         self.assert_rejected(VALID.replace('contents: read', 'contents: write'), 'read-only')
         self.assert_rejected(VALID.replace('    runs-on:', '    permissions: write-all\n    runs-on:'), 'explicit scope map')
+
+    def test_only_approved_jobs_may_write_or_use_an_environment_or_secrets(self):
+        self.assertEqual(POLICY.check_privileges('validate.yml', VALID), [])
+        job = '  test:\n'
+        for added, fragment in (
+                ('    permissions:\n      contents: write\n', "write permissions ['contents']"),
+                ('    permissions:\n      id-token: write\n', "write permissions ['id-token']"),
+                ('    environment: release\n', 'environment release differs'),
+                ('    env:\n      KEY: ${{ secrets.KEY }}\n', 'may use secrets'),
+                ('    env:\n      KEY: ${{ toJSON(secrets) }}\n', 'may use secrets')):
+            # The same job is refused under a known name, a release name and a new one.
+            for name in ('validate.yml', 'release.yml', 'new.yml'):
+                with self.subTest(added=added, name=name):
+                    source = VALID.replace(job, job + added)
+                    self.assertEqual(POLICY.check_workflow(source), [])
+                    self.assertIn(fragment, '\n'.join(POLICY.check_privileges(name, source)))
+        inherited = VALID.split('jobs:\n')[0] + 'jobs:\n  call:\n    uses: ./.github/workflows/validate.yml\n    secrets: inherit\n'
+        self.assertIn('may use secrets', '\n'.join(POLICY.check_privileges('ci.yml', inherited)))
+
+    def test_every_approved_privilege_is_in_use_and_no_other(self):
+        root = Path(__file__).parents[3] / '.github/workflows'
+        for path in sorted(root.glob('*.yml')):
+            with self.subTest(workflow=path.name):
+                source = path.read_text()
+                self.assertEqual(POLICY.check_privileges(path.name, source), [])
+                # A renamed or removed job must not leave its approval behind.
+                self.assertLessEqual(set(POLICY.PRIVILEGED.get(path.name, {})), set(POLICY.parse_workflow(source)['jobs']))
+        self.assertLessEqual(set(POLICY.PRIVILEGED), {path.name for path in root.glob('*.yml')})
+
+    def test_an_approved_job_cannot_gain_another_permission(self):
+        source = (Path(__file__).parents[3] / '.github/workflows/release.yml').read_text()
+        widened = source.replace('      id-token: write\n', '      id-token: write\n      packages: write\n')
+        self.assertNotEqual(source, widened)
+        self.assertIn('sign: write permissions', '\n'.join(POLICY.check_privileges('release.yml', widened)))
 
     def test_missing_or_excessive_timeout(self):
         self.assert_rejected(VALID.replace('    timeout-minutes: 10\n', ''), 'timeout-minutes')
@@ -440,6 +491,17 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertEqual(release['publish']['if'], 'inputs.publish_release')
         self.assertTrue({'preflight', 'validate', 'security'} <= set(publish['publish']['needs']))
         self.assertNotIn('if', publish['publish'])
+
+    def test_no_release_job_runs_after_a_failed_validation_or_scan(self):
+        # A dropped first try fails the called workflow even when its second try
+        # satisfies the gate, so a release then waits for a rerun.
+        root = Path(__file__).parents[3] / '.github/workflows'
+        checks = {'preflight', 'validate', 'security'}
+        for path in ('release.yml', 'publish-release.yml'):
+            jobs = POLICY.parse_workflow((root / path).read_text())['jobs']
+            for failed in (None, 'validate', 'security'):
+                with self.subTest(workflow=path, failed=failed):
+                    self.assertEqual(jobs_that_run(jobs, failed), set(jobs) if failed is None else checks)
 
     def test_release_transfers_have_bounded_downloads_within_a_longer_job(self):
         jobs = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/release.yml').read_text())['jobs']

@@ -182,6 +182,7 @@ run_slow_checks() {
     exit "$protocol_status"
   fi
   verify_receipt "$OUTPUT/helper-protocol.json" | tee "$OUTPUT/backend-verification.log"
+  run_check long-dictation bash "$ROOT_DIR/scripts/test-whisper-long-dictation.sh"
   run_check prompt-scoring bash "$ROOT_DIR/scripts/test-whisper-prompt-scoring.sh"
   echo slow >> "$OUTPUT/completed-stages.txt"
 }

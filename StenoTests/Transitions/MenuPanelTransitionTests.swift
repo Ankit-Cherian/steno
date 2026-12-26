@@ -30,7 +30,7 @@ struct MenuPanelTransitionTests {
     }
 
     private func show(_ presenter: GroveMenuPresenter, _ snapshot: MenuBarSnapshot) {
-        presenter.show(snapshot: snapshot, targetAppName: "Mail", accent: .dodger, appearance: NSAppearance(named: .darkAqua),
+        presenter.show(snapshot: snapshot, targetAppName: "Mail", color: .forest, appearance: NSAppearance(named: .darkAqua),
                        statusItemFrame: CGRect(x: -19_000, y: -19_100, width: 28, height: 24),
                        screenFrame: CGRect(x: -20_000, y: -20_000, width: 1440, height: 900),
                        anchorWindow: nil, keyboardInitiated: false)

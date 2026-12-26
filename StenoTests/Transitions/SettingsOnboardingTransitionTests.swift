@@ -19,7 +19,7 @@ struct SettingsTransitionTests {
         return (host, session)
     }
 
-    private let liveTranscript = "Show live transcript"
+    private let nearbyText = "Use nearby text for continuation"
 
     private func barSays(_ host: TransitionHost, _ text: String) -> Bool {
         host.nodes(under: host.node(named: "Unsaved changes")).contains { $0.text == text }
@@ -30,27 +30,27 @@ struct SettingsTransitionTests {
         let controller = F.sampleController()
         let (host, session) = host(controller)
         defer { host.close() }
-        await host.settle { host.node(named: liveTranscript) != nil }
-        let before = try #require(host.node { $0.role == "AXCheckBox" && $0.name == liveTranscript }?.number)
+        await host.settle { host.node(named: nearbyText) != nil }
+        let before = try #require(host.node { $0.role == "AXCheckBox" && $0.name == nearbyText }?.number)
         #expect(barSays(host, "No unsaved changes"))
         #expect(host.node(identifier: "settings.save")?.isEnabled == false)
 
-        try await host.press(liveTranscript)
+        try await host.press(nearbyText)
         #expect(await host.settle { !barSays(host, "No unsaved changes") }, "the bar did not notice the edit")
         #expect(host.node(identifier: "settings.save")?.isEnabled == true)
-        #expect(host.node { $0.role == "AXCheckBox" && $0.name == liveTranscript }?.number == 1 - before)
+        #expect(host.node { $0.role == "AXCheckBox" && $0.name == nearbyText }?.number == 1 - before)
 
         try await host.press("Microphone")
-        #expect(await host.settle { session.selectedSection == .microphone && host.node(named: liveTranscript) == nil })
+        #expect(await host.settle { session.selectedSection == .microphone && host.node(named: nearbyText) == nil })
         #expect(!barSays(host, "No unsaved changes"), "the draft was lost on another page")
         try await host.press("Recording")
-        #expect(await host.settle { host.node(named: liveTranscript) != nil })
-        #expect(host.node { $0.role == "AXCheckBox" && $0.name == liveTranscript }?.number == 1 - before,
+        #expect(await host.settle { host.node(named: nearbyText) != nil })
+        #expect(host.node { $0.role == "AXCheckBox" && $0.name == nearbyText }?.number == 1 - before,
                 "the switch came back showing the saved value, not the draft")
 
         try await host.press("Discard")
         #expect(await host.settle { barSays(host, "No unsaved changes") })
-        #expect(host.node { $0.role == "AXCheckBox" && $0.name == liveTranscript }?.number == before)
+        #expect(host.node { $0.role == "AXCheckBox" && $0.name == nearbyText }?.number == before)
         #expect(controller.preferences == session.draft.preferences)
     }
 
@@ -59,10 +59,10 @@ struct SettingsTransitionTests {
         let controller = F.sampleController()
         let (host, session) = host(controller)
         defer { host.close() }
-        await host.settle { host.node(named: liveTranscript) != nil }
+        await host.settle { host.node(named: nearbyText) != nil }
         let saved = controller.preferences
 
-        try await host.press(liveTranscript)
+        try await host.press(nearbyText)
         #expect(await host.settle { host.node(identifier: "settings.save")?.isEnabled == true })
         try await host.press("Save Changes")
         #expect(await host.settle { controller.preferences != saved }, "Save did not reach the controller")
@@ -76,10 +76,10 @@ struct SettingsTransitionTests {
         let controller = F.sampleController()
         let (host, _) = host(controller)
         defer { host.close() }
-        await host.settle { host.node(named: liveTranscript) != nil }
+        await host.settle { host.node(named: nearbyText) != nil }
         let conflict = SettingsDraftBarState.externalConflict.message
 
-        try await host.press(liveTranscript)
+        try await host.press(nearbyText)
         #expect(await host.settle { host.node(identifier: "settings.save")?.isEnabled == true })
         controller.preferences.hotkeys.optionPressToTalkEnabled.toggle()
         let external = controller.preferences.hotkeys.optionPressToTalkEnabled
@@ -100,11 +100,8 @@ struct SettingsTransitionTests {
         let session = base.session(for: controller, section: .microphone)
         let host = TransitionHost(size: CGSize(width: 860, height: 700), controller: controller) { SettingsView(session: session) }
         defer { host.close() }
-        let input = { host.views(NSPopUpButton.self).first { $0.itemTitles.contains("MacBook Pro Microphone") } }
-        #expect(await host.settle { input() != nil }, "no Input menu")
-        let menu = try #require(input())
-        // It showed nothing at all: the choice matched none of the listed inputs.
-        #expect(menu.titleOfSelectedItem == "Chosen microphone", "the Input menu shows “\(menu.titleOfSelectedItem ?? "")”")
+        #expect(await host.settle { host.menus(named: "Input").first?.value == "Chosen microphone" },
+                "The selected microphone was unplugged. The menu must still name it.")
         #expect(host.node { $0.text.hasPrefix("Not connected. Steno uses MacBook Pro Microphone") } != nil, "no note: \(host.names())")
         try await host.press("Follow the system input")
         #expect(await host.settle { host.node { $0.text.hasPrefix("Not connected.") } == nil }, "the note stayed after following the system")
@@ -125,7 +122,7 @@ struct OnboardingTransitionTests {
         defer { host.close() }
         let welcome = { host.node(named: "Steno") != nil && host.node(named: "Back") == nil }
         let permissions = { host.node(named: "Three permissions") != nil }
-        let firstDictation = { host.node(named: "Skip the first dictation and finish setup") != nil }
+        let firstDictation = { host.node(named: "Skip for Now") != nil }
         await host.settle { welcome() }
         #expect(welcome())
 

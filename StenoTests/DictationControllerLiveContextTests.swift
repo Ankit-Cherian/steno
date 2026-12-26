@@ -82,6 +82,40 @@ func controllerForwardsLiveContextStartOptions() async {
 }
 
 @MainActor
+@Test("Captions turned on during a recording without live words say when they start, until it ends", arguments: [false, true])
+func captionsNoteDuringRecording(hasLiveWords: Bool) async {
+    let controller = makeTestDictationController(
+        hotkey: LiveContextHotkeyService(),
+        mediaInterruption: LiveContextMediaInterruptionService(),
+        coordinator: LiveContextOptionsCoordinator()
+    )
+    controller.preferences.dictation.showLiveTranscriptWhileRecording = hasLiveWords
+    controller.preferences.recording.showsCaptions = false
+    func note(captions: Bool) -> String? {
+        var draft = controller.preferences
+        draft.recording.showsCaptions = captions
+        return RecordingSettingsSection(
+            preferences: .constant(draft), hotkeyRegistrationMessage: "",
+            recordsWithoutLiveWords: controller.recordsWithoutLiveWords
+        ).captionsNote
+    }
+    #expect(note(captions: true) == nil, "not recording")
+
+    controller.pressToTalkStart()
+    #expect(await waitForLiveContextCondition { controller.isRecording })
+    #expect(note(captions: false) == nil)
+    #expect(note(captions: true) == (hasLiveWords ? nil : "Captions start with your next dictation."))
+    // Saving the switch changes the next recording, not this one.
+    controller.preferences.recording.showsCaptions = true
+    #expect((note(captions: true) != nil) == !hasLiveWords)
+
+    controller.cancelActiveRecording()
+    #expect(await waitForLiveContextCondition { !controller.isRecording })
+    #expect(note(captions: true) == nil)
+    await controller.teardownAndWait()
+}
+
+@MainActor
 @Test("Controller waits for capture acknowledgement before presenting listening UI")
 func controllerPresentsOnlyAfterCaptureAcknowledgement() async {
     let coordinator = GatedCaptureAcknowledgementCoordinator()
@@ -111,6 +145,37 @@ func controllerPresentsOnlyAfterCaptureAcknowledgement() async {
 
     controller.cancelActiveRecording()
     presenter.setHostedEvidenceHandler(nil)
+    await controller.teardownAndWait()
+}
+
+@MainActor
+@Test("A password field's notice shows whether it comes before the overlay or after", arguments: [false, true])
+func passwordFieldNoticeWaitsForTheOverlay(comesFirst: Bool) async {
+    let coordinator = GatedCaptureAcknowledgementCoordinator()
+    let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
+    presenter.hostedEvidencePrepareOffscreen()
+    let controller = makeTestDictationController(
+        hotkey: LiveContextHotkeyService(),
+        overlay: presenter,
+        mediaInterruption: LiveContextMediaInterruptionService(),
+        coordinator: coordinator
+    )
+    controller.preferences.dictation.showLiveTranscriptWhileRecording = true
+    controller.pressToTalkStart()
+    #expect(await waitForLiveContextCondition { await coordinator.isWaitingForCapture() })
+    if comesFirst {
+        controller.receiveLiveTranscriptUnavailable(sessionID: coordinator.sessionID, reason: .passwordField)
+    }
+    await coordinator.acknowledgeCapture()
+    #expect(await waitForLiveContextCondition { controller.isRecording })
+    if !comesFirst {
+        #expect(presenter.hostedEvidenceContent()?.title != "Password field. Words stay hidden.")
+        controller.receiveLiveTranscriptUnavailable(sessionID: SessionID(), reason: .passwordField)
+        #expect(presenter.hostedEvidenceContent()?.title != "Password field. Words stay hidden.", "another recording's notice")
+        controller.receiveLiveTranscriptUnavailable(sessionID: coordinator.sessionID, reason: .passwordField)
+    }
+    #expect(presenter.hostedEvidenceContent()?.title == "Password field. Words stay hidden.")
+    controller.cancelActiveRecording()
     await controller.teardownAndWait()
 }
 
@@ -174,7 +239,7 @@ func controllerFinalizesStopRequestedBeforeCapabilityPublication() async {
     #expect(capture.cancelCalls == 0)
     #expect(await coordinator.endCalls == 1)
     #expect(await coordinator.cancelCalls == 0)
-    #expect(controller.status == "No speech detected.")
+    #expect(controller.status == DictationController.microphoneWasNotOn)
     await controller.teardownAndWait()
 }
 
@@ -263,7 +328,7 @@ func controllerStopsCaptureBeforeBlockedMediaBeginSettles() async {
     // An unanswered Pause does not hold up transcription.
     #expect(await waitForLiveContextCondition { await coordinator.completeCalls == 1 })
     #expect(await mediaGate.isWaiting)
-    #expect(await media.endCalls == 0)
+    #expect(media.endCalls == 0)
 
     // Once the Pause is answered, its token is released, after capture closed.
     await mediaGate.open()
@@ -381,7 +446,7 @@ private actor LiveContextOptionsCoordinator: DictationSessionCoordinating {
 }
 
 private actor GatedCaptureAcknowledgementCoordinator: DictationSessionCoordinating {
-    private let sessionID = SessionID()
+    nonisolated let sessionID = SessionID()
     private var captureContinuation: CheckedContinuation<Void, Never>?
 
     func startPressToTalk(appContext: AppContext) async throws -> SessionID {

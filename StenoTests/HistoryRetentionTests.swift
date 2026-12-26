@@ -51,7 +51,7 @@ func historyShowsEntriesOlderThanAMonth() async throws {
     #expect(listed.map(\.id) == entries.map(\.id))
     let found = HistoryRules.entries(controller.recentEntries, matching: "note 4", filter: .all)
     #expect(found.map(\.id) == [entries[4].id])
-    let inserted = HistoryRules.entries(controller.recentEntries, matching: "archived", filter: .inserted)
+    let inserted = HistoryRules.entries(controller.recentEntries, matching: "archived", filter: .sent)
     #expect(inserted.count == entries.count)
 }
 

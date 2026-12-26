@@ -113,13 +113,14 @@ struct DictationRecordControllerTests {
         #expect(record.vadEnabled == true)
         #expect(record.schemaVersion == 1)
         #expect(record.attemptID != nil)
-        #expect(record.outcome == "inserted")
+        #expect(entry.delivery == .sent)
+        #expect(record.outcome == "sent")
         #expect((record.endToEndMS ?? 0) >= 50)
         #expect(record.language == "en-US")
         #expect(record.cleanupStyle != nil)
         #expect(record.appName == "Test Editor")
         #expect(record.appBundleID == "com.example.steno-test-editor")
-        #expect(record.insertionMethod != nil)
+        #expect(record.insertionMethod == "typed")
         #expect(record.cleanupChanges?.contains(CleanupChangeRecord(kind: "replaced", before: "stenoh", after: "Steno")) == true)
         // Nothing from the editor or the audio is kept.
         let saved = try String(contentsOf: fixture.directory.appendingPathComponent("history.json"), encoding: .utf8)
@@ -142,7 +143,7 @@ struct DictationRecordControllerTests {
         #expect(DictationController.modelDisplayName(forModelPath: "") == nil)
     }
 
-    @Test("Fix a word changes this dictation, undoes, copies the corrected text and leaves Insights alone")
+    @Test("Fix a word changes this dictation, undoes, copies the corrected text and leaves no word in the usage file")
     func fixUndoAndCopy() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanUp() }
@@ -157,7 +158,6 @@ struct DictationRecordControllerTests {
         let controller = fixture.controller()
         defer { controller.teardown() }
         await controller.refreshHistory()
-        let insightsBefore = fixture.insightsFiles()
 
         let fixed = try await controller.applyWordFix(entryID: entry.id, original: "Sam", occurrence: 1, replacement: "Pam", appliesToFuture: false)
         #expect(fixed.cleanText == "Send it to Sam and Pam")
@@ -169,9 +169,10 @@ struct DictationRecordControllerTests {
 
         let undone = try await controller.undoLastWordFix(entryID: entry.id)
         #expect(undone.cleanText == "Send it to Sam and Sam")
-        #expect(controller.recentEntries.first?.fixes == nil)
+        #expect(controller.recentEntries.first?.fixes == [])
 
-        #expect(fixture.insightsFiles() == insightsBefore)
+        // Insights takes the new count behind the correction.
+        #expect(await eventuallyOnMain { fixture.insightsFiles().contains(entry.id.uuidString) })
         #expect(!fixture.insightsFiles().contains("Pam"))
     }
 

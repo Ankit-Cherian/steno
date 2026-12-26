@@ -50,12 +50,27 @@ struct SettingsCard<Content: View>: View {
     }
 }
 
+/// Between what is said and what Steno writes, in the corrections and shortcuts lists.
+struct SettingsArrow: View {
+    @Environment(\.quillTheme) private var theme
+
+    var body: some View {
+        Image(systemName: "arrow.right")
+            .font(.system(size: 11.5))
+            .foregroundStyle(theme.ink3)
+            .frame(width: 18)
+            .accessibilityHidden(true)
+    }
+}
+
 /// One setting: label and help on the left, the control on the right.
 struct SettingsRow<Accessory: View, Control: View>: View {
     let label: String
     var help: String?
     /// A problem with this setting, shown under the help in caution.
     var caution: String?
+    /// When a change takes effect, shown under the help in the text color.
+    var note: String?
     var isDimmed = false
     /// Puts the control under the label instead of at the right edge, for a control too wide to
     /// leave the label room, such as a three-way segmented control.
@@ -103,6 +118,12 @@ struct SettingsRow<Accessory: View, Control: View>: View {
         .accessibilityElement(children: .contain)
     }
 
+    func note(_ text: String?) -> Self {
+        var row = self
+        row.note = text
+        return row
+    }
+
     /// The control goes under the label.
     func controlBelow() -> Self {
         var row = self
@@ -127,6 +148,13 @@ struct SettingsRow<Accessory: View, Control: View>: View {
             }
             if let caution {
                 SettingsCautionLine(text: caution)
+            }
+            if let note {
+                Text(note)
+                    .settingsFont(.caption)
+                    .foregroundStyle(theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 3)
             }
         }
         .opacity(isDimmed ? 0.5 : 1)
@@ -197,7 +225,7 @@ struct SettingsStatusLabel: View {
             case .quiet:
                 EmptyView()
             }
-            Text(text).font(.system(size: 12, weight: .medium))
+            Text(text).groveFont(12, .medium)
         }
         .foregroundStyle(color)
         .accessibilityElement(children: .ignore)

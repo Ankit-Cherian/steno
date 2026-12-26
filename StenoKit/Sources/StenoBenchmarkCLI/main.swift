@@ -95,35 +95,36 @@ enum StenoBenchmarkCLI {
         }
     }
 
-    private static func runRaw(_ command: ParsedCommand) async throws {
-        let manifestPath = try command.required("manifest")
-        let outputPath = try command.required("output")
-        let whisperCLIPath = try command.required("whisper-cli")
-        let modelPath = try command.required("model")
-        let defaultLanguage = command.optional("default-language")
-        var extraArguments = command.values("extra-arg")
-
-        if let threadsText = command.optional("threads") {
-            guard let threads = Int(threadsText), threads > 0 else {
-                throw CLIError.invalidValue(argument: "threads", value: threadsText)
-            }
-            extraArguments.append(contentsOf: ["-t", "\(threads)"])
+    private static func rawConfiguration(_ command: ParsedCommand) throws -> RawRunConfiguration {
+        var arguments = command.values("extra-arg")
+        if let threads = try parseOptionalInt(command.optional("threads"), argument: "threads") {
+            arguments += ["-t", String(threads)]
         }
-
-        let manifest = try BenchmarkIO.loadManifest(at: manifestPath)
-        let rawOutput = await BenchmarkRunner.runRaw(
-            manifest: manifest,
-            configuration: RawRunConfiguration(
-                manifestPath: manifestPath,
-                whisperConfiguration: BenchmarkWhisperConfiguration(
-                    whisperCLIPath: whisperCLIPath,
-                    modelPath: modelPath,
-                    additionalArguments: extraArguments,
-                    defaultLanguageHint: defaultLanguage
-                )
+        return try RawRunConfiguration(
+            manifestPath: command.required("manifest"),
+            whisperConfiguration: BenchmarkWhisperConfiguration(
+                whisperCLIPath: command.required("whisper-cli"),
+                modelPath: command.required("model"),
+                additionalArguments: arguments,
+                defaultLanguageHint: command.optional("default-language")
             )
         )
+    }
 
+    private static func pipelineConfiguration(_ command: ParsedCommand) throws -> PipelineRunConfiguration {
+        try PipelineRunConfiguration(
+            profile: parseProfile(command),
+            lexicon: parseLexicon(command),
+            manifestPath: command.required("manifest"),
+            latencyIterations: parseOptionalInt(command.optional("latency-iterations"), argument: "latency-iterations") ?? 1
+        )
+    }
+
+    private static func runRaw(_ command: ParsedCommand) async throws {
+        let outputPath = try command.required("output")
+        let configuration = try rawConfiguration(command)
+        let manifest = try BenchmarkIO.loadManifest(at: configuration.manifestPath)
+        let rawOutput = await BenchmarkRunner.runRaw(manifest: manifest, configuration: configuration)
         try BenchmarkIO.saveRawOutput(rawOutput, to: outputPath)
         print(
             "Raw benchmark saved to \(outputPath) — samples=\(rawOutput.summary.totalSamples), failureRate=\(formatPercent(rawOutput.summary.failureRate)), WER=\(formatDecimal(rawOutput.summary.wer))"
@@ -134,25 +135,14 @@ enum StenoBenchmarkCLI {
         let manifestPath = try command.required("manifest")
         let rawPath = try command.required("raw")
         let outputPath = try command.required("output")
-        let profile = try parseProfile(command)
-        let lexicon = try parseLexicon(command)
-        let latencyIterations = try parseOptionalInt(
-            command.optional("latency-iterations"),
-            argument: "latency-iterations"
-        ) ?? 1
-
-        let manifest = try BenchmarkIO.loadManifest(at: manifestPath)
+        let configuration = try pipelineConfiguration(command)
         let rawOutput = try BenchmarkIO.loadRawOutput(at: rawPath)
+        let manifest = try BenchmarkIO.loadManifest(at: manifestPath, matching: rawOutput.runtime.identity?.manifestSHA256)
 
         let pipelineOutput = await BenchmarkRunner.runPipeline(
             manifest: manifest,
             rawOutput: rawOutput,
-            configuration: PipelineRunConfiguration(
-                profile: profile,
-                lexicon: lexicon,
-                manifestPath: manifestPath,
-                latencyIterations: latencyIterations
-            )
+            configuration: configuration
         )
         try BenchmarkIO.savePipelineOutput(pipelineOutput, to: outputPath)
         print(
@@ -174,9 +164,10 @@ enum StenoBenchmarkCLI {
         let macPath = try command.required("mac-sanity")
         let outputPath = try command.required("output")
 
-        let manifest = try BenchmarkIO.loadManifest(at: manifestPath)
         let raw = try BenchmarkIO.loadRawOutput(at: rawPath)
         let pipeline = try BenchmarkIO.loadPipelineOutput(at: pipelinePath)
+        let manifest = try BenchmarkIO.loadManifest(at: manifestPath, matching: raw.runtime.identity?.manifestSHA256)
+        try BenchmarkValidation.validateReportInputs(manifest: manifest, raw: raw, pipeline: pipeline)
         let macSanity = try BenchmarkIO.loadMacSanityChecklist(at: macPath)
 
         let report = BenchmarkReportRenderer.render(
@@ -200,88 +191,51 @@ enum StenoBenchmarkCLI {
     private static func validatePipeline(_ command: ParsedCommand) throws {
         let pipelinePath = try command.required("pipeline")
 
-        let maxWERDeltaText = command.optional("max-wer-delta") ?? "0"
-        guard let maxWERDelta = Double(maxWERDeltaText) else {
-            throw CLIError.invalidValue(argument: "max-wer-delta", value: maxWERDeltaText)
+        var options = command.options
+        for (key, values) in options where values.count != 1 || values[0].isEmpty {
+            throw CLIError.usage("Supply one nonempty value for --\(key).")
         }
-
-        let maxCERDeltaText = command.optional("max-cer-delta") ?? "0"
-        guard let maxCERDelta = Double(maxCERDeltaText) else {
-            throw CLIError.invalidValue(argument: "max-cer-delta", value: maxCERDeltaText)
+        options.removeValue(forKey: "pipeline")
+        let manifestPath = options.removeValue(forKey: "manifest")?.first
+        let hasLexicon = options.removeValue(forKey: "lexicon") != nil
+        let count = options.removeValue(forKey: "max-regressed-samples")?.first ?? "0"
+        guard let maxRegressed = Int(count), maxRegressed >= 0 else {
+            throw CLIError.invalidValue(argument: "max-regressed-samples", value: count)
         }
-
-        let maxRegressedText = command.optional("max-regressed-samples") ?? "0"
-        guard let maxRegressed = Int(maxRegressedText), maxRegressed >= 0 else {
-            throw CLIError.invalidValue(argument: "max-regressed-samples", value: maxRegressedText)
+        func number(_ key: String) throws -> Double? {
+            try parseOptionalDouble(options.removeValue(forKey: key)?.first, argument: key)
         }
-
-        let minTermRecallAccuracy = try parseOptionalDouble(
-            command.optional("min-term-recall-accuracy"),
-            argument: "min-term-recall-accuracy"
+        let thresholds = try PipelineValidationThresholds(
+            maxWERDelta: number("max-wer-delta") ?? 0,
+            maxCERDelta: number("max-cer-delta") ?? 0,
+            maxRegressedSamples: maxRegressed,
+            minTermRecallAccuracy: number("min-term-recall-accuracy"),
+            minRepairResolutionRate: number("min-repair-resolution-rate"),
+            maxUnintendedRewriteRate: number("max-unintended-rewrite-rate"),
+            minLiteralRepairPhrasePreservationRate: number("min-literal-repair-phrase-preservation-rate"),
+            maxPunctuationArtifactRate: number("max-punctuation-artifact-rate"),
+            minCommandPassthroughAccuracy: number("min-command-passthrough-accuracy"),
+            maxNoSpeechFalseInsertRate: number("max-no-speech-false-insert-rate"),
+            baselineP90LatencyMS: number("baseline-p90-latency-ms"),
+            maxP90RegressionRatio: number("max-p90-regression-ratio"),
+            maxP90LatencyMS: number("max-p90-latency-ms"),
+            maxP99LatencyMS: number("max-p99-latency-ms")
         )
-        let minRepairResolutionRate = try parseOptionalDouble(
-            command.optional("min-repair-resolution-rate"),
-            argument: "min-repair-resolution-rate"
-        )
-        let maxUnintendedRewriteRate = try parseOptionalDouble(
-            command.optional("max-unintended-rewrite-rate"),
-            argument: "max-unintended-rewrite-rate"
-        )
-        let minLiteralRepairPhrasePreservationRate = try parseOptionalDouble(
-            command.optional("min-literal-repair-phrase-preservation-rate"),
-            argument: "min-literal-repair-phrase-preservation-rate"
-        )
-        let maxPunctuationArtifactRate = try parseOptionalDouble(
-            command.optional("max-punctuation-artifact-rate"),
-            argument: "max-punctuation-artifact-rate"
-        )
-        let minCommandPassthroughAccuracy = try parseOptionalDouble(
-            command.optional("min-command-passthrough-accuracy"),
-            argument: "min-command-passthrough-accuracy"
-        )
-        let maxNoSpeechFalseInsertRate = try parseOptionalDouble(
-            command.optional("max-no-speech-false-insert-rate"),
-            argument: "max-no-speech-false-insert-rate"
-        )
-        let baselineP90LatencyMS = try parseOptionalDouble(
-            command.optional("baseline-p90-latency-ms"),
-            argument: "baseline-p90-latency-ms"
-        )
-        let maxP90RegressionRatio = try parseOptionalDouble(
-            command.optional("max-p90-regression-ratio"),
-            argument: "max-p90-regression-ratio"
-        )
-        let maxP90LatencyMS = try parseOptionalDouble(
-            command.optional("max-p90-latency-ms"),
-            argument: "max-p90-latency-ms"
-        )
-        let maxP99LatencyMS = try parseOptionalDouble(
-            command.optional("max-p99-latency-ms"),
-            argument: "max-p99-latency-ms"
-        )
+        if let key = options.keys.sorted().first { throw CLIError.usage("Unknown validation option --\(key).") }
 
         let pipeline = try BenchmarkIO.loadPipelineOutput(at: pipelinePath)
-        let thresholds = PipelineValidationThresholds(
-            maxWERDelta: maxWERDelta,
-            maxCERDelta: maxCERDelta,
-            maxRegressedSamples: maxRegressed,
-            minTermRecallAccuracy: minTermRecallAccuracy,
-            minRepairResolutionRate: minRepairResolutionRate,
-            maxUnintendedRewriteRate: maxUnintendedRewriteRate,
-            minLiteralRepairPhrasePreservationRate: minLiteralRepairPhrasePreservationRate,
-            maxPunctuationArtifactRate: maxPunctuationArtifactRate,
-            minCommandPassthroughAccuracy: minCommandPassthroughAccuracy,
-            maxNoSpeechFalseInsertRate: maxNoSpeechFalseInsertRate,
-            baselineP90LatencyMS: baselineP90LatencyMS,
-            maxP90RegressionRatio: maxP90RegressionRatio,
-            maxP90LatencyMS: maxP90LatencyMS,
-            maxP99LatencyMS: maxP99LatencyMS
-        )
-        try BenchmarkValidation.validatePipeline(pipeline, thresholds: thresholds)
+        let manifest = try manifestPath.map {
+            try BenchmarkIO.loadManifest(at: $0, matching: pipeline.runtime.identity?.manifestSHA256)
+        }
+        let lexicon = hasLexicon || pipeline.lexiconEntryCount == 0 ? try parseLexicon(command) : nil
+        if manifest == nil, hasLexicon || pipeline.evidenceTier == .releaseSignoff {
+            throw CLIError.missingArgument("manifest")
+        }
+        if lexicon == nil, pipeline.evidenceTier == .releaseSignoff { throw CLIError.missingArgument("lexicon") }
+        try BenchmarkValidation.validatePipeline(pipeline, thresholds: thresholds, manifest: manifest, lexicon: lexicon)
 
-        print(
-            "Pipeline validation passed for \(pipelinePath) with thresholds: maxWERDelta=\(formatDecimal(maxWERDelta)), maxCERDelta=\(formatDecimal(maxCERDelta)), maxRegressedSamples=\(maxRegressed)"
-        )
+        let scope = manifest == nil ? "reported samples only, manifest coverage unchecked" : "checked against manifest"
+        print("Cleanup comparison passed (\(scope)). Samples: \(pipeline.samples.count).")
     }
 
     private static func validateContinuationCorpus(_ command: ParsedCommand) throws {
@@ -463,53 +417,17 @@ enum StenoBenchmarkCLI {
     }
 
     private static func runAll(_ command: ParsedCommand) async throws {
-        let manifestPath = try command.required("manifest")
+        let rawConfig = try rawConfiguration(command)
+        let pipelineConfig = try pipelineConfiguration(command)
         let rawOutputPath = try command.required("raw-output")
         let pipelineOutputPath = try command.required("pipeline-output")
         let macSanityPath = try command.required("mac-sanity")
         let reportOutputPath = try command.required("report-output")
-        let whisperCLIPath = try command.required("whisper-cli")
-        let modelPath = try command.required("model")
-
-        let defaultLanguage = command.optional("default-language")
-        var extraArguments = command.values("extra-arg")
-        if let threadsText = command.optional("threads") {
-            guard let threads = Int(threadsText), threads > 0 else {
-                throw CLIError.invalidValue(argument: "threads", value: threadsText)
-            }
-            extraArguments.append(contentsOf: ["-t", "\(threads)"])
-        }
-
-        let manifest = try BenchmarkIO.loadManifest(at: manifestPath)
-        let rawOutput = await BenchmarkRunner.runRaw(
-            manifest: manifest,
-            configuration: RawRunConfiguration(
-                manifestPath: manifestPath,
-                whisperConfiguration: BenchmarkWhisperConfiguration(
-                    whisperCLIPath: whisperCLIPath,
-                    modelPath: modelPath,
-                    additionalArguments: extraArguments,
-                    defaultLanguageHint: defaultLanguage
-                )
-            )
-        )
+        let manifest = try BenchmarkIO.loadManifest(at: rawConfig.manifestPath)
+        let rawOutput = await BenchmarkRunner.runRaw(manifest: manifest, configuration: rawConfig)
         try BenchmarkIO.saveRawOutput(rawOutput, to: rawOutputPath)
-
-        let profile = try parseProfile(command)
-        let lexicon = try parseLexicon(command)
-        let latencyIterations = try parseOptionalInt(
-            command.optional("latency-iterations"),
-            argument: "latency-iterations"
-        ) ?? 1
         let pipelineOutput = await BenchmarkRunner.runPipeline(
-            manifest: manifest,
-            rawOutput: rawOutput,
-            configuration: PipelineRunConfiguration(
-                profile: profile,
-                lexicon: lexicon,
-                manifestPath: manifestPath,
-                latencyIterations: latencyIterations
-            )
+            manifest: manifest, rawOutput: rawOutput, configuration: pipelineConfig
         )
         try BenchmarkIO.savePipelineOutput(pipelineOutput, to: pipelineOutputPath)
 
@@ -700,7 +618,7 @@ enum StenoBenchmarkCLI {
 
     private static func parseOptionalDouble(_ raw: String?, argument: String) throws -> Double? {
         guard let raw, !raw.isEmpty else { return nil }
-        guard let value = Double(raw) else {
+        guard let value = Double(raw), value.isFinite else {
             throw CLIError.invalidValue(argument: argument, value: raw)
         }
         return value
@@ -782,6 +700,8 @@ enum StenoBenchmarkCLI {
 
           validate-pipeline
             --pipeline <path>
+            [--manifest <path>] (checks the expected samples, required for release evidence)
+            [--lexicon <path>] (include the original lexicon to check all metrics)
             [--max-wer-delta <double>] (default: 0)
             [--max-cer-delta <double>] (default: 0)
             [--max-regressed-samples <int>] (default: 0)

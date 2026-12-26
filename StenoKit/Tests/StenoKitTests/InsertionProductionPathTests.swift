@@ -46,6 +46,55 @@ func productionPathTypesIntoFrontmostTarget() async {
     #expect(await clipboard.latestValue == "")
 }
 
+@Test("The target app is brought forward only when it does not already have the keyboard", arguments: [
+    (false, false), (true, false), (false, true),
+])
+func activationOnlyWhenNeeded(otherAppInFront: Bool, stenoHasKeyboard: Bool) async {
+    let keys = FakeKeyPoster()
+    let activator = FakeApplicationActivator()
+    if otherAppInFront { activator.switchToOtherApp("com.apple.Notes", targetRefusesActivation: false) }
+    activator.stenoHasKeyboard = stenoHasKeyboard
+    let service = makeProductionInsertionService(
+        clipboard: MemoryClipboardService(), keys: keys, activator: activator, accessibility: FakeAccessibilityClient())
+
+    let result = await service.insert(text: "hello there", target: productionPathContext)
+
+    #expect(result.status == .inserted)
+    #expect(keys.typedText == ["hello there"])
+    let needed = otherAppInFront || stenoHasKeyboard
+    #expect(activator.activationRequests == (needed ? [productionPathBundleID] : []))
+}
+
+@Test("Switching apps just after the target was seen in front copies the text instead of typing it")
+func switchingAppsAtTheLastInstantTypesNothing() async {
+    let keys = FakeKeyPoster()
+    let clipboard = MemoryClipboardService()
+    let activator = FakeApplicationActivator()
+    let accessibility = FakeAccessibilityClient()
+    let insertionGuard = InsertionTargetGuard(
+        startCapture: EditorTargetHandle.capture(target: productionPathContext, client: accessibility),
+        lookup: { EditorTargetHandle.capture(target: $0, client: accessibility) }
+    )
+    var system = makeFakeInsertionSystem(keys: keys, activator: activator, accessibility: accessibility)
+    system.hasKeyboard = { bundleID in
+        let wasInFront = activator.frontmostBundleIdentifier() == bundleID
+        activator.switchToOtherApp("com.apple.Notes", targetRefusesActivation: true)
+        accessibility.focusOtherApp("com.apple.Notes")
+        return wasInFront
+    }
+    let service = InsertionService(transports: MacInsertionTransportFactory.makeTransports(
+        orderedMethods: defaultInsertionOrder, clipboard: clipboard, system: system))
+
+    let result = await service.insert(
+        text: "meant for the editor", target: productionPathContext, editorTarget: nil, insertionGuard: insertionGuard,
+        clipboardRecoveryText: "meant for the editor", commitAuthorization: InsertionCommitAuthorization())
+
+    #expect(result.status == .copiedOnly)
+    #expect(keys.events.isEmpty)
+    #expect(accessibility.writes.isEmpty)
+    #expect(await clipboard.latestValue == "meant for the editor")
+}
+
 @Test("Default settings copy instead of typing when the target app can't be brought to the front")
 func productionPathCopiesWhenTargetAppIsNotFrontmost() async {
     let keys = FakeKeyPoster()

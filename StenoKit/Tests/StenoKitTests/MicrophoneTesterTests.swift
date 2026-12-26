@@ -119,6 +119,17 @@ struct MicrophoneTesterTests {
         #expect(!fixture.meter.isRunning)
     }
 
+    @Test("A test does not open the microphone while Steno has no access to it")
+    func accessOff() {
+        let fixture = TesterFixture()
+        fixture.microphoneAllowed = false
+        #expect(throws: MicrophoneTestError.microphoneAccessOff) {
+            try fixture.tester.start(deviceID: nil)
+        }
+        #expect(fixture.sources.isEmpty)
+        #expect(!fixture.tester.isRunning)
+    }
+
     @Test("An input that ends by itself, such as an unplugged microphone, ends the test")
     func sourceEnds() throws {
         let fixture = TesterFixture()
@@ -143,6 +154,7 @@ struct MicrophoneTesterTests {
 @MainActor
 private final class TesterFixture {
     var dictationActive = false
+    var microphoneAllowed = true
     var connected: [String: AudioDeviceID] = [:]
     var sourcesFail = false
     var sources: [FakeLevelSource] = []
@@ -156,6 +168,7 @@ private final class TesterFixture {
     ) {
         tester = MacMicrophoneTester(
             isDictationActive: { [unowned self] in self.dictationActive },
+            isMicrophoneAllowed: { [unowned self] in self.microphoneAllowed },
             makeSource: { [unowned self] deviceID in
                 let source = FakeLevelSource(fails: self.sourcesFail)
                 self.sources.append(source)

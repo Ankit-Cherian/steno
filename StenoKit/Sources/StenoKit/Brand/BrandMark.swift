@@ -383,6 +383,9 @@ public enum BrandMark {
         public static let settleDuration: Double = 0.35
         /// The result's line completing.
         public static let resultDuration: Double = 0.35
+        /// Under Reduce Motion a level shows as opacity in this range, changed at most this often.
+        public static let reducedOpacity: ClosedRange<Float> = 0.45...1
+        public static let reducedInterval: Double = 0.1
 
         /// The rhythm across the barbs at a phase, 0...1: two waves, as in the motion study.
         public static func rhythm(barb k: Int, phase: CGFloat) -> CGFloat {

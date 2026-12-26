@@ -34,7 +34,7 @@ struct ShellCoverageTransitionTests {
         let text = F.longText + " " + F.longText
         let latest = TranscriptEntry(appBundleID: "com.apple.mail", rawText: text, cleanText: text, audioURL: nil,
                                      insertionStatus: .inserted, record: WindowSampleData.latestRecord)
-        let controller = F.sampleController([latest, F.entry(WindowSampleData.groceries, minutesAgo: 5)])
+        let controller = F.sampleController([latest] + F.beforeNow([F.entry(WindowSampleData.groceries, minutesAgo: 5)]))
         let host = host(controller)
         defer { host.close() }
         await host.settle { isOnToday(host) }
@@ -47,8 +47,8 @@ struct ShellCoverageTransitionTests {
                 "How it was written is at \(host.node(named: "How it was written")?.screenFrame ?? .zero), outside \(window)")
     }
 
-    @Test("A row under Earlier today opens History on that dictation, and Show in History opens History")
-    func earlierRowAndShowInHistory() async throws {
+    @Test("A row on Today opens in place, its Show in History opens History on it, and the heading's opens History")
+    func rowAndShowInHistory() async throws {
         let entries = [F.entry(WindowSampleData.latestText), F.entry(WindowSampleData.groceries, minutesAgo: 4),
                        F.entry(WindowSampleData.booking, minutesAgo: 8)]
         let controller = F.sampleController(entries)
@@ -56,33 +56,21 @@ struct ShellCoverageTransitionTests {
         defer { host.close() }
         await host.settle { isOnToday(host) }
 
-        let row = try #require(host.node { $0.role == "AXButton" && $0.name.hasPrefix("Book a table") })
-        #expect(row.help == "Opens it in History")
+        let row = try #require(host.node { $0.role == "AXButton" && $0.name.contains("Book a table") }, "\(host.names())")
         #expect(row.press())
+        #expect(await host.settle { host.transcriptViews().first?.textStorage?.string == GroveFlowText.displayText(entries[2].cleanText) },
+                "the row did not open: \(host.names())")
+        #expect(isOnToday(host))
+        let open = try #require(host.node(named: "Open dictation"))
+        let show = try #require(host.nodes(under: open).first { $0.role == "AXButton" && $0.name == "Show in History" })
+        #expect(show.press())
         #expect(await host.settle { isOnHistory(host) && readerText(host) == GroveFlowText.displayText(entries[2].cleanText) },
-                "the row opened \(readerText(host)?.prefix(30) ?? "nothing")")
+                "History opened on \(readerText(host)?.prefix(30) ?? "nothing")")
 
         try await host.selectSegment("Today")
         #expect(await host.settle { isOnToday(host) })
         try await host.press("Show in History")
         #expect(await host.settle { isOnHistory(host) })
-    }
-
-    @Test("Earlier today's last row opens History on the first dictation it left out, in view")
-    func earlierTodayMoreOpensHistory() async throws {
-        let entries = (0..<20).map { F.entry("Note number \($0) for the morning review.", minutesAgo: Double($0) / 60) }
-        let controller = F.sampleController(entries)
-        // Tall enough that Today's lazy list builds its last row.
-        let host = host(controller, size: CGSize(width: 1120, height: 1_600))
-        defer { host.close() }
-        await host.settle { isOnToday(host) }
-
-        try await host.press("7 more in History")
-        let firstLeftOut = entries[13]
-        #expect(await host.settle { isOnHistory(host) && readerText(host) == GroveFlowText.displayText(firstLeftOut.cleanText) },
-                "History opened on \(readerText(host)?.prefix(30) ?? "nothing")")
-        let row = try #require(host.node(identifier: "history.row.\(firstLeftOut.id.uuidString)"), "the row is not in the list")
-        #expect(host.window.frame.contains(row.screenFrame.insetBy(dx: 2, dy: 2)), "the row is at \(row.screenFrame), outside \(host.window.frame)")
     }
 
     @Test("A dictation keeps going while the window switches sections, and Today shows it on return")
@@ -184,26 +172,26 @@ struct ShellCoverageTransitionTests {
 
     @Test("A dictation that fails on Today says so once, in the strip, and Today goes back to its stage")
     func failedDictationOnTodayShowsOnce() async throws {
-        let session = try await WindowDictation.make()
-        defer { Task { await session.close() } }
-        await session.coordinator.failNextTranscription("The speech model could not be loaded.")
-        let host = host(session.controller)
-        defer { host.close() }
-        await host.settle { isOnToday(host) }
+        try await withDictation { session, coordinator in
+            await coordinator.failNextTranscription("The speech model could not be loaded.")
+            let host = host(session.controller)
+            defer { host.close() }
+            await host.settle { isOnToday(host) }
 
-        try await host.press("Dictate")
-        try await host.press("Stop and copy")
-        #expect(await host.settle { says(host, "The speech model could not be loaded") }, "no error: \(host.names().prefix(12))")
-        // Past the wait for a result that never comes, the stage is back and the error is said once.
-        #expect(await host.settle(timeout: .seconds(6)) { isOnToday(host) }, "Today did not go back to its stage: \(host.names().prefix(12))")
-        let mentions = host.nodes().filter { $0.text.contains("speech model could not be loaded") }
-        #expect(mentions.count == 1, "Today says it \(mentions.count) times: \(mentions.map(\.text))")
-        #expect(!says(host, "That dictation didn’t finish"))
-        #expect(host.nodes(named: "Open Settings").count == 1)
-        #expect(session.controller.recoverySection == .engine, "the strip opens \(session.controller.recoverySection)")
+            try await host.press("Dictate")
+            try await host.press("Stop and copy")
+            #expect(await host.settle { says(host, "The speech model could not be loaded") }, "no error: \(host.names().prefix(12))")
+            // Past the wait for a result that never comes, the stage is back and the error is said once.
+            #expect(await host.settle(timeout: .seconds(6)) { isOnToday(host) }, "Today did not go back to its stage: \(host.names().prefix(12))")
+            let mentions = host.nodes().filter { $0.text.contains("speech model could not be loaded") }
+            #expect(mentions.count == 1, "Today says it \(mentions.count) times: \(mentions.map(\.text))")
+            #expect(!says(host, "That dictation didn’t finish"))
+            #expect(host.nodes(named: "Open Settings").count == 1)
+            #expect(session.controller.recoverySection == .engine, "the strip opens \(session.controller.recoverySection)")
 
-        try await host.selectSegment("History")
-        #expect(await host.settle { isOnHistory(host) && says(host, "The speech model could not be loaded") }, "History lost the strip")
+            try await host.selectSegment("History")
+            #expect(await host.settle { isOnHistory(host) && says(host, "The speech model could not be loaded") }, "History lost the strip")
+        }
     }
 
     @Test("A missing speech model shows a strip on every section that names the fix and cannot be dismissed")
@@ -217,6 +205,25 @@ struct ShellCoverageTransitionTests {
             #expect(await host.settle { check(host) && says(host, "Speech model not found") }, "\(segment): \(host.names().prefix(8))")
             #expect(host.node(named: "Open Speech Model Settings") != nil)
             #expect(host.node(named: "Dismiss") == nil, "the missing-model strip can be dismissed on \(segment)")
+        }
+    }
+
+    @Test("A strip lines up with the page under it, in a small window and a wide one")
+    func stripLinesUpWithThePage() async throws {
+        SpeechModelAvailability.previewMissing = true
+        defer { SpeechModelAvailability.previewMissing = false }
+        let host = host(F.sampleController(), size: GroveRenderHarness.minimumSize)
+        defer { host.close() }
+        await host.settle { isOnToday(host) }
+        try await host.selectSegment("History")
+        for width in [GroveRenderHarness.minimumSize.width, 1600] {
+            await host.resize(to: CGSize(width: width, height: 900))
+            #expect(await host.settle { host.node(named: "Open Speech Model Settings") != nil && isOnHistory(host) })
+            let button = try #require(host.node(named: "Open Speech Model Settings")).screenFrame
+            let window = host.window.frame
+            let column = min(GroveMetrics.columnMaxWidth, width - 2 * GroveMetrics.columnMargin)
+            let edge = window.midX + column / 2
+            #expect(button.maxX < edge && button.maxX > edge - 40, "at \(Int(width)) pt the strip ends near \(Int(button.maxX)), the page at \(Int(edge))")
         }
     }
 
