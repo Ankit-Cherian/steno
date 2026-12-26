@@ -506,6 +506,8 @@ struct OverlayDraggingTests {
         if low { presenter.move(.bottom) }
         var seen = 0, worst: CGFloat = 0
         func look() {
+            // What is on screen. Until a change is drawn, the words' new place is known and the ink's isn't.
+            CATransaction.flush()
             guard !view.words.isHidden, let ink = view.shownInk, let words = view.words.shownRect else { return }
             seen += 1
             worst = max(worst, ink.minX - words.minX, words.maxX - ink.maxX, ink.minY - words.minY, words.maxY - ink.maxY)
@@ -535,7 +537,9 @@ struct OverlayDraggingTests {
         }
         try rig.send(.leftMouseUp, at: edge)
         try await wait(30)
-        #expect(seen > 150 && checked > 10 && worst < 1.5, "seen \(seen), checked \(checked), words \(worst) points outside the ink")
+        #expect(seen > 150, "seen \(seen)")
+        #expect(checked > 10, "checked \(checked)")
+        #expect(worst < 1.5, "words \(worst) points outside the ink")
     }
 
     @Test("With 30 minutes of words, a pull stays quick and keeps nothing it doesn't need")

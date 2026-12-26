@@ -124,7 +124,8 @@ struct HandsFreeEscapeControllerTests {
         }
         try #require(await undoWindowEventually { await harness.capture.startedCount() == 1 })
         try #require(await undoWindowEventually { @MainActor in controller.recordingLifecycleState == .recordingHandsFree })
-        #expect(harness.hotkey.discardsHandsFreeWithEscape)
+        // Escape is taken once the microphone has said it is on, a moment after the start.
+        #expect(await undoWindowEventually { @MainActor in harness.hotkey.discardsHandsFreeWithEscape })
         try await Task.sleep(for: .milliseconds(20))
 
         harness.hotkey.onHandsFreeEscape?()
