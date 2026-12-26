@@ -2,7 +2,7 @@
 
 `StenoKit` contains Steno's audio capture, Whisper runtime, text cleanup, insertion, history, usage analytics, and media controls. It also provides the benchmark runner and release-evaluation tools.
 
-The macOS app in `Steno/` connects these services to its windows, settings, onboarding, menu bar, and application lifecycle. The package includes the recording overlay's presentation and layout helpers.
+The macOS app in `Steno/` connects these services to its windows, settings, onboarding, menu bar, and application lifecycle. The package includes the dictation overlay and captions: how they are drawn, laid out and moved.
 
 Requires Swift 6.2 or later. The package targets macOS 13 or later; the app and native runtime build use Apple silicon. See [the source setup guide](../QUICKSTART.md) for the Xcode host requirements and local runtime setup.
 
@@ -15,9 +15,9 @@ Requires Swift 6.2 or later. The package targets macOS 13 or later; the app and 
 - `WhisperCLITranscriptionEngine`: local `whisper.cpp` adapter
 - `RetainedWhisperTranscriptionEngine`: reuses a loaded model, serializes requests, and handles CLI fallback, cancellation, configuration changes, and shutdown
 - `RuleBasedCleanupEngine`: local cleanup pipeline
-- `InsertionService`: target-aware insertion routing
+- `InsertionService` checks the target and attempts delivery. `DictationDelivery` describes what the editor acknowledged, what Steno sent or copied, and what needs review.
 - `HistoryStore`: transcript persistence and recovery
-- `UsageAnalyticsStore`: separate aggregate per-session usage persistence and calculation
+- `UsageAnalyticsStore`: saves usage counts for each session, apart from History, and calculates the totals
 - `MacMediaInterruptionService`: pauses and resumes only the app it verifies, leaving uncertain playback state alone
 - `PersonalLexiconService`: term correction and alias handling
 - `StyleProfileService`: cleanup policy selection
@@ -56,18 +56,18 @@ The main interfaces are:
 - `StyleProfileService`
 - `SnippetService`
 
-## Unreleased 1.0 Package Changes
+## How the package behaves
 
 - Whisper stays loaded between compatible dictations in a private helper connected through inherited pipes, with no network listener. The first request loads the model; changes to the model, VAD, or other load configuration require a reload. Cancellation, unloading, and shutdown release retained resources. Recoverable helper failures can use a per-request CLI fallback; cancellation, stale responses, and VAD integrity failures do not.
 - The versioned streaming protocol supports live transcripts, cooperative cancellation, and priority for final recognition. It validates PCM frame counts and digests. Session, controller, runtime, revision, and audio-watermark checks prevent stale previews from reaching a newer recording.
-- Live text can revise itself. The overlay displays a limited, line-aware portion of the current text without joining previous previews or changing the final transcript. Voice-activity detection skips preview decoding only for confirmed new silence; resumed speech, unknown evidence, and final decoding retain their normal paths.
+- Live text can revise itself. The preview hears the last 12 seconds at a time. The overlay keeps the earlier words and lines the new ones up with them. None of this changes the final transcript. Voice-activity detection skips preview decoding only for confirmed new silence; resumed speech, unknown evidence, and final decoding retain their normal paths.
 - Nearby editor text is limited to the active target and checked again before insertion. Automatic continuation is restricted to English in supported fields in Apple Mail, Notes, and TextEdit; secure and unsupported fields are excluded. The independent `lowercase <payload>` command and `literal lowercase <text>` escape run around the existing cleanup steps.
 - Insights stores session metadata separately from transcript history, without transcript text or audio. It provides calendar activity, streaks, words, known time, session counts, weighted speed, cleanup coverage, and top apps.
-- Media Pause and Play commands apply only to the verified app and process. Uncertain playback state, cancellation, and rapid restarts cannot authorize an unrelated resume.
-- Cleanup preserves ambiguous language, repairs, punctuation, and lexicon intent. Only explicitly selected Aggressive cleanup removes its supported filler phrases.
+- Media Pause and Play commands apply only to the verified app and process. If playback is uncertain, a recording is canceled or a new one starts quickly, Steno never resumes an app it didn't pause.
+- Cleanup keeps words that could be meant literally, along with repairs, punctuation and lexicon corrections. Only Thorough cleanup, which people have to choose, removes the filler phrases on its list.
 - Benchmark results identify their inputs and runtime. Package and hosted macOS tests cover the retained runtime and related app behavior.
 
-The retained helper is built from the audited `whisper.cpp` revision `764482c3175d9c3bc6089c1ec84df7d1b9537d83` into `vendor/whisper.cpp/build-steno/bin/`. The canonical build targets Apple silicon and macOS 13+, disables the server, RPC, and CURL paths, and keeps the standalone CLI available.
+The retained helper is built from the audited `whisper.cpp` revision `764482c3175d9c3bc6089c1ec84df7d1b9537d83` into `vendor/whisper.cpp/build-steno/bin/`. The standard build targets Apple silicon and macOS 13+, disables the server, RPC, and CURL paths, and keeps the standalone CLI available.
 
 ## Test coverage
 
@@ -100,7 +100,7 @@ cd /path/to/steno
 swift test --package-path StenoKit
 ```
 
-Run the smoke benchmark with Python 3 available. The script generates its synthetic inputs automatically:
+With Python 3 available, run the scripted cleanup check. Each run prints its own report path. [Test recognition separately with recorded speech](../docs/release/release-eval.md#check-cleanup-against-recorded-speech).
 
 ```bash
 cd /path/to/steno
@@ -141,8 +141,8 @@ Package and hosted tests do not replace checks with a microphone, supported medi
 
 ## Related Docs
 
-- 1.0 acceptance checklist: [`docs/release/1.0-checklist.md`](../docs/release/1.0-checklist.md)
-- Repo overview: [`README.md`](../README.md)
+- 1.2 release checklist: [`docs/release/1.2-checklist.md`](../docs/release/1.2-checklist.md)
+- What Steno does: [`README.md`](../README.md)
 - Contributor workflow: [`CONTRIBUTING.md`](../CONTRIBUTING.md)
 - Release-eval guide: [`docs/release/release-eval.md`](../docs/release/release-eval.md)
 - Historical 0.2 release brief: [`docs/release/v0.2.0-release-brief.md`](../docs/release/v0.2.0-release-brief.md)

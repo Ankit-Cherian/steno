@@ -1,8 +1,8 @@
 # Contributing to Steno
 
-For local app setup, start with [QUICKSTART.md](QUICKSTART.md). This guide covers changes to the 1.1 source. Use the documentation for the branch or tag you are working on.
+For local app setup, start with [QUICKSTART.md](QUICKSTART.md). This guide covers changes to the 1.2 source. Use the documentation for the branch or tag you are working on.
 
-The [CI guide](docs/ci-cd.md) explains package and hosted tests, runtime checks, the public-audio smoke benchmark, preview builds, and how to reproduce failures locally. Maintainers must complete [GitHub activation](docs/maintainers/github-setup.md) to enforce these checks. Release requirements are tracked in [the 1.1 checklist](docs/release/1.1-checklist.md).
+The [CI guide](docs/ci-cd.md) explains package and hosted tests, runtime checks, the public-audio smoke benchmark, preview builds, and how to reproduce failures locally. Maintainers must complete [GitHub activation](docs/maintainers/github-setup.md) to enforce these checks. Release requirements are tracked in [the 1.2 checklist](docs/release/1.2-checklist.md).
 
 ## Before You Start
 
@@ -52,7 +52,7 @@ scripts/check.sh
 
 It requires macOS and Python 3. It runs these steps in order and stops at the first failure:
 
-1. Regenerates `Steno.xcodeproj` with the pinned XcodeGen version. If that version is missing, it downloads it into `build/ci-tools` and checks its hash. It then fails if a hosted test file is missing from the generated project.
+1. Regenerates `Steno.xcodeproj` with the pinned XcodeGen version. If that version is missing, it downloads it into `build/ci-tools` and checks its hash. It then fails if an app or hosted test file is missing from the generated project.
 2. Runs the package tests with `swift test --package-path StenoKit`.
 3. Builds the app in the Debug configuration without code signing.
 4. Runs the hosted macOS tests with `xcodebuild test`.
@@ -60,15 +60,15 @@ It requires macOS and Python 3. It runs these steps in order and stops at the fi
 
 Pass `--clean` to discard the package build and derived data first. Use it after a shared struct or enum changes shape, when an incremental build can compile but crash at run time. CI runs the same checks in its own jobs; the script does not replace them.
 
-Check microphone capture, media interruption, editor insertion, appearance, VoiceOver, installation, and macOS 13 behavior in the app when your change affects them. Automated tests alone cannot verify those interactions.
+Check microphone capture, media interruption, editor insertion, appearance, VoiceOver, installation, and macOS 13 behavior in the app when your change affects them. Automated tests can't check those.
 
-For documentation-only changes, verify the claims against source, check links and commands, and review the diff. Always report results for the source you actually tested.
+For documentation-only changes, verify the claims against source, check links and commands, and review the diff. Report results only for the source you tested.
 
 ## Architecture
 
 ### Retained Whisper runtime
 
-`steno-whisper-runtime` is a private child process that keeps the Whisper model loaded between compatible dictations. It communicates over inherited pipes and must not expose a network listener. The first request loads the model; changes to the model, VAD path, or another part of its load configuration require a reload. Cancellation, shutdown, sleep/wake recovery, memory pressure, and helper failure must release or invalidate retained resources safely. Recoverable helper failures can use `WhisperCLITranscriptionEngine` for the request. Cancellation, stale responses, and VAD integrity failures must not trigger that fallback.
+`steno-whisper-runtime` is a private child process that keeps the Whisper model loaded between compatible dictations. It communicates over inherited pipes and must not expose a network listener. The first request loads the model; changes to the model, VAD path, or another part of its load configuration require a reload. Cancellation, shutdown, sleep and wake, memory pressure and a helper failure must each release the loaded model safely or mark it as no longer usable. Recoverable helper failures can use `WhisperCLITranscriptionEngine` for the request. Cancellation, stale responses, and VAD integrity failures must not trigger that fallback.
 
 ### Insights privacy and persistence
 
@@ -76,22 +76,22 @@ The Insights ledger stores session timestamps, application identifiers, word and
 
 ### Media and cleanup safety
 
-Media interruption must fail closed. Pause and Play are semantic, application-targeted commands, and resume ownership is valid only for the exact application/process lineage Steno verified that it paused. Do not add a global play/pause toggle fallback.
+When Steno isn't sure what is playing, it must leave media alone. Pause and Play go to one app. Steno may resume only the exact app and process it confirmed that it paused. Do not add a fallback that toggles play and pause for the whole Mac.
 
-Default cleanup must preserve ambiguous dictated language. Phrases such as `like`, `you know`, `question mark`, `open paren`, and `slash command` stay literal instead of being automatically converted or removed. Only the Thorough filler setting (`FillerPolicy.aggressive` in code) removes filler words, and only those on the fixed list in `RuleBasedCleanupEngine`. Keep repairs, punctuation, lexicon corrections, and command passthrough covered by preservation counterexamples.
+By default, cleanup must keep words that could be meant literally. `like`, `you know`, `question mark`, `open paren` and `slash command` stay as spoken. Only the Thorough filler setting (`FillerPolicy.aggressive` in code) removes filler words, and only those on the fixed list in `RuleBasedCleanupEngine`. For repairs, punctuation, lexicon corrections and command passthrough, keep tests with phrases that must not change.
 
 ## Release-Eval and Benchmark Workflow
 
 ### Smoke benchmark
 
-Check that the benchmark runner and report generation work. Python 3 is required; the script generates its synthetic inputs automatically:
+Use Python 3 and Swift to check cleanup and report generation with scripted transcripts.
 
 ```bash
 cd /path/to/steno
 scripts/run-smoke-benchmark.sh
 ```
 
-This uses fixtures and does not measure recognition quality or release latency. Changes to transcription, runtime behavior, post-processing, cleanup, ranking, or benchmark logic also need real-audio evaluation with the report and zero-regression pipeline gates in [the evaluation guide](docs/release/release-eval.md): no increase in WER or CER, and no regressed samples.
+Each run gets a new output folder. For changes to transcription, runtime behavior, post-processing, cleanup, ranking or benchmarks, also [check recorded speech](docs/release/release-eval.md#check-cleanup-against-recorded-speech). Stop for any increase in word or character error rate or any regressed sample. After a change to the speech helper, also run `scripts/test-whisper-long-dictation.sh`, which checks recordings over 30 seconds.
 
 ### Full release signoff
 
@@ -119,19 +119,19 @@ Results apply to the tested hardware and model. A `not_evaluable` metric is neit
 
 ### UI and design-system rules
 
-- Do not hardcode fonts, shadows, spacing, or colors when `StenoDesign`/theme tokens already exist
+- Use the `StenoDesign` and theme values for fonts, shadows, spacing and colors where they exist
 - Respect `accessibilityReduceMotion`
 - Add accessibility labels to interactive elements
-- Follow the [1.1 design record](docs/design/1.1-design-record.md): the 1.1 design's theme tokens, the system font in the windows, and green as the only accent. Keep saved accent and line-number preferences decodable for 1.0.x; 1.1 does not read them
-- Keep the compact Dictate action and configured shortcuts together; preserve mode-aware Stop and a separate Cancel action
-- Keep overlay text display-only, bounded, revision-aware, and readable across light/dark modes and supported window sizes
-- Keep Settings drafts, persistent Save Changes and Discard controls, and conflict protection intact; appearance changes save immediately
-- Synthetic review fixtures must stay isolated from microphone, global shortcuts, system permissions, playback, and personal storage
+- Follow the [1.1 design record](docs/design/1.1-design-record.md) for the windows and [the 1.2 record](docs/design/1.2-overlay-and-colors.md) for the overlay, captions and colors. Use the shared theme colors and the system font, and check a UI change in all five colors. Keep saved accent and line-number preferences decodable for older versions; Steno no longer uses them
+- Keep Dictate and its shortcuts together. Stop must end the recording mode in use, and Cancel must stay a separate action
+- The words in the overlay are only for display. Limit their length, ignore older revisions, and check that they read well in light and dark and at every supported size
+- In Settings, keep unsaved drafts, always show Save Changes and Discard, and keep the check for conflicting changes. Appearance changes save immediately
+- Sample data for reviews must not touch the microphone, global shortcuts, system permissions, playback or personal files
 
 ### General engineering rules
 
 - No `print()` debugging in committed code
-- No force unwraps unless there is a very narrow, well-justified boundary
+- No force unwraps, except in a narrow place where the code says why it is safe
 - Prefer protocol-first design for reusable services
 - Keep generated state out of git unless the repo explicitly tracks it
 
@@ -163,8 +163,8 @@ xcodebuild test -project Steno.xcodeproj -scheme Steno -destination 'platform=ma
 When adding behavior:
 
 - prefer regression tests first
-- keep literal-preservation counterexamples near Thorough cleanup logic
-- distinguish raw-ASR problems from cleanup problems before patching
+- keep examples that must stay as spoken near the Thorough cleanup code
+- find out whether the speech model or cleanup caused a wrong word before you change either
 
 ## XcodeGen Workflow
 
@@ -172,7 +172,7 @@ When adding behavior:
 
 Whenever you:
 
-- add or remove files under `Steno/`
+- add or remove files under `Steno/` or `StenoTests/`
 - change project configuration
 - modify signing/resource settings in `project.yml`
 
@@ -194,30 +194,31 @@ Keep these local:
 - personal provisioning profiles
 - personal signing identities
 
-Changing those in tracked source can invalidate user TCC permissions and force re-grants for:
+Changing those in tracked source can cancel the permissions people gave Steno, and they would have to allow these again:
 
 - Microphone
 - Accessibility
 - Input Monitoring
 
-Local Xcode runs require selecting an Apple Developer Team. Package tests and unsigned command-line builds do not. Public distribution requires Developer ID signing, hardened runtime, notarization, stapling, and verification of the resulting artifact. Follow the distribution guide when preparing a release.
+Local Xcode runs require selecting an Apple Developer Team. Package tests and unsigned command-line builds do not. Public distribution needs Developer ID signing, the hardened runtime, notarization, stapling and a check of the finished file. Follow the distribution guide when preparing a release.
 
 ## Pull Request Checklist
 
 Before opening a PR against `main`, complete the checks that apply to the change. Documentation-only PRs need claim, link, command, and diff checks. Code changes require `scripts/check.sh`.
 
 - [ ] `scripts/check.sh` passes
-- [ ] transcription/runtime, cleanup, ranking, or benchmark changes passed real-audio report and zero-regression pipeline checks; fixture smoke results are identified separately
+- [ ] changes to transcription, the runtime, cleanup, ranking or benchmarks passed the recorded-speech report and pipeline checks with no regression; scripted smoke results are listed separately
 - [ ] public docs match the source and reported results
 - [ ] no generated benchmark bundles are staged
 - [ ] no generated Xcode project changes are staged unintentionally
 - [ ] commit history keeps one concern per commit
-- [ ] any required live microphone, media-player, insertion, UI, VoiceOver, installed-app, and macOS 13 checks are reported separately instead of inferred from automated tests
-- [ ] distribution work, when in scope, has separate signing and notarization evidence
+- [ ] any checks needed with a live microphone, a media player, insertion, the interface, VoiceOver, an installed app or macOS 13 are reported separately, not assumed from automated tests
+- [ ] distribution work includes its own signing and notarization evidence
 
 ## Related docs
 
-- Repo overview: [README.md](README.md)
-- Fast user setup: [QUICKSTART.md](QUICKSTART.md)
-- Core package overview: [StenoKit/README.md](StenoKit/README.md)
+- What Steno does: [README.md](README.md)
+- How each feature works: [docs/guide.md](docs/guide.md)
+- Building from source: [QUICKSTART.md](QUICKSTART.md)
+- The core package: [StenoKit/README.md](StenoKit/README.md)
 - Release-eval guide: [docs/release/release-eval.md](docs/release/release-eval.md)

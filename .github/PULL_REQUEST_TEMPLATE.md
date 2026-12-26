@@ -4,13 +4,13 @@
 
 ## Checklist
 
-<!-- Check applicable items and explain any that do not apply. See CONTRIBUTING.md for commands and validation gates. -->
+<!-- Check applicable items and explain any that do not apply. See CONTRIBUTING.md for the commands and required checks. -->
 
-- [ ] Relevant validation is recorded below; code changes pass `scripts/check.sh` as described in `CONTRIBUTING.md`
-- [ ] App behavior changes include relevant hosted macOS checks; transcription/runtime or cleanup changes include the required benchmark gates
-- [ ] Live acceptance and distribution checks are distinguished from automated tests and synthetic renders
-- [ ] Any forced unwrap, forced cast, or `try!` has a narrow, documented justification
-- [ ] UI uses the 1.1 design's theme tokens and follows the 1.1 design record (`docs/design/1.1-design-record.md`)
+- [ ] The checks I ran are listed below; code changes pass `scripts/check.sh` as described in `CONTRIBUTING.md`
+- [ ] Changes to app behavior include hosted macOS tests; changes to transcription, the runtime or cleanup include the required benchmark checks
+- [ ] Checks done by hand in the app, and distribution checks, are listed apart from automated tests and test pictures
+- [ ] Any forced unwrap, forced cast or `try!` is in a narrow place, with a reason in the code
+- [ ] UI uses the shared theme colors, is checked in all five, and follows the design records (`docs/design/1.1-design-record.md` for the windows; `docs/design/1.2-overlay-and-colors.md` for the overlay, captions and colors)
 - [ ] Interactive elements have VoiceOver labels
 - [ ] Animations check `accessibilityReduceMotion`
 - [ ] No hardcoded credentials, keys, or private endpoints
@@ -19,4 +19,4 @@
 
 ## Validation
 
-<!-- Name the tested source, meaningful checks and results, and remaining manual gates. For documentation-only changes, list claim/link/diff checks. Keep private logs and local paths out of this description. -->
+<!-- Name the commit you tested, the checks you ran and their results, and what still needs checking by hand. For documentation, say how you checked the claims, links and diff. Leave out private logs and local paths. -->

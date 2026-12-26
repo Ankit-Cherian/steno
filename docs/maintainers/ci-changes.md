@@ -4,9 +4,26 @@ This record explains the corrections made while activating the 1.0 pipeline in [
 
 For current commands and gate behavior, use the [CI/CD operating guide](../ci-cd.md). For repository settings and release approvals, use [GitHub activation](github-setup.md).
 
+## Checks added and narrowed for 1.2
+
+Recorded December 25, 2026. The [CI guide](../ci-cd.md#what-a-pull-request-runs) has the current rules; this lists what changed and why.
+
+- **Jobs that never got a Mac.** GitHub sometimes drops a job because no Mac was free. Such a job gets one second try, and the gates say what happened. A job that ran and failed is not tried again.
+- **App tests** run in four processes. The job fails if a declared test is lost, repeated, without a clear result, or skipped without being on the list in `scripts/ci/hosted-tests.py`.
+- **The package tests and the app compile at the same time.**
+- **Compiled scans** check that they read every app, package and native source file. A faster way of tracing the C++ build lost a reviewed finding, so the whole build is read again.
+- **A changed CI script** runs only the jobs it can affect. Pull requests scan Swift only when the scan itself changes; main, weekly and release runs always do.
+- **A change to `reviewed-findings.json`,** or to a file it covers, runs the C++ scan before merging.
+- **The runtime job** has a long-dictation check, for recordings over 30 seconds.
+- **The packaged speech helper** must transcribe silence and public speech by itself before a release is signed. Before, the command-line fallback could answer for a broken helper.
+- **Write access.** Every CI job that may write, use a protected environment or read a secret is listed in the policy check. All others must be read-only.
+- **Runners.** Only GitHub's standard runners are allowed, and the jobs stop if the repository becomes private.
+
+These changes have not run on GitHub yet; their first run is the 1.2 pull request.
+
 ## Run only the jobs a pull request needs
 
-Recorded October 2, 2026. Before this change, every pull request that touched more than documentation ran every job and waited 22 to 29 minutes on hosted runners. The Swift scan took 19 to 25 minutes, the C/C++ scan about 20 and the runtime and distribution job about 17, against 6 to 9 for each package and hosted test job.
+Changed for 1.2; see the section above. Recorded October 2, 2026. Before this change, every pull request that touched more than documentation ran every job and waited 22 to 29 minutes on hosted runners. The Swift scan took 19 to 25 minutes, the C/C++ scan about 20 and the runtime and distribution job about 17, against 6 to 9 for each package and hosted test job.
 
 Pull requests against main now run the [jobs their changed paths need](../ci-cd.md#what-a-pull-request-runs). App and test changes run the two test jobs; code the runtime job executes adds that job; C/C++ helper sources add the C/C++ scan; CI definitions and any unrecognized path run everything. Expected waits, from the job times above: about 8 to 11 minutes for app and test changes, about 17 for runtime code, about 21 for helper sources and 22 to 29 for CI changes, plus queueing when main's own runs hold the macOS runners.
 
@@ -22,7 +39,7 @@ Other parts of the same change:
 
 The local checks were the workflow policy check, the workflow regression suite and actionlint.
 
-Measured on hosted runners. The implementing pull request, [#33](https://github.com/Ankit-Cherian/steno/pull/33), changed the workflows and therefore ran everything: package and hosted tests 5.5 minutes on macOS 15 and 7 on macOS 26, runtime and distribution preview 13.5 minutes, C/C++ scan 16.5 minutes, Swift scan 22.5 minutes, the reviewed-findings sources check 5 seconds. The first run on main after the merge (`042795c`) passed: CI in 14 minutes, Security in 27. Timings for the first ordinary pull request under the new rules and for the first weekly CI run are to be added here once observed.
+Measured on hosted runners. The implementing pull request, [#33](https://github.com/Ankit-Cherian/steno/pull/33), changed the workflows and therefore ran everything: package and hosted tests 5.5 minutes on macOS 15 and 7 on macOS 26, runtime and distribution preview 13.5 minutes, C/C++ scan 16.5 minutes, Swift scan 22.5 minutes, the reviewed-findings sources check 5 seconds. The first run on main after the merge (`042795c`) passed: CI in 14 minutes, Security in 27.
 
 ## Match test inference threads to the hosted CPU budget
 
@@ -298,6 +315,6 @@ On `043314a`, the [full Security workflow](https://github.com/Ankit-Cherian/sten
 
 ## Artifact download maintenance
 
-[PR #18](https://github.com/Ankit-Cherian/steno/pull/18) updates Download Artifact to the pinned v8.0.1 release. Named artifacts still extract directly into the requested directory. The action now uses Node 24 and fails on artifact digest mismatches by default; the release workflow retains that default. Upload Artifact remains on its existing v4 pin.
+[PR #18](https://github.com/Ankit-Cherian/steno/pull/18) updates Download Artifact to the pinned v8.0.1 release. Named artifacts still extract directly into the requested directory. The action now uses Node 24 and fails on artifact digest mismatches by default; the release workflow retains that default. Upload Artifact was still on its v4 pin then.
 
 The workflow-contract job uploads a small text fixture and checksum with that upload pin, downloads it with the release download pin, then checks the checksum and direct extraction layout. This exercises the action pairing without signing an app, accessing Apple credentials, creating a GitHub release, or publishing files as a stable download. The hosted round trip passed before integration and in the post-merge CI run above. This check does not establish notarization or release acceptance.

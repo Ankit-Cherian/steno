@@ -1,23 +1,48 @@
 # Steno Release Evaluation
 
-Use the smoke benchmark to check the runner and reports. Use the release evaluation to measure recognition quality and stop-to-insert latency for a specific Mac and model with `whisper.cpp` and coordinator timing.
+Use the smoke benchmark to test cleanup with scripted text. Use the release evaluation to measure recognition quality and the time from stopping a recording to the insertion attempt on a specific Mac and model.
 
 The current candidate needs a fresh evaluation tied to its final commit and declared corpus. Results from 0.2/0.2.1, including the May 15, 2026 corpus work and the `m5-pro / 64GB / large-v3-turbo` run, remain historical. They cannot validate the next release.
 
-Package tests, hosted tests, builds, and synthetic renders establish separate evidence from recognition evaluation. Record the final evaluation and manual checks in [the release checklist](1.0-checklist.md).
+Record the final evaluation and manual checks separately in the candidate's checklist. The [1.2 checklist](1.2-checklist.md) is the current one.
 
 ## Smoke benchmark
 
-With Python 3 and the Swift toolchain available, both evaluation scripts generate their fake recognizer, model marker, and silent WAV placeholders from the tracked smoke definitions in a fresh temporary directory. No ignored fixture files, downloaded model, or private audio are needed for the smoke stage. The generated inputs remain in that temporary directory so the report can refer to them; temporary-file cleanup can remove them later.
+Run from the repository root with Python 3 and Swift. The script supplies fixed transcripts, generates silent WAV files and removes its temporary inputs on exit.
 
 ```bash
 cd /path/to/steno
 scripts/run-smoke-benchmark.sh
 ```
 
-The standalone smoke command writes `research/benchmarks/results/` and `research/benchmarks/REPORT.md`, replacing prior results at those paths. Preserve any evidence you need before running it.
+The command prints the report path under `research/benchmarks/generated/synthetic.*`. You can pass a new output directory as the only argument. An existing directory stops the run. The manifest, raw and cleaned results, checklist and report stay together.
 
-This checks that `StenoBenchmarkCLI run-all` executes, reports contain the required labels, and pipeline validation reads the expected delta metrics. The fixtures do not measure model quality, release latency, hardware compatibility, or macOS integration.
+## Check cleanup against recorded speech
+
+Use a manifest with the original audio available, a local speech model and the same lexicon throughout the run. For the three local recordings, set `CLI` and `MODEL` to the executable and model paths, then run the following from the repository root.
+
+```bash
+(
+set -eu
+: "${CLI:?Set CLI to the local whisper-cli executable}"
+: "${MODEL:?Set MODEL to the local model file}"
+out=$(mktemp -d)
+echo "$out"
+manifest=research/benchmarks/manifest.json
+lexicon=research/benchmarks/lexicon.json
+run_steno_benchmark() { swift run --package-path StenoKit StenoBenchmarkCLI "$@"; }
+run_steno_benchmark run-all --manifest "$manifest" --lexicon "$lexicon" \
+  --whisper-cli "$CLI" --model "$MODEL" --threads 8 --default-language en \
+  --raw-output "$out/raw_engine.json" --pipeline-output "$out/steno_pipeline.json" \
+  --mac-sanity "$out/mac_sanity.json" --report-output "$out/REPORT.md"
+run_steno_benchmark validate-report --report "$out/REPORT.md"
+run_steno_benchmark validate-pipeline --pipeline "$out/steno_pipeline.json" \
+  --manifest "$manifest" --lexicon "$lexicon" \
+  --max-wer-delta 0 --max-cer-delta 0 --max-regressed-samples 0
+)
+```
+
+Check the raw and cleaned text against each reference. The gate compares cleanup with the recognizer on the same input. A word misheard both times can pass. The manifest lets the validator check coverage and recalculate the scores. Use the same lexicon so it can reproduce term scoring. A fresh checkout without the recordings can use the [public audio check](../ci-cd.md#local-reproduction) after preparing its runtime.
 
 ## Release evaluation
 
@@ -59,7 +84,7 @@ The script requires the VAD file even when it derives the path automatically. Fu
 
 The supplied corpus directory must contain `librispeech-test-clean-0000.wav`, `0006`, `0007`, `0008`, `0010`, `0024`, and `0026` with the same filename prefix and `.wav` extension. These are preselected clips whose reference text is embedded in `scripts/run-release-eval.sh`; an arbitrary LibriSpeech directory or unrelated audio renamed to those filenames is not equivalent evidence. Verify the prepared clips against those references before evaluating.
 
-The default latency measurement uses three iterations per sample. Pass `--latency-iterations N` with a positive integer to change it, and report that choice with the results.
+The default latency measurement uses three iterations per sample. Pass `--latency-iterations N` with a positive integer to change it. Every requested iteration must have a successful result and valid timing. A partial run cannot establish release latency.
 
 To run package tests and the smoke fixture only:
 
