@@ -14,7 +14,7 @@ import string
 import subprocess
 import unicodedata
 
-ROOT_DOCS = {'README.md', 'CHANGELOG.md', 'QUICKSTART.md', 'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'THIRD_PARTY_NOTICES.md', 'LICENSE'}
+ROOT_DOCS = {'README.md', 'CHANGELOG.md', 'QUICKSTART.md', 'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md'}
 
 KEYS = ('scope', 'runtime_required', 'swift_scan_required', 'cpp_scan_required')
 FULL = {'scope': 'full', 'runtime_required': 'true', 'swift_scan_required': 'true', 'cpp_scan_required': 'true'}
@@ -29,6 +29,7 @@ EFFECTS = {
     'native': (True, False, True),
     'scans': (False, True, True),
     'runtime': (True, False, False),
+    'reviewed': (False, False, True),
     'tests': (False, False, False),
     'policy': (False, False, False),
     'docs': (False, False, False),
@@ -74,11 +75,19 @@ RULES = {
         'scripts/ci/check-codeql-sources.py',
         'scripts/ci/check-sarif.py',
     ),
+    # The accepted C/C++ findings. Every file the record binds adds the same scan:
+    # only the scan can show that a changed record or file still matches it.
+    'reviewed': (
+        'scripts/ci/reviewed-findings.json',
+    ),
     # Code the runtime and distribution job executes: the native test drivers,
     # the retained-engine tests, the benchmark and its cleanup pipeline, and
     # what the preview bundles.
     'runtime': (
         'scripts/',
+        # Copied into the app and the disk image.
+        'LICENSE',
+        'THIRD_PARTY_NOTICES.md',
         'scripts/ci/benchmark-manifest.json',
         'scripts/ci/benchmark.sh',
         'scripts/ci/diagnose-runtime-inference.py',
@@ -148,10 +157,6 @@ RULES = {
         '.github/CODEOWNERS',
         '.gitignore',
         'SUPPORT.md',
-        # The reviewed-findings record is data. The Security workflow's source
-        # check holds it to the bound files on every pull request, and the
-        # compiled C/C++ scan checks it again on main and before signing.
-        'scripts/ci/reviewed-findings.json',
         # How the package and hosted tests are built and run.
         'scripts/ci/build-tests.sh',
         'scripts/ci/hosted-tests.py',
@@ -173,8 +178,9 @@ RULES = {
 # A case or Unicode variant of a costly path keeps its cost; a variant of a
 # cheap path falls through to a costlier rule or to 'unknown'.
 FOLDED_TIERS = ('swift-scan', 'manifest', 'infrastructure', 'native', 'runtime')
-COST = {'docs': 0, 'policy': 1, 'tests': 2, 'runtime': 3, 'scans': 4, 'native': 5, 'manifest': 6, 'infrastructure': 7, 'swift-scan': 8, 'unknown': 9}
+COST = {'docs': 0, 'policy': 1, 'tests': 2, 'reviewed': 3, 'runtime': 4, 'scans': 5, 'native': 6, 'manifest': 7, 'infrastructure': 8, 'swift-scan': 9, 'unknown': 10}
 REGULAR_MODES = {b'100644', b'100755'}
+REVIEW_RECORD = 'scripts/ci/reviewed-findings.json'
 GIT_ENV = dict(os.environ, GIT_LITERAL_PATHSPECS='1')
 
 
@@ -215,6 +221,14 @@ def outputs_for(tiers):
 def git(*args):
     # Git's own messages can quote path names, so they are discarded too.
     return subprocess.check_output(['git', *args], env=GIT_ENV, stderr=subprocess.DEVNULL)
+
+
+def bound_paths(revision):
+    """Files that the reviewed-findings record binds at a revision."""
+    if not git('ls-tree', '--name-only', revision, '--', REVIEW_RECORD):
+        return set()
+    record = json.loads(git('show', f'{revision}:{REVIEW_RECORD}'))
+    return {path for finding in record['findings'] for path in finding['source_sha256']}
 
 
 def select(event_name, event, workflow, details=None):
@@ -258,6 +272,13 @@ def select(event_name, event, workflow, details=None):
     tiers = [tier(path) for path in paths]
     if details is not None:
         details.extend(zip(paths, tiers))
+    # Read at both ends, so a pull request cannot avoid the scan by dropping a
+    # file from the record.
+    bound = (bound_paths(base) | bound_paths(head)).intersection(paths)
+    if bound:
+        tiers.append('reviewed')
+        if details is not None:
+            details.extend((path, 'reviewed') for path in sorted(bound))
     return outputs_for(tiers)
 
 

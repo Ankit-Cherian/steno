@@ -128,6 +128,61 @@ class ReleaseOutputTests(unittest.TestCase):
             self.assertFalse(output.exists())
 
 
+class BundledHelperProofTests(unittest.TestCase):
+    """The packaged speech helper must be shown to have done the work itself."""
+    NAMES = ('retainedProcessRuntimeMatchesCLIContract', 'retainedProcessRuntimeStreamsSpeechToOneFinal')
+
+    def prove(self, swift, expected='requests=1 fallbacks=0 text=speech', names=NAMES):
+        source = (ROOT / 'scripts/release-dmg.sh').read_text()
+        function = source[source.index('retained_helper_serves() {'):source.index('\nsmoke_test_bundled_runtime() {')]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            # Stands in for the package tests.
+            (root / 'xcrun').write_text('#!/bin/bash\n[ "$STENO_TEST_REQUIRE_RETAINED_HELPER" = 1 ] || exit 9\n'
+                                        '[ "$SETTING" = kept ] || exit 9\n' + swift)
+            (root / 'xcrun').chmod(0o755)
+            call = 'retained_helper_serves "$1/log" "$1/receipts" "$2" SETTING=kept -- "${@:3}"'
+            return subprocess.run(['bash', '-c', 'set -euo pipefail\n' + function + '\n' + call, 'proof', temp, expected, *names],
+                                  env={**guard.os.environ, 'PATH': f"{temp}:{guard.os.environ['PATH']}", 'REPO_ROOT': temp},
+                                  capture_output=True, text=True)
+
+    def receipts(self, text, names=NAMES):
+        return ''.join(f"echo '{text}' > \"$STENO_TEST_RETAINED_RECEIPTS/{name}\"\n" for name in names)
+
+    def test_every_named_test_with_the_expected_receipt_passes(self):
+        result = self.prove(self.receipts('requests=1 fallbacks=0 text=speech'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_filter_names_exactly_the_requested_tests(self):
+        check = f'[ "${{@: -1}}" = "{self.NAMES[0]}|{self.NAMES[1]}" ] || exit 9\n'
+        self.assertEqual(self.prove(check + self.receipts('requests=1 fallbacks=0 text=speech')).returncode, 0)
+
+    def test_success_without_proof_from_the_helper_fails(self):
+        cases = {
+            'no test matched, or every test returned early': '',
+            'one test returned early': self.receipts('requests=1 fallbacks=0 text=speech', self.NAMES[:1]),
+            'the other engine answered': self.receipts('requests=1 fallbacks=1 text=speech'),
+            'nothing was heard in speech': self.receipts('requests=1 fallbacks=0 text=empty'),
+            'a test failed after its receipt': self.receipts('requests=1 fallbacks=0 text=speech') + 'exit 1\n',
+        }
+        for name, swift in cases.items():
+            with self.subTest(name):
+                self.assertNotEqual(self.prove(swift).returncode, 0)
+
+    def test_the_packaged_app_must_transcribe_silence_and_speech(self):
+        source = (ROOT / 'scripts/release-dmg.sh').read_text()
+        smoke = source[source.index('smoke_test_bundled_runtime() {'):source.index('\nscan_distribution_hygiene() {')]
+        for expected in ('fallbacks=0 text=empty', 'fallbacks=0 text=speech', '"STENO_TEST_RETAINED_HELPER=$retained_helper"',
+                         'retained_helper="$app_path/$HELPERS_SUBDIR/steno-whisper-runtime"', 'samples/jfk.wav', *self.NAMES):
+            self.assertIn(expected, smoke)
+        # Only the function that requires receipts may start the package tests.
+        self.assertNotIn('swift test', smoke)
+        tests = (ROOT / 'StenoKit/Tests/StenoKitTests/RetainedWhisperProcessIntegrationTests.swift').read_text()
+        for name in self.NAMES:
+            self.assertIn(f'func {name}()', tests)
+            self.assertIn(f'"{name}"', tests)
+
+
 class DistributionHygieneTests(unittest.TestCase):
     def scan(self, files, repo_root="/Users/runner/work/steno/steno", extra_env=None):
         source = (ROOT / "scripts/release-dmg.sh").read_text()

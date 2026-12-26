@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -84,14 +85,32 @@ class HostedTestRunTests(unittest.TestCase):
     def test_every_declared_test_runs_once(self):
         result = self.run_shards()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('All 4 declared hosted tests ran once across 2 processes.', result.stdout)
+        self.assertIn('All 4 declared hosted tests are accounted for once across 2 processes: 4 passed, 0 skipped.', result.stdout)
         # Images from every shard are kept, even when two share a name.
         self.assertEqual(sorted(path.name for path in (self.root / 'renders').iterdir()), ['shard-2-sheet.txt', 'sheet.txt'])
 
-    def test_skipped_test_is_reported_and_still_counts(self):
-        result = self.run_shards(tests=ALL[:-1] + [('alone()', 'Skipped')])
+    def assert_optional_test_may_be_skipped(self, name):
+        (self.root / 'StenoTests/Survey.swift').write_text('struct OverlayTransitionFrameTests {\n    @Test func survey() {}\n}\n')
+        result = self.run_shards(tests=ALL + [(f'OverlayTransitionFrameTests/{name}', 'Skipped')])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('Skipped: alone()', result.stdout)
+        self.assertIn(f'Skipped: OverlayTransitionFrameTests/{name}: saves pictures', result.stdout)
+        self.assertIn('4 passed, 1 skipped.', result.stdout)
+
+    def test_optional_test_may_be_skipped_and_is_counted_apart(self):
+        self.assert_optional_test_may_be_skipped('survey()')
+
+    def test_optional_test_with_arguments_may_be_skipped(self):
+        self.assert_optional_test_may_be_skipped('survey(look:)')
+
+    def test_any_other_skipped_test_fails(self):
+        self.assert_fails('skipped, but not listed as optional: alone()', tests=ALL[:-1] + [('alone()', 'Skipped')])
+
+    def test_a_namesake_of_an_optional_test_is_not_optional(self):
+        (self.root / 'StenoTests/Survey.swift').write_text('struct NewTests {\n    @Test func survey() {}\n}\n')
+        self.assert_fails('skipped, but not listed as optional: NewTests/survey()', tests=ALL + [('NewTests/survey()', 'Skipped')])
+
+    def test_expected_failure_fails(self):
+        self.assert_fails('did not pass (Expected Failure): alone()', tests=ALL[:-1] + [('alone()', 'Expected Failure')])
 
     def test_dropped_test_fails(self):
         self.assert_fails('declared but not run: second (1)', tests=[test for test in ALL if 'second' not in test[0]])
@@ -109,7 +128,7 @@ class HostedTestRunTests(unittest.TestCase):
         self.assert_fails('failed: SlowTests/first()', tests=[('SlowTests/first()', 'Failed')] + ALL[1:])
 
     def test_unknown_result_fails(self):
-        self.assert_fails('unknown result Cancelled', tests=[('SlowTests/first()', 'Cancelled')] + ALL[1:])
+        self.assert_fails('did not pass (Cancelled)', tests=[('SlowTests/first()', 'Cancelled')] + ALL[1:])
 
     def test_nonzero_exit_fails_even_when_every_test_passed(self):
         self.assert_fails('shard 1 exited with status 70', status=70)
@@ -143,6 +162,15 @@ class HostedTestPlanTests(unittest.TestCase):
         timings = json.loads(HOSTED.TIMINGS.read_text())
         shards = HOSTED.plan(timings, HOSTED.declared_types(ROOT / 'StenoTests'), 4)
         self.assertTrue(all(shards))
+
+    def test_optional_tests_still_exist_and_have_a_reason(self):
+        for identifier, reason in HOSTED.OPTIONAL.items():
+            suite, name = identifier.split('/')
+            with self.subTest(test=identifier):
+                self.assertTrue(reason.strip())
+                texts = [path.read_text() for path in (ROOT / 'StenoTests').rglob('*.swift')]
+                self.assertTrue(any(re.search(rf'\bstruct\s+{suite}\b', text) and HOSTED.declared_tests_in(text, suite)[name]
+                                    for text in texts))
 
     def test_every_declaration_in_the_repository_is_found(self):
         declared = HOSTED.declared_tests(ROOT / 'StenoTests')

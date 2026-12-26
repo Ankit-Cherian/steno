@@ -25,6 +25,7 @@ class LocalCheckTests(unittest.TestCase):
         (self.repo / 'scripts/ci').mkdir(parents=True)
         shutil.copyfile(ROOT / 'scripts/check.sh', self.repo / 'scripts/check.sh')
         shutil.copyfile(ROOT / 'scripts/ci/tools.sh', self.repo / 'scripts/ci/tools.sh')
+        executable(self.repo / 'Steno/Example.swift', '')
         executable(self.repo / 'StenoTests/ExampleTests.swift', '')
         self.log = self.root / 'commands.log'
         version = next(line for line in (ROOT / 'scripts/ci/tools.sh').read_text().splitlines()
@@ -33,7 +34,7 @@ class LocalCheckTests(unittest.TestCase):
 if [ "$1" = --version ]; then echo "Version: {version}"; exit 0; fi
 echo "xcodegen $*" >> "{self.log}"
 mkdir -p Steno.xcodeproj
-printf '%s\\n' "${{STUB_PROJECT_CONTENT-/* ExampleTests.swift in Sources */}}" > Steno.xcodeproj/project.pbxproj
+printf '%s\\n' "${{STUB_PROJECT_CONTENT-/* Example.swift in Sources */ /* ExampleTests.swift in Sources */}}" > Steno.xcodeproj/project.pbxproj
 ''')
         commands = self.root / 'commands'
         executable(commands / 'uname', '#!/bin/sh\necho Darwin\n')
@@ -113,6 +114,31 @@ if [ "$1" = test ]; then exit "${{STUB_TEST_STATUS:-0}}"; fi
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('StenoTests/ExampleTests.swift', result.stderr)
         self.assertNotIn('swift test', self.log.read_text())
+
+    def test_app_source_missing_from_the_project_fails(self):
+        result = self.run_check(STUB_PROJECT_CONTENT='/* ExampleTests.swift in Sources */')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Steno/Example.swift', result.stderr)
+        self.assertNotIn('swift test', self.log.read_text())
+
+    def test_reports_the_helper_only_and_never_its_input(self):
+        executable(self.root / 'commands/ps', f'''#!/bin/sh
+if [ -f "{self.log}" ]; then
+  echo '301 /usr/bin/swiftc -o /private/tmp/steno-check-abc/DerivedData/test'
+  echo '302 /Applications/Example.app/Contents/MacOS/steno-whisper-runtime --model /tmp/steno-run/model'
+  echo '303 /usr/bin/python3 -B /tmp/steno-test/fake-runtime private-argument'
+  echo '304 /bin/sh -c echo /tmp/steno-run/fake-runtime'
+  echo '305 /bin/sh /tmp/fake-whisper-check.sh private-argument'
+  echo '306 /usr/bin/python3 /tmp/vad-integrity-1234/runtime private-argument'
+fi
+''')
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('303 /tmp/steno-test/fake-runtime', result.stderr)
+        self.assertIn('305 /tmp/fake-whisper-check.sh', result.stderr)
+        self.assertIn('306 /tmp/vad-integrity-1234/runtime', result.stderr)
+        for unrelated in ('301 ', '302 ', '304 ', 'private-argument'):
+            self.assertNotIn(unrelated, result.stderr)
 
 
 if __name__ == '__main__':

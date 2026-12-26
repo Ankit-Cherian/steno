@@ -38,4 +38,4 @@ swift run "${SWIFT_ARGS[@]}" StenoBenchmarkCLI run-all \
   --model "$WHISPER_ROOT/models/ggml-small.en.bin" --threads "${STENO_TEST_WHISPER_THREADS:-4}" --default-language en
 swift run "${SWIFT_ARGS[@]}" StenoBenchmarkCLI validate-report --report "$OUTPUT/REPORT.md"
 swift run "${SWIFT_ARGS[@]}" StenoBenchmarkCLI validate-pipeline \
-  --pipeline "$OUTPUT/steno_pipeline.json" --max-wer-delta 0 --max-cer-delta 0 --max-regressed-samples 0
+  --pipeline "$OUTPUT/steno_pipeline.json" --manifest "$OUTPUT/manifest.json" --max-wer-delta 0 --max-cer-delta 0 --max-regressed-samples 0

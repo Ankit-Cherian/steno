@@ -420,6 +420,36 @@ create_silence_wav() {
     || die "Unable to create the bundled-runtime silence fixture."
 }
 
+# Runs package tests that require the bundled retained helper to serve every
+# request itself. The engine falls back to the one-shot helper, which would
+# otherwise hide a broken one. Each test must also leave the expected receipt:
+# a filter that matches nothing and a test that returns early both succeed.
+# Usage: retained_helper_serves LOG RECEIPTS EXPECTED SETTING... -- TEST...
+retained_helper_serves() {
+  local log="$1" receipts="$2" expected="$3" name filter=""
+  shift 3
+  local settings=()
+  while [[ "$1" != -- ]]; do
+    settings+=("$1")
+    shift
+  done
+  shift
+  for name in "$@"; do
+    filter="${filter:+$filter|}$name"
+  done
+  mkdir "$receipts" || return 1
+  if ! env "${settings[@]}" STENO_TEST_REQUIRE_RETAINED_HELPER=1 "STENO_TEST_RETAINED_RECEIPTS=$receipts" \
+    xcrun swift test --package-path "$REPO_ROOT/StenoKit" --filter "$filter" >>"$log" 2>&1; then
+    return 1
+  fi
+  for name in "$@"; do
+    if [[ "$(cat "$receipts/$name" 2>/dev/null)" != "$expected" ]]; then
+      echo "Error: $name did not report '$expected'." | tee -a "$log" >&2
+      return 1
+    fi
+  done
+}
+
 smoke_test_bundled_runtime() {
   local app_path="$1"
   local helper="$app_path/$HELPERS_SUBDIR/whisper-cli"
@@ -429,6 +459,8 @@ smoke_test_bundled_runtime() {
   local model
   local vad_model="$models_dir/ggml-silero-v6.2.0.bin"
   local fixture
+  # The public sample from the pinned whisper.cpp checkout.
+  local speech="$WHISPER_ROOT/samples/jfk.wav"
   local smoke_dir
   # Hosted CI may lack a GPU. This affects only smoke execution, never the
   # bundled model, compiled Metal support, or the installed app environment.
@@ -441,6 +473,7 @@ smoke_test_bundled_runtime() {
   require_file "$retained_helper" "Bundled retained whisper helper"
   model="$(find "$models_dir" -maxdepth 1 -type f -name 'ggml-*.bin' ! -name 'ggml-silero-*.bin' -print -quit)"
   require_file "$model" "Bundled Whisper model"
+  require_file "$speech" "Public speech sample"
 
   smoke_dir="$(mktemp -d "$DIST_DIR/runtime-smoke.XXXXXX")"
   fixture="$smoke_dir/silence.wav"
@@ -486,18 +519,24 @@ smoke_test_bundled_runtime() {
     "STENO_TEST_RETAINED_HELPER=$retained_helper"
     "STENO_TEST_WHISPER_CLI=$helper"
     "STENO_TEST_WHISPER_MODEL=$model"
-    "STENO_TEST_WHISPER_AUDIO=$fixture"
-    "STENO_TEST_WHISPER_EXPECT_EMPTY=1"
     "STENO_TEST_WHISPER_REPETITIONS=1"
   )
+  local speech_tests=(retainedProcessRuntimeMatchesCLIContract)
   if [[ -f "$vad_model" ]]; then
     retained_smoke_environment+=("STENO_TEST_WHISPER_VAD=$vad_model")
+    # The app sends live audio this way, which needs the voice-activity model.
+    speech_tests+=(retainedProcessRuntimeStreamsSpeechToOneFinal)
   fi
-  if ! env "${retained_smoke_environment[@]}" \
-    xcrun swift test --package-path "$REPO_ROOT/StenoKit" \
-      --filter retainedProcessRuntimeMatchesCLIContract >>"$smoke_log" 2>&1; then
+  if ! retained_helper_serves "$smoke_log" "$smoke_dir/silence-receipts" "requests=1 fallbacks=0 text=empty" \
+    "${retained_smoke_environment[@]}" "STENO_TEST_WHISPER_AUDIO=$fixture" STENO_TEST_WHISPER_EXPECT_EMPTY=1 \
+    -- retainedProcessRuntimeMatchesCLIContract; then
     rm -rf "$smoke_dir"
-    die "Bundled retained-runtime framed inference smoke test failed. See $smoke_log"
+    die "Bundled retained helper did not transcribe silence by itself. See $smoke_log"
+  fi
+  if ! retained_helper_serves "$smoke_log" "$smoke_dir/speech-receipts" "requests=1 fallbacks=0 text=speech" \
+    "${retained_smoke_environment[@]}" "STENO_TEST_WHISPER_AUDIO=$speech" -- "${speech_tests[@]}"; then
+    rm -rf "$smoke_dir"
+    die "Bundled retained helper did not transcribe speech by itself. See $smoke_log"
   fi
   rm -rf "$smoke_dir"
 }
