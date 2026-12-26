@@ -161,11 +161,11 @@ private struct RowStyle: ViewModifier {
     let isTabStop: Bool
 
     func body(content: Content) -> some View {
-        let styled = content.buttonStyle(GroveRowButtonStyle(cornerRadius: 8, isSelected: isSelected))
+        let look = GroveRowButtonStyle(cornerRadius: 8, isSelected: isSelected)
         if isTabStop {
-            styled.groveKeyboardFocus(cornerRadius: 8)
+            content.buttonStyle(GroveFocusedButtonStyle(look: look, cornerRadius: 8))
         } else {
-            styled.focusable(false)
+            content.buttonStyle(look).focusable(false)
         }
     }
 }

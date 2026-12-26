@@ -81,9 +81,37 @@ struct KeyboardAccessTransitionTests {
         var unringed: [String] = []
         for node in controls {
             let change = await host.focusRingChange(node)
-            if change < 0.02 { unringed.append("\(node.role) “\(node.name)” (\(String(format: "%.3f", change)))") }
+            if change < 0.02 {
+                let holder = host.window.firstResponder.map { String(describing: type(of: $0)) } ?? "nothing"
+                unringed.append("\(node.role) “\(node.name)” (\(String(format: "%.3f", change))) at \(node.screenFrame) in \(host.window.frame), "
+                    + "takes focus itself: \(node.isFocusTarget), key view: \(host.keyView(for: node) != nil), focus is in \(holder)")
+            }
         }
         #expect(unringed.isEmpty, "\(screen): no visible focus on \(unringed)")
+    }
+
+    @Test("A dictation's row draws its ring wherever it is a stop", arguments: ["alone", "compared", "in a reader"])
+    func rowShowsFocus(place: String) async throws {
+        let entry = F.entry(WindowSampleData.groceries, minutesAgo: 3)
+        let controller = F.sampleController([entry])
+        let host = TransitionHost(controller: controller) {
+            GroveRenderHarness.window(.history, controller: controller) {
+                let row = GroveEarlierRow(entry: entry, lines: 1, hint: "Shows this dictation")
+                switch place {
+                case "alone": row.padding(20)
+                case "compared": row.equatable().padding(20)
+                default: ScrollView { VStack { row.equatable().padding(.horizontal, -10) }.padding(20) }
+                }
+            }
+        }
+        defer { host.close() }
+        await host.settle { host.nodes().contains { $0.role == "AXButton" } }
+        host.window.makeKey()
+        host.window.recalculateKeyViewLoop()
+        await host.settle()
+        let row = try #require(host.nodes().first { $0.role == "AXButton" })
+        let change = await host.focusRingChange(row)
+        #expect(change >= 0.02, "\(place): \(change), takes focus itself: \(row.isFocusTarget), key view: \(host.keyView(for: row) != nil)")
     }
 
     // MARK: Menu bar
