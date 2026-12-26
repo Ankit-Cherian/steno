@@ -265,7 +265,7 @@ struct HandsFreeEscapeControllerTests {
         controller.closeMenuPanel = { defer { panelIsOpen = false }; return panelIsOpen }
         controller.toggleHandsFree()
         try #require(await undoWindowEventually { await harness.capture.startedCount() == 1 })
-        try #require(await undoWindowEventually { @MainActor in controller.recordingLifecycleState == .recordingHandsFree })
+        try #require(await undoWindowEventually { @MainActor in controller.isRecording })
         try await Task.sleep(for: .milliseconds(20))
         harness.hotkey.onHandsFreeEscape?()
         #expect(controller.recordingLifecycleState == .recordingHandsFree)
@@ -282,8 +282,10 @@ struct HandsFreeEscapeControllerTests {
         harness.hotkey.listensForEscape = listens
         harness.controller.toggleHandsFree()
         try #require(await undoWindowEventually { await harness.capture.startedCount() == 1 })
-        // Capture can start before the island is drawn, and there is no × until then.
-        try #require(await undoWindowEventually { @MainActor in harness.presenter.hostedEvidenceDiscardHelp().toolTip != nil })
+        // Capture can start before the overlay is drawn, and there is no × until then.
+        try #require(await undoWindowEventually { @MainActor in
+            harness.controller.isRecording && harness.presenter.hostedEvidenceDiscardHelp().toolTip != nil
+        })
         #expect(harness.presenter.hostedEvidenceDiscardHelp().toolTip == (listens ? "Discard (Esc)" : "Discard"))
         try await Task.sleep(for: .milliseconds(20))
         // × works either way.

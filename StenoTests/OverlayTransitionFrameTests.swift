@@ -221,7 +221,10 @@ struct OverlayTransitionFrameTests {
         let trace = heights.map { Int($0) }.reduce(into: [Int]()) { if $0.last != $1 { $0.append($1) } }
             .map(String.init).joined(separator: " ")
         let isSeen = collapse.reduceMotion ? !fading.isEmpty : between.count >= 3
-        if !isSeen, !isLast, after.count(where: { $0.time < released + 0.3 }) < 10 {
+        let during = after.map(\.time).filter { $0 < released + 0.3 }
+        // A pause between pictures as long as this can hide the whole fade.
+        let pause = zip([released] + during, during).map { $1 - $0 }.max() ?? 1
+        if !isSeen, !isLast, during.count < 10 || pause > 0.05 {
             print("\(collapse): too few pictures of the fold, again")
             return false
         }

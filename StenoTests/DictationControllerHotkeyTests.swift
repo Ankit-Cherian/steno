@@ -424,7 +424,7 @@ func staleOverlayDismissalCannotHideRapidRestart() async {
     }
 
     #expect(controller.recordingLifecycleState == .recordingPressToTalk)
-    #expect(controller.isRecording)
+    #expect(await waitForCondition { controller.isRecording })
     #expect(dismissRecorder.dismissCount == 0)
     controller.cancelActiveRecording()
     await controller.teardownAndWait()
@@ -449,6 +449,7 @@ func memoryPressureCannotReleaseMediaDuringPressToTalk() async {
         return
     }
 
+    #expect(await waitForCondition { controller.isRecording })
     await controller.unloadRuntimeForMemoryPressureTesting()
 
     let beforeStop = await events.snapshot()

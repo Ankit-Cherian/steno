@@ -119,7 +119,7 @@ struct TodayFlowTransitionTests {
             await host.settle { host.node(identifier: "today.start") != nil }
 
             try await host.press("Dictate")
-            #expect(await host.settle { host.node(named: "Discard") != nil })
+            #expect(await host.settle { session.controller.isRecording && host.node(named: "Discard") != nil })
             await host.keyPress(53, characters: "\u{1B}")
             #expect(await host.settle { says(host, "Discarded") }, "no Discarded note: \(host.names())")
             #expect(host.node(named: "Undo") != nil)

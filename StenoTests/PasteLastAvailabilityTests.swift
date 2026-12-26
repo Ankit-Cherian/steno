@@ -61,7 +61,7 @@ struct PasteLastAvailabilityTests {
             session.controller.toggleHandsFree()
             try #require(await eventuallyOnMain { session.controller.recordingLifecycleState == .recordingHandsFree }, "Dictate did not start")
             try #require(await eventuallyOnMain { await coordinator.count("start") == 1 }, "capture never reached the coordinator")
-            try #require(session.controller.isRecording, "probe: recording")
+            try #require(await eventuallyOnMain { session.controller.isRecording }, "probe: recording")
 
             let row = try await pasteRow(menu, presenter)
             #expect(!row.isAccessibilityEnabled(), "Paste Last Dictation is offered as enabled while Listening")
@@ -100,6 +100,7 @@ struct PasteLastAvailabilityTests {
             session.controller.toggleHandsFree()
             try #require(await eventuallyOnMain { session.controller.recordingLifecycleState == .recordingHandsFree }, "Dictate did not start")
             try #require(await eventuallyOnMain { await coordinator.count("start") == 1 }, "capture never reached the coordinator")
+            try #require(await eventuallyOnMain { session.controller.isRecording }, "probe: recording")
             try await Task.sleep(for: .milliseconds(100))
             let before = session.overlay.hostedEvidenceRequestedStates()
 

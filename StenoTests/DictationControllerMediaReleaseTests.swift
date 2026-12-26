@@ -250,7 +250,7 @@ func inFlightResumeNeverPlaysForNewerCapture() async {
     // although its waits are still held.
     #expect(await events.waitForCount("media.release.end", 1))
     #expect(harness.driver.commands.filter { $0 == .play }.count == playsWhenNewCaptureOwnsMedia)
-    #expect(controller.isRecording)
+    #expect(await eventuallyOnMain { controller.isRecording })
 
     controller.pressToTalkStop()
     #expect(await waitForIdle(controller))
