@@ -50,7 +50,7 @@
       },
       "sink_text": "audio_path",
       "sink_line": "} else if (!read_pcm_wave(request.audio_path, samples)) {",
-      "identity_sha256": "97ccc8b0253d70e498cdac0ac5c2b93ae469e08ea6cd88912d2d0c6aafb4a831",
+      "identity_sha256": "11b467718af5941248a2995a75ed356c5a179101816e335229521bbc7ddc12fc",
       "source_sha256": {
         "Steno/DictationController.swift": "5ca785c5b38af2630109d772fce7406017079b3d92215aaad925016d4a72736f",
         "Steno/KeptRecordings.swift": "eb567abb3d501fb26da85e8a30ce8f705ef9c6b26648d78980908fe2db170c33",
@@ -86,7 +86,7 @@
       },
       "sink_text": "c_str",
       "sink_line": "request.vad_model_path.c_str(),",
-      "identity_sha256": "66ae0405dcd0ef8b1e40771d4378d75801553fd9ccac35b4ff7bd97aef508118",
+      "identity_sha256": "7ef48d5bf8c7dcf70d4dea017bd6f2e5249481bb2fe5cff6b7c5eec68b3dd4ae",
       "source_sha256": {
         "Steno/AppPreferences.swift": "bf16e57759c59d2f438a41a4291ae90267f76b9abba6c40adb42da4af5c0797c",
         "Steno/DictationController.swift": "5ca785c5b38af2630109d772fce7406017079b3d92215aaad925016d4a72736f",
@@ -121,7 +121,7 @@
       },
       "sink_text": "c_str",
       "sink_line": "context = whisper_init_from_file_with_params_no_state(model_path.c_str(), context_parameters);",
-      "identity_sha256": "7222b19e0e82c419be955f3fc67cfc21ba89c41a86d8334c915837930ed9990b",
+      "identity_sha256": "bcfffdc4f28da1c7edec0b2b1c7bab416fe1f3e11dc479e76780a2174ff59797",
       "source_sha256": {
         "Steno/AppPreferences.swift": "bf16e57759c59d2f438a41a4291ae90267f76b9abba6c40adb42da4af5c0797c",
         "Steno/DictationController.swift": "5ca785c5b38af2630109d772fce7406017079b3d92215aaad925016d4a72736f",
