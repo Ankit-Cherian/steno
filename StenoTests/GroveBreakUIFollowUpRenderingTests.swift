@@ -85,7 +85,8 @@ struct GroveBreakUIFollowUpRenderingTests {
         let longDay = Self.longestNamedDay(daysAgo: 1...170)
         let calendar = Calendar.current
         let chosen = calendar.date(byAdding: .day, value: -longDay, to: calendar.startOfDay(for: Date()))!
-        var normal = Dictionary(uniqueKeysWithValues: (0..<180).compactMap { day in day % 3 == 0 ? (day, 300 + day * 7) : nil })
+        var normal: [Int: Int] = [:]
+        for day in stride(from: 0, to: 180, by: 3) { normal[day] = 300 + day * 7 }
         normal[longDay] = 9_999_999
         let snapshots: [(String, UsageAnalyticsSnapshot, Date?)] = [
             ("long-day-huge-count", WindowSampleData.usageSnapshot(dailyWords: normal), chosen),

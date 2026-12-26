@@ -58,7 +58,8 @@ struct GroveMarkRenderingTests {
                 try big.write(to: directory.appendingPathComponent("app-icon-\(px)-enlarged.png"))
             }
             // The tile is the forest at every size.
-            let tile = try #require(rep.colorAt(x: px / 2, y: px - 1 - Int(Double(px) * 0.2))?.usingColorSpace(.sRGB))
+            let low: Int = px - 1 - Int(Double(px) * 0.2)
+            let tile = try #require(rep.colorAt(x: px / 2, y: low)?.usingColorSpace(.sRGB))
             #expect(tile.greenComponent > tile.redComponent && tile.greenComponent > tile.blueComponent, "forest at \(px)")
         }
     }

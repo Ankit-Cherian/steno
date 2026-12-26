@@ -33,7 +33,8 @@ struct GroveDayLineLayoutTests {
         // Side by side, bars keep a gap between them.
         let bars = layout.places.map { layout.items[$0.lowerBound].start...layout.items[$0.upperBound].end }
         for (a, b) in zip(bars, bars.dropFirst()) {
-            #expect((b.lowerBound + b.upperBound - a.lowerBound - a.upperBound) / 2 > layout.barWidth, "two bars touch")
+            let apart: CGFloat = (b.lowerBound + b.upperBound - a.lowerBound - a.upperBound) / 2
+            #expect(apart > layout.barWidth, "two bars touch")
         }
     }
 
@@ -63,7 +64,10 @@ struct GroveDayLineLayoutTests {
     @Test("At 1,000 a quick stretch is packed tighter than a slow one")
     func paceShows() {
         let layout = GroveDayLineLayout(entries: Self.day(1_000), width: 1_032)
-        func each(_ block: Int) -> CGFloat { (layout.items[block * 20 + 18].end - layout.items[block * 20 + 1].start) / 18 }
+        func each(_ block: Int) -> CGFloat {
+            let first: Int = block * 20 + 1, last: Int = block * 20 + 18
+            return (layout.items[last].end - layout.items[first].start) / 18
+        }
         #expect(each(11) > each(12) * 2)
     }
 
@@ -93,11 +97,18 @@ struct GroveDayLineLayoutTests {
 
     @Test("On a full day one that didn't go in keeps a bar of its own")
     func splitsKeepTheirPlace() {
-        let entries = (0..<1_000).map { Self.entry(Double($0) * 0.8, words: 4 + $0 % 40, split: $0 % 50 == 7) }
+        let entries = (0..<1_000).map { (index: Int) -> GroveDayLineEntry in
+            let words: Int = 4 + index % 40, split: Bool = index % 50 == 7
+            return Self.entry(Double(index) * 0.8, words: words, split: split)
+        }
         let layout = GroveDayLineLayout(entries: entries, width: 1_032)
         #expect(entries.indices.allSatisfy { !entries[$0].isSplit || layout.place(of: $0) == $0...$0 })
         // When there are too many for that, they share like the rest, and still fit.
-        let many = GroveDayLineLayout(entries: (0..<1_000).map { Self.entry(Double($0) * 0.8, words: 9, split: $0 % 5 == 0) }, width: 1_032)
+        let splits = (0..<1_000).map { (index: Int) -> GroveDayLineEntry in
+            let split: Bool = index % 5 == 0
+            return Self.entry(Double(index) * 0.8, words: 9, split: split)
+        }
+        let many = GroveDayLineLayout(entries: splits, width: 1_032)
         #expect(many.end <= 1_032 - 50)
     }
 

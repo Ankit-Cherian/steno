@@ -134,7 +134,10 @@ struct OverlayDraggingTests {
         func pressAndDrag(_ rect: CGRect?) throws {
             let point = middle(rig.onScreen(try #require(rect)))
             try rig.send(.leftMouseDown, at: point)
-            for step in 1...5 { try rig.send(.leftMouseDragged, at: CGPoint(x: point.x - 20 * CGFloat(step), y: point.y - 20 * CGFloat(step))) }
+            for step in 1...5 {
+                let moved: CGFloat = 20 * CGFloat(step)
+                try rig.send(.leftMouseDragged, at: CGPoint(x: point.x - moved, y: point.y - moved))
+            }
             try rig.send(.leftMouseUp, at: CGPoint(x: point.x - 100, y: point.y - 100))
         }
         #expect(presenter.view.words.page.isReadingBack)
@@ -281,9 +284,10 @@ struct OverlayDraggingTests {
         // bar, camera and Dock. For the display above, the lower half of the screen is the display.
         let screen = try #require(NSScreen.screens.first).frame
         let height = what == "display above" ? screen.height / 2 : screen.height
+        let menuBar: CGFloat = what == "menu bar" ? 30 : 0
         let display = OverlayDisplayDescriptor(
             id: 9, frame: CGRect(x: screen.minX, y: screen.minY, width: screen.width, height: height),
-            visibleFrame: CGRect(x: screen.minX, y: screen.minY + 80, width: screen.width, height: height - 80 - (what == "menu bar" ? 30 : 0)), safeAreaTop: 0)
+            visibleFrame: CGRect(x: screen.minX, y: screen.minY + 80, width: screen.width, height: height - 80 - menuBar), safeAreaTop: 0)
         presenter.hostedEvidenceSetDisplay(display)
         defer { presenter.hide() }
         if what == "Dock" { presenter.arrangement.places = [display.key: OverlayPlace(across: 0.5, inward: 0, isLow: true)] }

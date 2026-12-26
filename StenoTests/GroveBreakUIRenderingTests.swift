@@ -375,7 +375,8 @@ struct GroveBreakUIRenderingTests {
     // MARK: Insights
 
     static let usageCases: [(String, UsageAnalyticsSnapshot)] = {
-        let normal = Dictionary(uniqueKeysWithValues: (0..<180).compactMap { day in day % 3 == 0 ? (day, 300 + day * 7) : nil })
+        var normal: [Int: Int] = [:]
+        for day in stride(from: 0, to: 180, by: 3) { normal[day] = 300 + day * 7 }
         var enormous = normal
         enormous[9] = 9_999_999
         return [

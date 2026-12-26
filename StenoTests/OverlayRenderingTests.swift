@@ -145,9 +145,12 @@ struct OverlayRenderingTests {
             let png = try #require(presenter.hostedEvidenceRenderCurrentPNG())
             let rep = try #require(NSBitmapImageRep(data: png))
             // Across the drop's left edge, at its middle.
-            return (Int(drop.minX * 2) - 2...Int(drop.minX * 2) + 6).compactMap {
-                rep.colorAt(x: $0, y: Int(drop.midY) * 2)?.usingColorSpace(.sRGB).map { $0.brightnessComponent * $0.alphaComponent }
-            }.max() ?? 0
+            let edge = Int(drop.minX * 2), row = Int(drop.midY) * 2
+            let levels: [CGFloat] = (edge - 2...edge + 6).compactMap { (column: Int) -> CGFloat? in
+                guard let color = rep.colorAt(x: column, y: row)?.usingColorSpace(.sRGB) else { return nil }
+                return color.brightnessComponent * color.alphaComponent
+            }
+            return levels.max() ?? 0
         }
         #expect(try rim(true) > 0.5)
         #expect(try rim(false) < 0.5)
@@ -195,7 +198,10 @@ struct OverlayRenderingTests {
         }
         if item.previewStopped { presenter.showLiveTranscriptUnavailable() }
         if let after = item.after { presenter.show(state: after) }
-        for index in 0..<45 { presenter.updateInputLevel(0.35 * abs(sin(Float(index) * 0.4))) }
+        for index in 0..<45 {
+            let wave: Float = sin(Float(index) * 0.4)
+            presenter.updateInputLevel(0.35 * abs(wave))
+        }
     }
 
     /// The overlay where it sits on a stand-in desktop, with its menu bar and camera.
@@ -223,7 +229,8 @@ struct OverlayRenderingTests {
             (look.dark ? NSColor.black : NSColor.white).setFill()
             NSRect(origin: .zero, size: size).fill()
             for (index, (name, picture)) in pictures.enumerated() {
-                let x = CGFloat(index % columns) * cell.width, y = size.height - CGFloat(index / columns + 1) * (cell.height + caption)
+                let column = CGFloat(index % columns), row = CGFloat(index / columns + 1), tall: CGFloat = cell.height + caption
+                let x: CGFloat = column * cell.width, y: CGFloat = size.height - row * tall
                 picture.draw(in: NSRect(x: x, y: y, width: cell.width, height: cell.height))
                 (name as NSString).draw(at: NSPoint(x: x + 8, y: y + cell.height + 3), withAttributes: [
                     .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: look.dark ? NSColor.white : .black,

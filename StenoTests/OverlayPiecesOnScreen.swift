@@ -39,9 +39,10 @@ func expectPiecesOnScreen(_ presenter: WaveformOverlayPresenter, _ display: Over
         // macOS can show a window that crosses displays only on the one that has most of it, so no
         // display on any side may have more of it than its own.
         let own = window.intersection(display.frame), size = window.size
-        let sides = [display.frame.minX - window.minX, window.maxX - display.frame.maxX].map { max(0, $0) * size.height }
-            + [display.frame.minY - window.minY, window.maxY - display.frame.maxY].map { max(0, $0) * size.width }
-        #expect(own.width * own.height > sides.max()!, "\(label), \(place): a display beside it can have most of \(window)", sourceLocation: sourceLocation)
+        let left: CGFloat = max(0, display.frame.minX - window.minX), right: CGFloat = max(0, window.maxX - display.frame.maxX)
+        let below: CGFloat = max(0, display.frame.minY - window.minY), above: CGFloat = max(0, window.maxY - display.frame.maxY)
+        let most: CGFloat = max(max(left, right) * size.height, max(below, above) * size.width)
+        #expect(own.width * own.height > most, "\(label), \(place): a display beside it can have most of \(window)", sourceLocation: sourceLocation)
     }
     let before = presenter.arrangement.places
     check("as shown")

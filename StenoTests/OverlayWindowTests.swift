@@ -56,7 +56,8 @@ struct OverlayWindowTests {
         // Every picture has it on the straight way from the overlay to the cursor.
         let across = caret.midX - start.x, down = caret.midY - start.y
         for point in fallen {
-            let off = abs((point.x - start.x) * down - (point.y - start.y) * across) / hypot(across, down)
+            let right: CGFloat = point.x - start.x, below: CGFloat = point.y - start.y
+            let off: CGFloat = abs(right * down - below * across) / hypot(across, down)
             #expect(off < 8, "\(point) is \(off) points off the way from \(start) to \(caret)")
         }
     }
@@ -202,7 +203,8 @@ struct OverlayWindowTests {
                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
             for y in 0..<200 {
                 for x in 0..<40 {
-                    let noise = Double((x * 2 + y * 3) % 5) - 2
+                    let step: Int = (x * 2 + y * 3) % 5
+                    let noise: Double = Double(step) - 2
                     let onLine = y >= 70 && y < 70 + (lineHeight ?? 0)
                     let added: Double = noise + (onLine ? 3 : 0), depth: Double = Double(y) / 200
                     let level = { (high: Double, low: Double) -> CGFloat in
@@ -260,7 +262,8 @@ struct OverlayWindowTests {
                 lastAcceptedRevision: UInt64(step), decodedAudioWatermark: UInt64(step) * 1_600))
             presenter.hostedEvidenceFlushLiveTranscript()
             for tick in 0..<9 {
-                presenter.updateInputLevel(0.4 * abs(sin(Float(step * 9 + tick) * 0.5)))
+                let wave: Float = sin(Float(step * 9 + tick) * 0.5)
+                presenter.updateInputLevel(0.4 * abs(wave))
                 try await Task.sleep(for: .milliseconds(33))
             }
         }
@@ -289,7 +292,8 @@ struct OverlayWindowTests {
             let scale = CGFloat(image.width) / frame.bounds.width
             // Left of the words, and between them and the scroll bar until the × slides through there.
             for x in frame.time < before ? [pool.minX + 6, pool.maxX - 17] : [pool.minX + 6] {
-                let step = Self.largestStep(in: image, columns: Int(x * scale)..<Int((x + 8) * scale), scale: Int(scale))
+                let columns = Int(x * scale)..<Int((x + 8) * scale)
+                let step = Self.largestStep(in: image, columns: columns, scale: Int(scale))
                 #expect(step.size < Self.faintLine, "\(color), \(Int((frame.time - recording.start) * 1000)) ms: a line at row \(step.row)")
                 checked += 1
             }
@@ -299,7 +303,8 @@ struct OverlayWindowTests {
                 // Until it draws together the words are there, and cross the middle.
                 if frame.time >= began {
                     let columns = Int(drop.midX * scale)..<Int((drop.midX + 8) * scale)
-                    let step = Self.largestStep(in: image, columns: columns, rows: Int((drop.minY + 6) * scale)..<Int((drop.maxY - 5) * scale), scale: Int(scale))
+                    let rows = Int((drop.minY + 6) * scale)..<Int((drop.maxY - 5) * scale)
+                    let step = Self.largestStep(in: image, columns: columns, rows: rows, scale: Int(scale))
                     #expect(step.size < Self.faintLine, "\(color), \(Int((frame.time - folded) * 1000)) ms into the fold: a line at row \(step.row)")
                 }
                 let solid = NSBitmapImageRep(cgImage: image).colorAt(x: Int(drop.midX * scale), y: Int(drop.midY * scale))?.alphaComponent ?? 0
@@ -317,7 +322,9 @@ struct OverlayWindowTests {
         // There is a shadow to cut off: just under the pool, outside it.
         let still = try #require(frames.last { $0.time < folded - 0.05 }?.image, "the full pool showed")
         let scale = CGFloat(still.width) / presenter.hostedEvidencePanelSize().width
-        #expect((NSBitmapImageRep(cgImage: still).colorAt(x: Int(pool.midX * scale), y: Int((pool.maxY + 5) * scale))?.alphaComponent ?? 0) > 0.05)
+        let x = Int(pool.midX * scale), y = Int((pool.maxY + 5) * scale)
+        let shadow: CGFloat = NSBitmapImageRep(cgImage: still).colorAt(x: x, y: y)?.alphaComponent ?? 0
+        #expect(shadow > 0.05)
         return between > 0
     }
 

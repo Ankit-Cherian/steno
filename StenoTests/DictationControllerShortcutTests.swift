@@ -368,10 +368,11 @@ func recordingLimitStopsAndTranscribes(handsFree: Bool) async {
 func recordingStopsAtThirtyMinutes(handsFree: Bool) async {
     let minute: TimeInterval = 60
     // (first check that finds the warning due, last moment still recording, stop)
+    let limit: TimeInterval = 30 * minute, late: TimeInterval = 35 * minute
     let cases: [(TimeInterval, TimeInterval, TimeInterval)] = [
-        (29 * minute + 1, 30 * minute - 0.1, 30 * minute),
+        (limit - minute + 1, limit - 0.1, limit),
         // The Mac slept or the timer stalled until 35 minutes.
-        (35 * minute, 36 * minute - 0.1, 36 * minute),
+        (late, late + minute - 0.1, late + minute),
     ]
     for (warned, last, stop) in cases {
         let events = ShortcutEventLog()
