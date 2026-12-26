@@ -102,6 +102,22 @@ struct HistoryDeleteAllAvailabilityTests {
         #expect(fixture.controller.storageNotice == nil)
     }
 
+    @Test("The message that History couldn't be read goes away once the file reads again, and no other message does")
+    func unreadableNoticeClears() async throws {
+        let fixture = try makeFixture(historyData: nil)
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        defer { fixture.controller.teardown() }
+        await fixture.controller.refreshHistory()
+        let unsaved = StorageRecoveryNotice(message: "It couldn't be saved to History.", fileURL: nil, recoverableText: "Fictional text")
+        fixture.controller.storageNotice = unsaved
+        await fixture.controller.refreshHistory()
+        #expect(fixture.controller.storageNotice == unsaved, "the only copy of unsaved text was dropped")
+
+        fixture.controller.storageNotice = StorageRecoveryNotice(message: "Steno couldn’t read your History file.", fileURL: fixture.historyURL)
+        await fixture.controller.refreshHistory()
+        #expect(fixture.controller.storageNotice == nil)
+    }
+
     @Test("Delete all keeps a notice about another file that still exists")
     func deleteAllKeepsUnrelatedNotice() async throws {
         let fixture = try makeFixture(historyData: nil)

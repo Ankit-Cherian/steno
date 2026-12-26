@@ -46,7 +46,7 @@ struct GroveMenuPanelWindowTests {
                 TranscriptEntry(createdAt: Date(), appBundleID: "com.example.app", rawText: "Dictation \(index)",
                     cleanText: "Dictation \(index)", durationMS: 1_000, audioURL: nil, insertionStatus: .inserted)
             }, canPasteLast: true),
-            targetAppName: "Mail", accent: .dodger, appearance: NSAppearance(named: .darkAqua),
+            targetAppName: "Mail", color: .forest, appearance: NSAppearance(named: .darkAqua),
             statusItemFrame: CGRect(x: 1000, y: 876, width: 28, height: 24),
             screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
             anchorWindow: anchorWindow, keyboardInitiated: keyboard)
@@ -309,7 +309,7 @@ struct GroveMenuPanelWindowTests {
         var ran: [MenuBarAction] = []
         presenter.state.perform = { ran.append($0) }
         presenter.show(
-            snapshot: MenuBarSnapshot(), targetAppName: nil, accent: .dodger, appearance: nil,
+            snapshot: MenuBarSnapshot(), targetAppName: nil, color: .forest, appearance: nil,
             statusItemFrame: CGRect(x: 1000, y: 876, width: 28, height: 24),
             screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900), anchorWindow: nil, keyboardInitiated: false)
         let container = presenter.panel.contentView as! GroveMenuContainerView
@@ -330,7 +330,7 @@ struct GroveMenuPanelWindowTests {
     func accessibilityDisabled() throws {
         let presenter = makePresenter()
         presenter.show(
-            snapshot: MenuBarSnapshot(), targetAppName: nil, accent: .dodger, appearance: nil,
+            snapshot: MenuBarSnapshot(), targetAppName: nil, color: .forest, appearance: nil,
             statusItemFrame: CGRect(x: 1000, y: 876, width: 28, height: 24),
             screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900), anchorWindow: nil, keyboardInitiated: false)
         let container = presenter.panel.contentView as! GroveMenuContainerView
@@ -347,7 +347,7 @@ struct GroveMenuPanelWindowTests {
         let start = Date(timeIntervalSince1970: 1_000)
         presenter.show(
             snapshot: MenuBarSnapshot(lifecycle: .recordingHandsFree, isRecording: true, recordingStartedAt: start),
-            targetAppName: "Mail", accent: .dodger, appearance: nil,
+            targetAppName: "Mail", color: .forest, appearance: nil,
             statusItemFrame: CGRect(x: 1000, y: 876, width: 28, height: 24),
             screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900), anchorWindow: nil, keyboardInitiated: false)
         let container = try #require(presenter.panel.contentView as? GroveMenuContainerView)
@@ -360,15 +360,15 @@ struct GroveMenuPanelWindowTests {
         let presenter = makePresenter()
         func spoken(_ snapshot: MenuBarSnapshot) throws -> String {
             presenter.show(
-                snapshot: snapshot, targetAppName: nil, accent: .dodger, appearance: nil,
+                snapshot: snapshot, targetAppName: nil, color: .forest, appearance: nil,
                 statusItemFrame: CGRect(x: 1000, y: 876, width: 28, height: 24),
                 screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900), anchorWindow: nil, keyboardInitiated: false)
             return try #require(presenter.panel.contentView as? GroveMenuContainerView).statusDescription()
         }
         #expect(try spoken(MenuBarSnapshot()) == "Ready, hold Option to dictate")
-        #expect(try spoken(MenuBarSnapshot(shortcuts: TodayShortcuts(optionHold: false, handsFreeKey: "F18")))
+        #expect(try spoken(MenuBarSnapshot(shortcuts: .handsFree("F18")))
                 == "Ready, press F18 to dictate")
-        #expect(try spoken(MenuBarSnapshot(shortcuts: TodayShortcuts(optionHold: false, handsFreeKey: nil))) == "Ready, shortcuts are off")
+        #expect(try spoken(MenuBarSnapshot(shortcuts: .off)) == "Ready, shortcuts are off")
         #expect(try spoken(MenuBarSnapshot(microphoneDenied: true)) == "Not ready, microphone access is off")
         presenter.close()
     }
@@ -379,7 +379,7 @@ struct GroveMenuPanelWindowTests {
         let presenter = GroveMenuPresenter(installsMonitors: false, present: { _ in }, dismiss: { _ in })
         presenter.panel.colorSpace = .sRGB
         presenter.show(
-            snapshot: GroveMenuRenderingTests.snapshot(for: .idle), targetAppName: nil, accent: .dodger,
+            snapshot: GroveMenuRenderingTests.snapshot(for: .idle), targetAppName: nil, color: .forest,
             appearance: NSAppearance(named: look.scheme == .light ? .aqua : .darkAqua),
             statusItemFrame: CGRect(x: 1000, y: 876, width: 28, height: 24),
             screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900), anchorWindow: nil, keyboardInitiated: false)

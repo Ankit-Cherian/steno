@@ -44,6 +44,7 @@ private actor LiveCoordinatorCapture: AudioCaptureService {
     func cancelCapture(sessionID: SessionID) async {
         _ = sessionID
         cancelled = true
+        try? FileManager.default.removeItem(at: url)
     }
 }
 
@@ -155,6 +156,7 @@ private actor LiveCoordinatorEngine: LiveTranscriptionEngine {
     let trace: CoordinatorTrace
     let provisionalText: String
     let provisionalTextSequence: [String]
+    let provisionalTextAtWatermark: (@Sendable (UInt64) -> String)?
     let finalText: String
     let finishShouldThrow: Bool
     let beforeTranscribe: @Sendable () -> Void
@@ -187,6 +189,7 @@ private actor LiveCoordinatorEngine: LiveTranscriptionEngine {
         trace: CoordinatorTrace,
         provisionalText: String = "provisional words",
         provisionalTextSequence: [String] = [],
+        provisionalTextAtWatermark: (@Sendable (UInt64) -> String)? = nil,
         finalText: String = "Authoritative final",
         finishShouldThrow: Bool = false,
         speechEvidenceSequence: [LiveTranscriptionSpeechEvidence] = [.speechDetected],
@@ -197,6 +200,7 @@ private actor LiveCoordinatorEngine: LiveTranscriptionEngine {
         self.trace = trace
         self.provisionalText = provisionalText
         self.provisionalTextSequence = provisionalTextSequence
+        self.provisionalTextAtWatermark = provisionalTextAtWatermark
         self.finalText = finalText
         self.finishShouldThrow = finishShouldThrow
         self.beforeTranscribe = beforeTranscribe
@@ -279,9 +283,9 @@ private actor LiveCoordinatorEngine: LiveTranscriptionEngine {
         }
         let callIndex = hypothesisCalls - 1
         let evidenceIndex = min(callIndex, speechEvidenceSequence.count - 1)
-        let text = provisionalTextSequence.isEmpty
+        let text = provisionalTextAtWatermark?(decodedAudioWatermark) ?? (provisionalTextSequence.isEmpty
             ? provisionalText
-            : provisionalTextSequence[min(callIndex, provisionalTextSequence.count - 1)]
+            : provisionalTextSequence[min(callIndex, provisionalTextSequence.count - 1)])
         let responseMetadata = hypothesisResponseMetadataSequence[
             min(callIndex, hypothesisResponseMetadataSequence.count - 1)
         ]
@@ -530,7 +534,7 @@ private actor CoordinatorInsertion: InsertionServiceProtocol {
     }
 }
 
-private actor CoordinatorHistory: HistoryStoreProtocol {
+actor CoordinatorHistory: HistoryStoreProtocol {
     private(set) var entries: [TranscriptEntry] = []
 
     func append(entry: TranscriptEntry) async throws { entries.append(entry) }
@@ -776,7 +780,7 @@ private final class CoordinatorAXClient: MacAccessibilityClient, @unchecked Send
     }
 }
 
-private func makeCoordinatorWAV(
+func makeCoordinatorWAV(
     silent: Bool = false,
     sampleCount: Int = 8_000,
     silentAfterSample: Int? = nil
@@ -895,11 +899,11 @@ func cumulativeHypothesisAssemblerReplacesNoOverlap() {
 func cumulativeHypothesisAssemblerReplacesAtCumulativeBound() {
     var assembler = LiveCumulativeHypothesisAssembler()
     let overlap = "alpha beta gamma delta epsilon"
-    let headByteCount = LiveCumulativeHypothesisAssembler.maximumUTF8Bytes
+    let headByteCount = LiveCumulativeHypothesisAssembler.maximumJoinedUTF8Bytes
         - overlap.utf8.count
         - 1
     let first = String(repeating: "x", count: headByteCount) + " " + overlap
-    #expect(first.utf8.count == LiveCumulativeHypothesisAssembler.maximumUTF8Bytes)
+    #expect(first.utf8.count == LiveCumulativeHypothesisAssembler.maximumJoinedUTF8Bytes)
     #expect(assembler.assemble(rollingText: first, stablePrefix: "") == .accepted(first))
 
     let rolling = overlap + " " + String(repeating: "y", count: 128)
@@ -986,6 +990,45 @@ func liveCoordinatorRollsPreviewWindowWithoutBecomingUnavailable() async throws 
     #expect(await engine.finishCalls == 1)
     #expect(await engine.transcribeCalls == 0)
     #expect(await unavailable.reasons.isEmpty)
+}
+
+@Test("Words spoken before the preview window stay in the live words and out of the inserted text")
+func liveCoordinatorKeepsWordsPastTheWindow() async throws {
+    let seconds = 40
+    let url = try makeCoordinatorWAV(sampleCount: seconds * 16_000)
+    defer { try? FileManager.default.removeItem(at: url) }
+    // Two words a second, heard through the last 12 seconds.
+    let hear: @Sendable (UInt64) -> String = { watermark in
+        let end = Int(watermark / 8_000)
+        return (max(0, end - 24)..<max(1, end)).map { "word\($0)" }.joined(separator: " ")
+    }
+    let trace = CoordinatorTrace()
+    let engine = LiveCoordinatorEngine(trace: trace, provisionalTextAtWatermark: hear, finalText: "Only the final decode")
+    let snapshots = SnapshotRecorder()
+    let insertion = CoordinatorInsertion()
+    let coordinator = SessionCoordinator(
+        captureService: LiveCoordinatorCapture(url: url, trace: trace),
+        transcriptionEngine: engine,
+        cleanupEngine: CoordinatorCleanup(),
+        insertionService: insertion,
+        historyStore: CoordinatorHistory(),
+        lexiconService: PersonalLexiconService(),
+        styleProfileService: StyleProfileService(),
+        liveSnapshotHandler: { await snapshots.append($0) }
+    )
+    let sessionID = try await coordinator.startPressToTalk(
+        appContext: .unknown,
+        options: SessionStartOptions(livePreviewEnabled: true)
+    )
+    #expect(await waitUntil {
+        await snapshots.snapshots.contains { ($0.decodedAudioWatermark ?? 0) >= 38 * 16_000 }
+    })
+    for snapshot in await snapshots.snapshots {
+        let end = max(1, Int((snapshot.decodedAudioWatermark ?? 0) / 8_000))
+        #expect(snapshot.words.text == (0..<end).map { "word\($0)" }.joined(separator: " "))
+    }
+    _ = try await coordinator.stopPressToTalk(sessionID: sessionID)
+    #expect(await insertion.texts == ["Only the final decode"])
 }
 
 @Test("Cumulative hypothesis assembler hard-fails invalid or oversized raw windows")

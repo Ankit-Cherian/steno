@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import Testing
 @testable import Steno
 @testable import StenoKit
@@ -72,7 +73,7 @@ struct DictationControllerUndoWindowTests {
         #expect(harness.presenter.hostedEvidenceActionTitle() == "Undo", "the island still offers Undo")
 
         harness.presenter.hostedEvidencePressAction()
-        #expect(await undoWindowEventually { @MainActor in controller.status == "Transcript inserted." })
+        #expect(await undoWindowEventually { @MainActor in controller.status == "Transcript typed." })
         let insertedTexts = await harness.transport.texts()
         #expect(insertedTexts == ["Restored words"])
         #expect(await harness.engine.transcriptionCount() == 1)
@@ -104,6 +105,193 @@ struct DictationControllerUndoWindowTests {
     }
 }
 
+/// The key itself is tested with `MacHotkeyMonitor`. This is what the app does with it.
+@MainActor
+@Suite("Escape during a hands-free recording", .serialized)
+struct HandsFreeEscapeControllerTests {
+    enum Start: CaseIterable { case key, window, menuBar }
+
+    @Test("Escape discards the recording with Undo, however it was started", arguments: Start.allCases)
+    func escapeDiscards(start: Start) async throws {
+        let harness = try UndoWindowHarness(shippedMinimum: true)
+        defer { harness.removeDirectory() }
+        let controller = harness.controller
+        #expect(!harness.hotkey.discardsHandsFreeWithEscape)
+        switch start {
+        case .key: harness.hotkey.onToggleHandsFree?()
+        case .window: controller.startDictationFromWindow()
+        case .menuBar: controller.toggleHandsFree()
+        }
+        try #require(await undoWindowEventually { await harness.capture.startedCount() == 1 })
+        try #require(await undoWindowEventually { @MainActor in controller.recordingLifecycleState == .recordingHandsFree })
+        #expect(harness.hotkey.discardsHandsFreeWithEscape)
+        try await Task.sleep(for: .milliseconds(20))
+
+        harness.hotkey.onHandsFreeEscape?()
+        #expect(await undoWindowEventually { @MainActor in controller.canUndoDiscard })
+        #expect(!harness.hotkey.discardsHandsFreeWithEscape, "Escape is still taken after the recording ended")
+        #expect(harness.presenter.hostedEvidenceActionTitle() == "Undo")
+        #expect(await harness.engine.transcriptionCount() == 0)
+
+        harness.presenter.hostedEvidencePressAction()
+        #expect(await undoWindowEventually { await harness.transport.texts() == ["Restored words"] })
+        await harness.finish()
+    }
+
+    enum SlowStart: CaseIterable { case focusedFieldLookup, mediaPause }
+
+    /// The microphone opens first, so words said while the rest of the start is slow are recorded.
+    @Test("Escape while the start is still finishing keeps the words for Undo", arguments: SlowStart.allCases)
+    func escapeDuringSlowStart(slow: SlowStart) async throws {
+        let harness = try UndoWindowHarness(shippedMinimum: true)
+        defer { harness.removeDirectory() }
+        defer { harness.lookupIsSlow.withLock { $0 = false } }
+        let controller = harness.controller
+        switch slow {
+        case .focusedFieldLookup: harness.lookupIsSlow.withLock { $0 = true }
+        case .mediaPause: harness.media.holdsBegin = true
+        }
+        controller.toggleHandsFree()
+        try #require(await undoWindowEventually { @MainActor in harness.hotkey.discardsHandsFreeWithEscape })
+        if slow == .mediaPause {
+            try #require(await undoWindowEventually { @MainActor in harness.media.begun.count == 1 })
+        }
+        try #require(controller.hasStartInProgress, "probe: the start is still running")
+
+        harness.hotkey.onHandsFreeEscape?()
+        try #require(await undoWindowEventually { @MainActor in controller.canUndoDiscard }, "no Undo for words already recorded")
+        #expect(harness.presenter.hostedEvidenceActionTitle() == "Undo")
+        #expect(await undoWindowEventually { await harness.capture.endedURLs().count == 1 },
+                "the microphone stayed open until the start finished")
+        #expect(harness.media.ended.isEmpty)
+
+        harness.presenter.hostedEvidencePressAction()
+        harness.lookupIsSlow.withLock { $0 = false }
+        // Undo does not wait for the media Pause.
+        #expect(await undoWindowEventually { await harness.transport.texts() == ["Restored words"] })
+        #expect(await harness.engine.transcriptionCount() == 1)
+        if slow == .mediaPause {
+            #expect(harness.media.ended.isEmpty, "probe: the Pause is still unanswered")
+            harness.media.holdsBegin = false
+        }
+        #expect(await undoWindowEventually { @MainActor in harness.media.ended == harness.media.begun },
+                "media stayed paused")
+        await harness.finish()
+    }
+
+    @Test("A discard while a media Pause is unanswered deletes the recording when Undo runs out, and a new one can start")
+    func slowStartUndoRunsOut() async throws {
+        let harness = try UndoWindowHarness(shippedMinimum: true)
+        defer { harness.removeDirectory() }
+        let controller = harness.controller
+        var undoIsOver = false
+        controller.undoDiscardWait = { _ in
+            while !undoIsOver, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+        }
+        harness.media.holdsBegin = true
+        controller.toggleHandsFree()
+        try #require(await undoWindowEventually { @MainActor in harness.media.begun.count == 1 && controller.handsFreeOn })
+        harness.hotkey.onHandsFreeEscape?()
+        try #require(await undoWindowEventually { @MainActor in controller.canUndoDiscard })
+        try #require(await undoWindowEventually { await harness.capture.endedURLs().count == 1 })
+        let audio = try #require(await harness.capture.endedURLs().first)
+        #expect(FileManager.default.fileExists(atPath: audio.path))
+        undoIsOver = true
+        #expect(await undoWindowEventually { @MainActor in !controller.canUndoDiscard })
+        #expect(await undoWindowEventually { !FileManager.default.fileExists(atPath: audio.path) })
+
+        controller.toggleHandsFree()
+        #expect(await undoWindowEventually { await harness.capture.startedCount() == 2 })
+        harness.media.holdsBegin = false
+        #expect(await undoWindowEventually { @MainActor in controller.isRecording && !controller.hasStartInProgress })
+        controller.stopRecording()
+        #expect(await undoWindowEventually { await harness.transport.texts() == ["Restored words"] })
+        #expect(await undoWindowEventually { @MainActor in Set(harness.media.ended) == Set(harness.media.begun) },
+                "media stayed paused")
+        await harness.finish()
+    }
+
+    @Test("A short Option recording is still discarded at once")
+    func shortOptionRecording() async throws {
+        let harness = try UndoWindowHarness(shippedMinimum: true)
+        defer { harness.removeDirectory() }
+        #expect(harness.controller.undoDiscardMinimumRecording == 30)
+        harness.hotkey.onPressToTalkStart?()
+        harness.hotkey.onPressToTalkConfirmed?()
+        try #require(await undoWindowEventually { @MainActor in harness.controller.isRecording })
+        try await Task.sleep(for: .milliseconds(20))
+        harness.presenter.hostedEvidencePressCancel()
+        #expect(await undoWindowEventually { @MainActor in !harness.controller.isRecording })
+        #expect(!harness.controller.canUndoDiscard)
+        #expect(harness.controller.status == "Recording canceled.")
+        await harness.finish()
+    }
+
+    @Test("Stopping gives Escape back while the words are transcribed")
+    func stoppingReleasesEscape() async throws {
+        let harness = try UndoWindowHarness(shippedMinimum: true)
+        defer { harness.removeDirectory() }
+        harness.controller.toggleHandsFree()
+        try #require(await undoWindowEventually { @MainActor in harness.hotkey.discardsHandsFreeWithEscape })
+        try await Task.sleep(for: .milliseconds(20))
+        harness.controller.stopRecording()
+        #expect(!harness.hotkey.discardsHandsFreeWithEscape)
+        harness.hotkey.onHandsFreeEscape?()
+        #expect(await undoWindowEventually { await harness.transport.texts() == ["Restored words"] })
+        await harness.finish()
+    }
+
+    @Test("Holding Option leaves Escape alone")
+    func optionLeavesEscape() async throws {
+        let harness = try UndoWindowHarness(shippedMinimum: true)
+        defer { harness.removeDirectory() }
+        harness.hotkey.onPressToTalkStart?()
+        harness.hotkey.onPressToTalkConfirmed?()
+        try #require(await undoWindowEventually { @MainActor in harness.controller.isRecording })
+        #expect(!harness.hotkey.discardsHandsFreeWithEscape)
+        harness.hotkey.onHandsFreeEscape?()
+        #expect(harness.controller.isRecording)
+        harness.controller.cancelActiveRecording()
+        await harness.finish()
+    }
+
+    @Test("With the menu bar panel open, Escape closes the panel and the next one discards")
+    func panelClosesFirst() async throws {
+        let harness = try UndoWindowHarness(shippedMinimum: true)
+        defer { harness.removeDirectory() }
+        let controller = harness.controller
+        var panelIsOpen = true
+        controller.closeMenuPanel = { defer { panelIsOpen = false }; return panelIsOpen }
+        controller.toggleHandsFree()
+        try #require(await undoWindowEventually { await harness.capture.startedCount() == 1 })
+        try #require(await undoWindowEventually { @MainActor in controller.recordingLifecycleState == .recordingHandsFree })
+        try await Task.sleep(for: .milliseconds(20))
+        harness.hotkey.onHandsFreeEscape?()
+        #expect(controller.recordingLifecycleState == .recordingHandsFree)
+        #expect(harness.hotkey.discardsHandsFreeWithEscape)
+        harness.hotkey.onHandsFreeEscape?()
+        #expect(await undoWindowEventually { @MainActor in controller.canUndoDiscard })
+        await harness.finish()
+    }
+
+    @Test("The × names Escape only while it is really listened for", arguments: [true, false])
+    func tooltip(listens: Bool) async throws {
+        let harness = try UndoWindowHarness(shippedMinimum: true)
+        defer { harness.removeDirectory() }
+        harness.hotkey.listensForEscape = listens
+        harness.controller.toggleHandsFree()
+        try #require(await undoWindowEventually { await harness.capture.startedCount() == 1 })
+        // Capture can start before the island is drawn, and there is no × until then.
+        try #require(await undoWindowEventually { @MainActor in harness.presenter.hostedEvidenceDiscardHelp().toolTip != nil })
+        #expect(harness.presenter.hostedEvidenceDiscardHelp().toolTip == (listens ? "Discard (Esc)" : "Discard"))
+        try await Task.sleep(for: .milliseconds(20))
+        // × works either way.
+        harness.presenter.hostedEvidencePressCancel()
+        #expect(await undoWindowEventually { @MainActor in harness.controller.canUndoDiscard })
+        await harness.finish()
+    }
+}
+
 private func undoWindowEventually(_ condition: @escaping @Sendable () async -> Bool) async -> Bool {
     await cancelTestEventually(condition)
 }
@@ -123,6 +311,13 @@ private final class UndoWindowConfirmingHotkey: HotkeyService {
     var isOptionPressToTalkEnabled = true
     var globalToggleKeyCode: UInt16?
     var confirmsPressToTalk: Bool { true }
+    var discardsHandsFreeWithEscape = false {
+        didSet { onHandsFreeEscapeAvailabilityChanged?(discardsHandsFreeWithEscape && listensForEscape) }
+    }
+    var onHandsFreeEscape: (() -> Void)?
+    var onHandsFreeEscapeAvailabilityChanged: ((Bool) -> Void)?
+    /// False stands for macOS refusing the listener.
+    var listensForEscape = true
     func start() {}
     func stop() {}
 }
@@ -141,10 +336,14 @@ private actor UndoWindowEngine: TranscriptionEngine {
 private final class UndoWindowMediaService: MediaInterruptionService {
     private(set) var begun: [UUID] = []
     private(set) var ended: [UUID] = []
+    /// True stands for a player that has not answered the Pause yet.
+    var holdsBegin = false
 
     func beginInterruption() async -> MediaInterruptionToken? {
         let token = MediaInterruptionToken()
         begun.append(token.id)
+        // Not cut short by a cancel, so the token always comes back to be released.
+        while holdsBegin { await Task { try? await Task.sleep(for: .milliseconds(5)) }.value }
         return token
     }
 
@@ -164,6 +363,8 @@ private final class UndoWindowHarness {
     let transport = TranscriptionCancelTransport()
     let clipboard = MemoryClipboardService()
     let media = UndoWindowMediaService()
+    /// True while the focused field is slow to answer, which blocks the lookup as it does in the app.
+    let lookupIsSlow = OSAllocatedUnfairLock(initialState: false)
     let history: HistoryStore
     let preferencesStore: AppPreferencesStore
     let coordinator: SessionCoordinator
@@ -171,7 +372,7 @@ private final class UndoWindowHarness {
     let controller: DictationController
     var frontmost = AppContext(bundleIdentifier: "com.example.steno-test-editor", appName: "Test Editor")
 
-    init() throws {
+    init(shippedMinimum: Bool = false) throws {
         directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("StenoUndoWindow-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -180,8 +381,10 @@ private final class UndoWindowHarness {
             storageURL: directory.appendingPathComponent("history.json")
         )
         preferencesStore = AppPreferencesStore(storageURL: directory.appendingPathComponent("preferences.json"))
+        let lookupIsSlow = self.lookupIsSlow
         let lookup: @Sendable (AppContext) -> Result<EditorTargetHandle, EditorTargetUnavailableReason> = { _ in
-            .failure(.unsupportedElement)
+            while lookupIsSlow.withLock({ $0 }) { Thread.sleep(forTimeInterval: 0.005) }
+            return .failure(.unsupportedElement)
         }
         coordinator = SessionCoordinator(
             captureService: capture,
@@ -214,10 +417,14 @@ private final class UndoWindowHarness {
             systemIntegrationsEnabled: false,
             appContextProvider: { provider?() ?? .unknown },
             targetDisplayPointProvider: { CGPoint(x: 400, y: 300) },
-            workspaceNotificationCenter: nil
+            workspaceNotificationCenter: nil,
+            permissionStatusReader: {
+                PermissionStatusSnapshot(microphone: .granted, accessibility: .granted, inputMonitoring: .granted)
+            }
         )
+        controller.microphonePermissionStatus = .granted
         provider = { [unowned self] in self.frontmost }
-        controller.undoDiscardMinimumRecording = 0
+        if !shippedMinimum { controller.undoDiscardMinimumRecording = 0 }
         controller.undoDiscardWindow = .seconds(30)
     }
 

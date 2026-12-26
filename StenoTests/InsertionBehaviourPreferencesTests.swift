@@ -75,7 +75,7 @@ struct InsertionBehaviourPreferencesTests {
         #expect(repaired.general.successNoticesShown == nil)
     }
 
-    @Test("A dictation counting toward the first 20 is not a conflicting settings change")
+    @Test("A dictation counting toward the first 20, or a dragged overlay, is not a conflicting settings change")
     func countIsNotAnEdit() {
         let initial = AppPreferences.default
         var state = SettingsDraftState(saved: initial)
@@ -85,10 +85,13 @@ struct InsertionBehaviourPreferencesTests {
 
         var external = initial
         external.general.successNoticesShown = 3
+        external.recording.overlayArrangement = OverlayArrangement(
+            places: ["A": OverlayPlace(across: 0.1, inward: 0.2, isLow: false)], size: OverlaySize(width: 0.5), display: "A")
         state.reconcile(external)
 
         #expect(!state.hasConflictingUpdate)
         #expect(state.preferences.media == edited.media)
         #expect(state.preferences.general.successNoticesShown == 3)
+        #expect(state.preferences.recording.overlayArrangement == external.recording.overlayArrangement)
     }
 }

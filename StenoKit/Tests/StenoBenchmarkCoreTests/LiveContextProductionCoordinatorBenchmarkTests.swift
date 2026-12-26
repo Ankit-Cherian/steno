@@ -218,7 +218,7 @@ private actor ProductionBenchmarkFakeLiveEngine: LiveTranscriptionEngine {
     }
 }
 
-private func makeProductionBenchmarkWAV(sampleCount: Int) -> Data {
+func makeProductionBenchmarkWAV(sampleCount: Int) -> Data {
     let byteCount = sampleCount * MemoryLayout<Int16>.size
     var data = Data()
     data.append(contentsOf: Array("RIFF".utf8))

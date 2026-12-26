@@ -69,6 +69,35 @@ struct UsageAnalyticsMetricsTests {
         #expect(event.durationQuality == .transcriptEstimate)
     }
 
+    @Test("The count of changed words is the fewest possible, for texts of every shape")
+    func changedWordsAreTheFewestPossible() {
+        // The textbook table, which is slow and plainly right.
+        func table(_ a: [String], _ b: [String]) -> Int {
+            var row = Array(0...b.count)
+            for (i, word) in a.enumerated() {
+                var next = [i + 1]
+                for (j, other) in b.enumerated() {
+                    next.append(min(next[j] + 1, row[j + 1] + 1, row[j] + (word == other ? 0 : 1)))
+                }
+                row = next
+            }
+            return row[b.count]
+        }
+        // Every pair of texts up to four words long, from two words.
+        let texts = (0...4).flatMap { length in
+            (0..<(1 << length)).map { bits in (0..<length).map { bits >> $0 & 1 == 0 ? "a" : "b" } }
+        }
+        for a in texts {
+            for b in texts {
+                #expect(UsageEvent.tokenEditDistance(from: a, to: b) == table(a, b), "\(a) \(b)")
+            }
+        }
+        let long = (0..<400).map { "word\($0 % 37)" }
+        let edited = long.enumerated().compactMap { $0.offset % 9 == 0 ? nil : $0.offset % 7 == 0 ? "new" : $0.element }
+        #expect(UsageEvent.tokenEditDistance(from: long, to: edited) == table(long, edited))
+        #expect(UsageEvent.tokenEditDistance(from: edited, to: long) == table(edited, long))
+    }
+
     @Test("Historical cleanup estimates include case and punctuation edits")
     func backfillCountsCaseAndPunctuationEdits() {
         let entry = TranscriptEntry(
@@ -172,6 +201,13 @@ struct UsageAnalyticsMetricsTests {
         #expect(july10.isInCurrentStreak)
     }
 
+    @Test("A pace that ends in a half keeps it, so it rounds up", arguments: [(3, 1_600, 112.5), (7, 2_240, 187.5)])
+    func paceKeepsItsHalf(words: Int, durationMS: Int, pace: Double) {
+        let event = makeUsageEvent(day: 10, app: "com.apple.Notes", words: words, durationMS: durationMS)
+        let snapshot = UsageAnalyticsCalculator.snapshot(events: [event], coverage: [], now: event.createdAt, calendar: testCalendar())
+        #expect(snapshot.averageWordsPerMinute == pace)
+    }
+
     @Test("Mixed metric provenance survives daily, app, and lifetime summaries")
     func mixedMetricProvenanceStaysVisible() throws {
         let calendar = testCalendar()
@@ -226,7 +262,8 @@ struct UsageAnalyticsMetricsTests {
         let app = try #require(snapshot.topApps.first)
 
         #expect(snapshot.totalSessions == 3)
-        #expect(snapshot.totalWords == 990)
+        #expect(snapshot.totalWords == 988)
+        #expect(snapshot.totalSpokenWords == 990)
         #expect(snapshot.totalDurationMS == 90_000)
         #expect(abs(snapshot.averageWordsPerMinute - 60) < 0.001)
         #expect(snapshot.exactCleanupSessionCount == 2)
@@ -347,6 +384,16 @@ struct UsageAnalyticsMetricsTests {
 
 @Suite("Usage analytics persistence")
 struct UsageAnalyticsPersistenceTests {
+    private let files: TestDirectory
+
+    init() throws {
+        files = try TestDirectory()
+    }
+
+    private func temporaryJSONURL(prefix: String) -> URL {
+        files.url.appendingPathComponent("\(prefix)-\(UUID()).json")
+    }
+
     @Test("Default analytics storage is isolated under XCTest")
     func defaultStorageIsTestIsolated() {
         let temporaryRoot = URL(
@@ -1019,7 +1066,7 @@ struct UsageAnalyticsPersistenceTests {
 
         #expect(try Data(contentsOf: backupURL) == corruptBytes)
         #expect(snapshot.totalSessions == 1)
-        #expect(snapshot.totalWords == 12)
+        #expect(snapshot.totalWords == 11)
         #expect(snapshot.totalDurationMS == 8_000)
         #expect(snapshot.exactDurationSessionCount == 1)
         #expect(snapshot.exactCleanupSessionCount == 1)
@@ -1195,7 +1242,7 @@ struct UsageAnalyticsPersistenceTests {
 
         #expect(try Data(contentsOf: backupURL) == duplicateBytes)
         #expect(snapshot.totalSessions == 1)
-        #expect(snapshot.totalWords == 10)
+        #expect(snapshot.totalWords == 9)
     }
 
     @Test("Future analytics schemas are never quarantined as corrupt")
@@ -1321,6 +1368,35 @@ struct UsageAnalyticsPersistenceTests {
         #expect(snapshot.cleanupChanges.estimatedWordChanges == 0)
     }
 
+    @Test("Launch keeps saved word counts, and still takes the rest from History", arguments: [true, false])
+    func reconciliationKeepsExactCounts(savedCountsAreExact: Bool) async throws {
+        let storageURL = temporaryJSONURL(prefix: "launch-counts")
+        let store = UsageAnalyticsStore(storageURL: storageURL)
+        let entry = TranscriptEntry(
+            createdAt: testDate(2026, 7, 10), appBundleID: "com.apple.Notes",
+            rawText: "um ship the feature", cleanText: "Ship the feature.",
+            durationMS: 11_000, audioURL: nil, insertionStatus: .inserted
+        )
+        try await store.record(event: UsageEvent(
+            id: entry.id, createdAt: entry.createdAt, appBundleID: "com.apple.Notes",
+            rawWordCount: 40, finalWordCount: 30, durationMS: 0, durationQuality: .unavailable,
+            cleanupChanges: savedCountsAreExact
+                ? UsageCleanupBreakdown(fillerRemovals: 9) : UsageCleanupBreakdown(estimatedWordChanges: 9),
+            cleanupQuality: savedCountsAreExact ? .exact : .estimated, insertionStatus: .copiedOnly
+        ))
+
+        _ = try await store.reconcileHistory(legacyURL: nil, currentEntries: [entry])
+
+        let snapshot = try await UsageAnalyticsStore(storageURL: storageURL)
+            .snapshot(now: entry.createdAt, calendar: testCalendar(), months: 6)
+        #expect(snapshot.totalSessions == 1)
+        #expect(snapshot.totalWords == 30)
+        #expect(snapshot.totalSpokenWords == 40)
+        #expect(snapshot.cleanupChanges.total == (savedCountsAreExact ? 9 : 3))
+        #expect(snapshot.exactCleanupSessionCount == (savedCountsAreExact ? 1 : 0))
+        #expect(snapshot.totalDurationMS == 11_000)
+    }
+
     @Test("Backfill merges cleanup and duration quality independently")
     func backfillMergesIndependentQualityDimensions() async throws {
         let storageURL = temporaryJSONURL(prefix: "mixed-quality")
@@ -1396,7 +1472,8 @@ struct UsageAnalyticsPersistenceTests {
         )
 
         #expect(snapshot.totalSessions == 2)
-        #expect(snapshot.totalWords == 11)
+        #expect(snapshot.totalWords == 9)
+        #expect(snapshot.totalSpokenWords == 11)
         #expect(snapshot.totalDurationMS == 17_000)
         #expect(snapshot.exactCleanupSessionCount == 2)
         #expect(snapshot.estimatedCleanupSessionCount == 0)
@@ -1467,7 +1544,7 @@ struct SessionUsageRecordingTests {
         #expect(event.durationMS == 90_000)
     }
 
-    @Test("Snippet expansion does not inflate dictated word counts")
+    @Test("A text shortcut counts its full text as written and its trigger as spoken")
     func snippetExpansionKeepsSpokenWordCount() async throws {
         let recorder = UsageRecorderSpy()
         let snippets = SnippetService(
@@ -1480,6 +1557,7 @@ struct SessionUsageRecordingTests {
         )
         let coordinator = try makeCoordinator(
             usageRecorder: recorder,
+            cleanupEngine: RuleBasedCleanupEngine(),
             snippetService: snippets
         )
 
@@ -1488,6 +1566,22 @@ struct SessionUsageRecordingTests {
         let event = try #require(await recorder.recordedEvents().first)
 
         #expect(event.rawWordCount == 3)
+        #expect(event.finalWordCount == 9)
+    }
+
+    @Test("Insights counts words as Today and History do", arguments: [
+        ("我们明天开会", 3), ("A well-known 3.5 mile walk", 5), ("Mail sam@example.com 1,000 times", 4), ("Done 🎉", 2),
+    ])
+    func wordsMatchHistory(text: String, words: Int) {
+        let entry = TranscriptEntry(
+            createdAt: testDate(2026, 7, 10), appBundleID: "com.apple.Notes", rawText: text, cleanText: text,
+            durationMS: 9_000, audioURL: nil, insertionStatus: .inserted
+        )
+        for event in [UsageEvent.live(from: entry, captureDurationMS: 9_000, edits: []), .backfilled(from: entry)] {
+            #expect(event.rawWordCount == words)
+            #expect(event.finalWordCount == words)
+        }
+        #expect(WordCount.count(text) == words)
     }
 }
 
@@ -1571,6 +1665,7 @@ private struct ExactCleanupEngine: CleanupEngine {
 
 private func makeCoordinator(
     usageRecorder: any UsageAnalyticsRecording,
+    cleanupEngine: any CleanupEngine = ExactCleanupEngine(),
     snippetService: SnippetService = SnippetService(),
     now: @escaping @Sendable () -> Date = Date.init,
     monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock().now }
@@ -1578,22 +1673,19 @@ private func makeCoordinator(
     let audioURL = URL(fileURLWithPath: NSTemporaryDirectory())
         .appendingPathComponent("audio-\(UUID().uuidString).wav")
     try Data().write(to: audioURL)
-    let historyURL = temporaryJSONURL(prefix: "session-history")
 
     return SessionCoordinator(
         captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
         transcriptionEngine: StaticTranscriptionEngine { _, _ in
             RawTranscript(text: "stenoh ships cleanly", durationMS: 8_000)
         },
-        cleanupEngine: ExactCleanupEngine(),
+        cleanupEngine: cleanupEngine,
         insertionService: InsertionService(
             transports: [
                 ClosureInsertionTransport(method: .direct) { _, _ in }
             ]
         ),
-        historyStore: HistoryStore(
-            storageURL: historyURL
-        ),
+        historyStore: CoordinatorHistory(),
         lexiconService: PersonalLexiconService(),
         styleProfileService: StyleProfileService(),
         snippetService: snippetService,
@@ -1679,16 +1771,6 @@ private func localDate(
     calendar.date(
         from: DateComponents(year: year, month: month, day: day, hour: 12)
     )!
-}
-
-private func temporaryJSONURL(prefix: String) -> URL {
-    let directory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        .appendingPathComponent("steno-usage-tests", isDirectory: true)
-    try? FileManager.default.createDirectory(
-        at: directory,
-        withIntermediateDirectories: true
-    )
-    return directory.appendingPathComponent("\(prefix)-\(UUID().uuidString).json")
 }
 
 private extension UsageAnalyticsSnapshot {

@@ -1,7 +1,31 @@
 import AppKit
 import Foundation
+import Testing
 @testable import Steno
 import StenoKit
+
+/// Mutable input shared by a test and the controller's main-actor callback.
+@MainActor
+final class TestInput<Value> {
+    var value: Value
+    init(_ value: Value) { self.value = value }
+}
+
+/// The simulated editor and its private files live as long as the controller.
+private final class TestEditor: Sendable {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("StenoControllerTests-\(UUID().uuidString)", isDirectory: true)
+
+    func context() -> AppContext {
+        AppContext(bundleIdentifier: "com.example.steno-test-editor", appName: "Test Editor", inputFieldDescription: "Fixture document")
+    }
+
+    deinit {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+        do { try FileManager.default.removeItem(at: directory) }
+        catch { Issue.record("Failed to remove test editor files: \(error)") }
+    }
+}
 
 /// Supplies test-owned storage and explicit system boundaries while exercising the real controller.
 @MainActor
@@ -17,8 +41,10 @@ func makeTestDictationController(
     historyStore: HistoryStore? = nil,
     usageAnalyticsStore: (any UsageAnalyticsStoreServicing)? = nil,
     legacyHistoryURL: URL? = nil,
+    testDirectory: URL? = nil,
     workspaceNotificationCenter: NotificationCenter? = nil,
     inputLevelMeter: InputLevelMeter? = nil,
+    captureService: MacAudioCaptureService? = nil,
     makeMicrophoneTester: (@MainActor (@escaping @MainActor () -> Bool) -> any MicrophoneTesting)? = nil,
     audioInputDevices: (@MainActor () -> [AudioInputDevice])? = nil,
     clipboardService: MemoryClipboardService = MemoryClipboardService(),
@@ -26,34 +52,38 @@ func makeTestDictationController(
     permissionStatusReader: (@MainActor () -> PermissionStatusSnapshot)? = nil,
     audioComponentWarmup: (@Sendable () async -> Duration)? = nil
 ) -> DictationController {
-    let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("StenoControllerTests-\(UUID().uuidString)", isDirectory: true)
-    let clipboard = clipboardService
+    let editor = TestEditor()
+    let directory = testDirectory ?? editor.directory
+    let storage = StenoStorageRoot(
+        dataDirectory: directory, temporaryDirectory: directory,
+        legacyDataDirectory: directory.appendingPathComponent("Legacy"), migratesLegacyDirectory: false,
+        modelsDirectory: directory.appendingPathComponent("WhisperModels")
+    )
     return DictationController(
         hotkey: hotkey,
-        clipboardService: clipboard,
+        clipboardService: clipboardService,
         overlay: overlay,
         mediaInterruption: mediaInterruption,
-        preferencesStore: preferencesStore ?? AppPreferencesStore(storageURL: directory.appendingPathComponent("preferences.json")),
+        preferencesStore: preferencesStore,
         coordinator: coordinator,
         runtimeRebuildOverride: runtimeRebuildOverride ?? { nil },
         overlayDismissDelay: overlayDismissDelay,
         overlayDismissAction: overlayDismissAction,
-        historyStore: historyStore ?? HistoryStore(storageURL: directory.appendingPathComponent("history.json")),
-        usageAnalyticsStore: usageAnalyticsStore ?? UsageAnalyticsStore(storageURL: directory.appendingPathComponent("usage.json")),
-        legacyHistoryURL: legacyHistoryURL ?? directory.appendingPathComponent("legacy.json"),
+        historyStore: historyStore,
+        usageAnalyticsStore: usageAnalyticsStore,
+        legacyHistoryURL: legacyHistoryURL,
         systemIntegrationsEnabled: false,
-        appContextProvider: {
-            AppContext(bundleIdentifier: "com.example.steno-test-editor", appName: "Test Editor", inputFieldDescription: "Fixture document")
-        },
+        appContextProvider: { editor.context() },
         targetDisplayPointProvider: { CGPoint(x: 400, y: 300) },
         workspaceNotificationCenter: workspaceNotificationCenter,
         permissionStatusReader: permissionStatusReader ?? { .current() },
         isOptionHeld: isOptionHeld,
         inputLevelMeter: inputLevelMeter,
+        captureService: captureService,
         makeMicrophoneTester: makeMicrophoneTester,
         audioInputDevices: audioInputDevices,
-        audioComponentWarmup: audioComponentWarmup
+        audioComponentWarmup: audioComponentWarmup,
+        launchConfiguration: LaunchConfiguration(storage: storage, managesLaunchAtLogin: false)
     )
 }
 
@@ -61,4 +91,23 @@ func makeTestDictationController(
 final class IsolatedTestMediaService: MediaInterruptionService {
     func beginInterruption() async -> MediaInterruptionToken? { nil }
     func endInterruption(token: MediaInterruptionToken) async {}
+}
+
+/// Confirms presses, as `MacHotkeyMonitor` does.
+@MainActor
+final class ConfirmingHotkey: HotkeyService {
+    var onPressToTalkStart: (() -> Void)?
+    var onPressToTalkStop: (() -> Void)?
+    var onToggleHandsFree: (() -> Void)?
+    var onRegistrationStatusChanged: ((HotkeyRegistrationStatus) -> Void)?
+    var onPressToTalkConfirmed: (() -> Void)?
+    var onPressToTalkDiscarded: (() -> Void)?
+    var onPasteLastShortcut: (() -> Void)?
+    var pasteLastShortcut: GlobalShortcut?
+    var isOptionPressToTalkEnabled = true
+    var globalToggleKeyCode: UInt16?
+    var confirmsPressToTalk: Bool { true }
+
+    func start() { onRegistrationStatusChanged?(.registered) }
+    func stop() {}
 }

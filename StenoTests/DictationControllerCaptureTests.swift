@@ -12,8 +12,7 @@ struct IslandMessageFitTests {
     /// A 13-inch Mac at its largest text setting.
     static let smallDisplay = OverlayDisplayDescriptor(
         id: 2, frame: CGRect(x: 0, y: 0, width: 1024, height: 640),
-        visibleFrame: CGRect(x: 0, y: 0, width: 1024, height: 616), isBuiltIn: false, safeAreaTop: 0,
-        auxiliaryTopLeft: nil, auxiliaryTopRight: nil
+        visibleFrame: CGRect(x: 0, y: 0, width: 1024, height: 616), safeAreaTop: 0
     )
 
     /// The island's fixed failure lines. Each replaces a system message that can run long.
@@ -21,6 +20,8 @@ struct IslandMessageFitTests {
         DictationController.microphoneStoppedWithoutSpeech,
         DictationController.recordingDidNotStart,
         DictationController.recordingDidNotFinish,
+        DictationController.microphoneNotResponding,
+        DictationController.microphoneWasNotOn,
     ]
 
     @Test("Each fixed failure line on the island fits on its one line, at both text sizes")
@@ -31,14 +32,13 @@ struct IslandMessageFitTests {
             for message in Self.fixedMessages + [long] {
                 let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
                 presenter.hostedEvidencePrepareOffscreen()
-                presenter.hostedEvidenceSetPlacement(.capsule(display: IslandMessageFitTests.smallDisplay))
-                presenter.appearance = .grove
+                presenter.hostedEvidenceSetDisplay(IslandMessageFitTests.smallDisplay)
                 presenter.updateAppearance(NSAppearance(named: .aqua))
                 presenter.setHostedAccessibilityPreferences(.init(reduceMotion: true, reduceTransparency: false,
                                                                   increaseContrast: false, preferredBodyPointSize: bodySize))
                 presenter.show(state: .listening(handsFree: true, elapsedSeconds: 30), insertedWords: nil)
                 presenter.show(state: .failure(message: message), insertedWords: nil)
-                labels[message] = presenter.hostedEvidenceGroveRowFrames()[.primary]?.width
+                labels[message] = presenter.hostedEvidenceLayout().frames[.title]?.width
                 presenter.hide()
             }
             // The long warning is cut at the island's widest; a shorter line is narrower, so whole.
@@ -104,7 +104,7 @@ func stoppedMicrophoneWithTextInsertsAndWarns() async {
     #expect(controller.lastError == warning)
     #expect(presenter.hostedEvidenceRequestedStates().last
         == .result(.microphoneDisconnected(insertedPartial: true), showsWords: true))
-    #expect(presenter.hostedEvidencePresentation()?.label == "Mic disconnected. Earlier words inserted.")
+    #expect(presenter.hostedEvidencePresentation()?.label == "Mic disconnected. Earlier text sent.")
 }
 
 @MainActor

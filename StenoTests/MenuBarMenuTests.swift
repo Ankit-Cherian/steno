@@ -123,6 +123,9 @@ struct MenuBarMenuTests {
         runner.run(.stop)
         runner.run(.discard)
         runner.run(.startDictation)
+        target.microphonePermissionStatus = .granted
+        runner.run(.startDictation)
+        target.microphonePermissionStatus = .unknown
         runner.run(.copyLatest)
         runner.run(.undoDiscard)
         runner.run(.copyEntry(target.recentEntries[2].id))
@@ -136,7 +139,8 @@ struct MenuBarMenuTests {
         runner.run(.openSettings)
         runner.run(.quit)
         #expect(target.calls == [
-            "stopRecording", "cancelActiveRecording", "toggleHandsFree",
+            // Dictate asks for the microphone first, as the window's Dictate does.
+            "stopRecording", "cancelActiveRecording", "requestMicrophonePermission", "toggleHandsFree",
             "copyLastDictation", "undoDiscard", "copy:Dictation 2", "requestMicrophonePermission", "openMicrophoneSettings",
         ])
         #expect(other == ["paste", "mic:usb", "mic:system", "open", "settings", "quit"])
@@ -183,6 +187,7 @@ struct MenuBarMenuTests {
     @Test("Dictate starts hands-free and Stop stops, from the panel's header button")
     func grovePanelHeaderButton() {
         let target = RecordingTarget()
+        target.microphonePermissionStatus = .granted
         let runner = MenuBarCommandRunner(target: target, pasteLast: {}, selectMicrophone: { _ in }, openSteno: {}, openSettings: {}, quit: {})
         let idle = GroveMenuState(snapshot: MenuBarSnapshot())
         idle.perform = { runner.run($0) }
@@ -238,6 +243,7 @@ private final class RecordingTarget: MenuBarCommandTarget {
     func copyEntry(_ entry: TranscriptEntry) { calls.append("copy:\(entry.cleanText)") }
     func copyLastDictation() { calls.append("copyLastDictation") }
     func undoDiscard() { calls.append("undoDiscard") }
+    func retryRecording(_ id: SessionID, from source: DictationController.RetrySource) { calls.append("retry:\(source)") }
     func requestMicrophonePermission() { calls.append("requestMicrophonePermission") }
     func openMicrophoneSettings() { calls.append("openMicrophoneSettings") }
 }

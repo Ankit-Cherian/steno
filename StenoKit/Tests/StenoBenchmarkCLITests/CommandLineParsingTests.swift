@@ -106,3 +106,15 @@ func parseLiveContextRunCommand() throws {
     #expect(command.optional("rss-ceiling-bytes") == "2147483648")
     #expect(command.optional("hosted-receipt") == "research/benchmarks/results/live-context-hosted-receipt.json")
 }
+
+@Test("Invalid validation flags fail before opening the results file", arguments: [
+    ["--max-wer-delta", "nan"], ["--max-cer-delta", "inf"], ["--max-regressed-samples", "-1"],
+    ["--max-wer-delta", "0", "--max-wer-delta", "1"], ["--max-regressed-sample", "0"],
+    ["--max-p90-latency-ms", ""], ["--manifest", "a", "--manifest", "b"]
+])
+func rejectInvalidValidationOptions(_ flags: [String]) async throws {
+    let command = try StenoBenchmarkCLI.parseCommandLine(["validate-pipeline", "--pipeline", "missing.json"] + flags)
+    await #expect(throws: CLIError.self) {
+        try await StenoBenchmarkCLI.run(command)
+    }
+}

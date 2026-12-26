@@ -149,6 +149,16 @@ func aggressiveKeepsLiteralFillers() async throws {
         == "I think this should, you know, ship today.")
 }
 
+@Test("Thorough cleanup keeps I mean as a verb and still removes a separate hesitation")
+func aggressiveProtectsMeaning() async throws {
+    for sentence in ["I mean what I say.", "I mean it.", "i mean the other one.", "When I say yes I mean yes."] {
+        #expect(try await clean(sentence) == sentence)
+    }
+    #expect(try await clean("I mean, we can leave now.") == "We can leave now.")
+    #expect(try await clean("I mean it. Um, go now.") == "I mean it. Go now.")
+    #expect(try await clean("They wrote “OK” then ‘a, um, b’.") == "They wrote “OK” then ‘a, um, b’.")
+}
+
 // MARK: - "kind of" and "sort of"
 
 @Test("Aggressive keeps \"kind of\" and \"sort of\" where they mean \"type of\"")

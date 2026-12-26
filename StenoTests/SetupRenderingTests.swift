@@ -45,7 +45,7 @@ struct SetupRenderingTests {
             ]
             var preferences = controller.preferences
             let binding = Binding(get: { preferences }, set: { preferences = $0 })
-            let view = GroveSettingsContent(accent: controller.preferences.appearance.accent) {
+            let view = GroveSettingsContent(color: controller.preferences.appearance.color) {
                 ScrollView {
                     EngineSettingsSection(preferences: binding, controller: controller, previewSetupCheckStages: stages)
                         .padding(24)

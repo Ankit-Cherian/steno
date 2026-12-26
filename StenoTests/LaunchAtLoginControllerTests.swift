@@ -156,3 +156,47 @@ struct LaunchAtLoginControllerTests {
         #expect(fixture.service.calls.isEmpty)
     }
 }
+
+@MainActor
+@Suite("Open at Login after a failed save", .serialized)
+struct LaunchAtLoginFailedSaveTests {
+    @Test("A Settings save that fails puts macOS's login item back too", arguments: [true, false])
+    func failedSaveRestoresTheLoginItem(throughDraft: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("StenoFailedSave-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let blocked = directory.appendingPathComponent("blocked")
+        try Data().write(to: blocked)
+        let login = FakeLaunchAtLoginService()
+        let controller = DictationController(
+            hotkey: ConfirmingHotkey(),
+            clipboardService: MemoryClipboardService(),
+            overlay: WaveformOverlayPresenter(observeAccessibilityChanges: false),
+            mediaInterruption: IsolatedTestMediaService(),
+            preferencesStore: AppPreferencesStore(storageURL: blocked.appendingPathComponent("preferences.json")),
+            launchAtLoginService: login,
+            runtimeRebuildOverride: { nil },
+            historyStore: HistoryStore(storageURL: directory.appendingPathComponent("history.json")),
+            usageAnalyticsStore: UsageAnalyticsStore(storageURL: directory.appendingPathComponent("usage.json")),
+            legacyHistoryURL: directory.appendingPathComponent("legacy.json"),
+            systemIntegrationsEnabled: false
+        )
+        let before = controller.preferences.general.launchAtLoginEnabled
+        var draft = controller.preferences
+        draft.general.launchAtLoginEnabled = true
+        if throughDraft {
+            _ = await controller.applySettingsDraft(preferences: draft).value
+        } else {
+            controller.preferences = draft
+            controller.savePreferences()
+            for _ in 0..<400 where login.status != .notRegistered || login.calls.isEmpty {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let after = controller.preferences.general.launchAtLoginEnabled
+        controller.teardown()
+        try #require(!before && !after)
+        #expect(login.calls.first == true, "the setting was never applied")
+        #expect(login.status == .notRegistered, "Steno shows Off, macOS will open it at login")
+    }
+}

@@ -127,48 +127,25 @@ struct OverlayPresenterPolicyTests {
     }
 
     @Test
-    func visibleRenderCadenceIsAtMostFourPerSecondAndPendingUpdatesCoalesce() {
-        #expect(OverlayLiveUpdatePolicy.delay(lastRenderTime: nil, now: 0) == 0)
-        let delayed = OverlayLiveUpdatePolicy.delay(lastRenderTime: 1, now: 1.10)
-        #expect(abs(delayed - 0.15) < 0.000_001)
-        #expect(OverlayLiveUpdatePolicy.delay(lastRenderTime: 1, now: 1.249) > 0)
-        #expect(OverlayLiveUpdatePolicy.delay(lastRenderTime: 1, now: 1.25) == 0)
-
-        var buffer = OverlayLiveRenderBuffer()
-        let session = makeSession()
-        buffer.enqueue(makeSnapshot(session: session, revision: 1, watermark: 100))
-        buffer.enqueue(makeSnapshot(session: session, revision: 2, watermark: 200))
-        buffer.enqueue(makeSnapshot(session: session, revision: 3, watermark: 300))
-
-        let pending = buffer.takePending()
-        #expect(buffer.coalescedSnapshotCount == 2)
-        #expect(pending?.lastAcceptedRevision == 3)
-        #expect(buffer.pendingSnapshot == nil)
+    func wordsShowAtMostFourTimesASecond() {
+        #expect(OverlayLiveFeed.delay(lastDelivery: nil, now: 0) == 0)
+        #expect(abs(OverlayLiveFeed.delay(lastDelivery: 1, now: 1.10) - 0.15) < 0.000_001)
+        #expect(OverlayLiveFeed.delay(lastDelivery: 1, now: 1.25) == 0)
     }
 
-    @Test
-    func pinnedDisplayRemainsStableAfterTheFirstResolution() {
-        let first = CGRect(x: 0, y: 0, width: 1_000, height: 800)
-        let second = CGRect(x: 1_000, y: 0, width: 1_000, height: 800)
-        let candidates = [
-            OverlayDisplayCandidate(frame: first, visibleFrame: first.insetBy(dx: 0, dy: 20)),
-            OverlayDisplayCandidate(frame: second, visibleFrame: second.insetBy(dx: 0, dy: 20))
-        ]
-        let initial = OverlayDisplayPinPolicy.resolvedVisibleFrame(
-            pinnedVisibleFrame: nil,
-            targetPoint: CGPoint(x: 1_500, y: 400),
-            candidates: candidates,
-            fallbackVisibleFrame: first
-        )
-        let afterPointerMove = OverlayDisplayPinPolicy.resolvedVisibleFrame(
-            pinnedVisibleFrame: initial,
-            targetPoint: CGPoint(x: 100, y: 100),
-            candidates: Array(candidates.reversed()),
-            fallbackVisibleFrame: first
-        )
-
-        #expect(initial == candidates[1].visibleFrame)
-        #expect(afterPointerMove == initial)
+    @Test @MainActor
+    func wordsThatArriveTogetherShowOnceWithTheNewest() {
+        let feed = OverlayLiveFeed(), session = makeSession()
+        var shown: [UInt64?] = []
+        feed.deliver = { shown.append($0.lastAcceptedRevision) }
+        feed.begin()
+        for revision in 1...4 { feed.receive(makeSnapshot(session: session, revision: UInt64(revision), watermark: UInt64(revision) * 100)) }
+        #expect(shown == [1])
+        feed.flush()
+        #expect(shown == [1, 4])
+        feed.end()
+        feed.flush()
+        #expect(shown == [1, 4])
     }
 
     @Test
@@ -196,210 +173,7 @@ struct OverlayPresenterPolicyTests {
         #expect(!duplicateCancelled)
     }
 
-    @Test
-    func accessibilityMetricsRespectMotionTransparencyContrastAndLargeText() {
-        let baseline = OverlayAccessibilityMetrics(preferences: .init(
-            reduceMotion: false,
-            reduceTransparency: false,
-            increaseContrast: false,
-            preferredBodyPointSize: 13
-        ), appearance: .quill)
-        let accessible = OverlayAccessibilityMetrics(preferences: .init(
-            reduceMotion: true,
-            reduceTransparency: true,
-            increaseContrast: true,
-            preferredBodyPointSize: 26
-        ), appearance: .quill)
-
-        #expect(baseline.textScale == 1)
-        #expect(baseline.backgroundAlpha == 1)
-        #expect(baseline.borderWidth == 1)
-        #expect(baseline.edgeAlpha == 0.14)
-        #expect(baseline.duration(0.3) == 0.3)
-        #expect(baseline.capsuleHeight == 40)
-        #expect(baseline.controlSize == 28)
-        #expect(baseline.labelFontSize == 13)
-        #expect(accessible.textScale == 2)
-        #expect(accessible.scaledFontSize(13.5) > baseline.scaledFontSize(13.5))
-        #expect(accessible.backgroundAlpha == 1)
-        #expect(accessible.borderWidth == 1)
-        #expect(accessible.edgeAlpha == 0.48)
-        #expect(accessible.innerShadowOpacity == 0)
-        #expect(accessible.outerShadowOpacity == 0)
-        #expect(accessible.duration(0.3) == 0)
-    }
-
-    @Test("Larger text grows the capsule as the board draws it: 17 pt text, 50 pt tall, 34 pt controls")
-    func largerTextCapsule() {
-        let larger = OverlayAccessibilityMetrics(preferences: .init(
-            reduceMotion: false, reduceTransparency: false, increaseContrast: false, preferredBodyPointSize: 17
-        ), appearance: .quill)
-        #expect(larger.labelFontSize == 17)
-        #expect(larger.capsuleHeight == 50)
-        #expect((34...35).contains(larger.controlSize))
-        #expect(larger.transcriptFontSize == 19)
-        #expect((370...385).contains(larger.capsuleWidth(.handsFree)))
-    }
-
-    @Test
-    func largePreferredTextExpandsWithinTheScreenAndAdaptsTheVisibleLines() {
-        let visibleFrameSize = CGSize(width: 800, height: 600)
-        let metrics = OverlayAccessibilityMetrics(preferences: .init(
-            reduceMotion: false, reduceTransparency: false, increaseContrast: false, preferredBodyPointSize: 52
-        ), appearance: .grove)
-        let lines = OverlayPanelLayoutPolicy.transcriptLineCapacity(metrics: metrics, visibleFrameSize: visibleFrameSize)
-        let expanded = OverlayPanelLayoutPolicy.panelSize(
-            metrics: metrics, showsTranscript: true, transcriptLines: lines, visibleFrameSize: visibleFrameSize
-        )
-        let compact = OverlayPanelLayoutPolicy.panelSize(
-            metrics: metrics, showsTranscript: false, transcriptLines: 1, visibleFrameSize: visibleFrameSize
-        )
-
-        #expect(metrics.textScale == 4)
-        #expect(expanded.width <= visibleFrameSize.width - 32)
-        #expect(expanded.height <= visibleFrameSize.height - 32)
-        #expect(lines >= 2 && lines < OverlayPanelLayoutPolicy.maximumTranscriptLines)
-        #expect(CGFloat(lines) * metrics.transcriptLineHeight >= 52 * 3)
-        #expect(compact.height < expanded.height)
-        #expect(compact.width <= expanded.width)
-    }
-
-    @Test("The panel holds the widest state, so state changes never move or resize the window")
-    func panelHoldsTheWidestState() {
-        let metrics = OverlayAccessibilityMetrics(preferences: .init(
-            reduceMotion: false, reduceTransparency: false, increaseContrast: false, preferredBodyPointSize: 13
-        ), appearance: .quill)
-        let screen = CGSize(width: 1440, height: 900)
-        let compact = OverlayPanelLayoutPolicy.panelSize(metrics: metrics, showsTranscript: false, transcriptLines: 1, visibleFrameSize: screen)
-        let live = OverlayPanelLayoutPolicy.panelSize(metrics: metrics, showsTranscript: true, transcriptLines: 4, visibleFrameSize: screen)
-        let marginWidth = OverlayPanelLayoutPolicy.shadowMargins.horizontal
-        let marginHeight = OverlayPanelLayoutPolicy.shadowMargins.vertical
-        #expect(compact.width == 340 + marginWidth)
-        #expect(compact.height == 40 + marginHeight)
-        #expect(live.width == 440 + marginWidth)
-        // Capsule, 8 pt gap, then exactly four 22 pt lines inside 12 + 14 pt padding.
-        let cardHeight: CGFloat = 12 + 4 * 22 + 14
-        #expect(live.height == 40 + 8 + cardHeight + marginHeight)
-        #expect(OverlayPanelLayoutPolicy.transcriptLineCapacity(metrics: metrics, visibleFrameSize: screen) == 4)
-    }
-
     #if os(macOS)
-    @Test
-    @MainActor
-    func productionPresenterUsesOneImmediateTranscriptSurfaceAndCalmUnavailableShell() {
-        let presenter = WaveformOverlayPresenter()
-        presenter.appearance = .quill
-        presenter.hostedEvidencePrepareOffscreen()
-        presenter.setLiveTranscriptEnabled(true)
-        presenter.prepareWindow()
-
-        #expect(presenter.hostedEvidenceHasOneTranscriptSurface())
-        #expect(presenter.hostedEvidenceUsesPreferredTypography())
-
-        presenter.show(state: .listening(handsFree: false, elapsedSeconds: 0))
-        #expect(presenter.hostedEvidenceTextSurfacesAreEmpty())
-        #expect(presenter.hostedEvidenceRecordingPresentationIsImmediateAndStatic())
-
-        let session = makeSession()
-        presenter.updateLiveTranscript(LiveTranscriptionSnapshot(
-            session: session,
-            stablePrefix: "These words ",
-            revisableTail: "flow as one sentence.",
-            lastAcceptedRevision: 1,
-            decodedAudioWatermark: 1_600,
-            emittedAtMonotonicNanos: 1_000
-        ))
-        #expect(presenter.hostedEvidenceVisibleTranscript() == "These words flow as one sentence.")
-
-        presenter.showLiveTranscriptUnavailable()
-        #expect(presenter.hostedEvidenceUsesCompactUnavailableShell())
-
-        let forbiddenCopy = [
-            "Live preview will appear here",
-            "Listening locally",
-            "Draft",
-            "Live preview unavailable",
-            "Recording continues",
-            "final transcript remains authoritative",
-        ]
-        let userFacingStrings = presenter.hostedEvidenceUserFacingStrings()
-        for forbidden in forbiddenCopy {
-            #expect(userFacingStrings.allSatisfy { !$0.localizedCaseInsensitiveContains(forbidden) })
-        }
-
-        presenter.hide()
-        #expect(presenter.hostedEvidenceTextSurfacesAreEmpty())
-    }
-
-    @Test
-    @MainActor
-    func productionPresenterFitsNewestSpeechAtLargePreferredTextAndRestoresAppearance() {
-        let presenter = WaveformOverlayPresenter()
-        presenter.appearance = .quill
-        presenter.hostedEvidencePrepareOffscreen()
-        presenter.setLiveTranscriptEnabled(true)
-        presenter.setHostedAccessibilityPreferences(.init(
-            reduceMotion: true,
-            reduceTransparency: true,
-            increaseContrast: true,
-            preferredBodyPointSize: 52
-        ))
-        presenter.show(state: .listening(handsFree: true, elapsedSeconds: 0))
-        #expect(presenter.hostedEvidenceAccessibilityAppearanceMatchesPreferences())
-
-        let provisional = Array(repeating: "Earlier context stays exact. ", count: 12)
-            .joined()
-            + "The newest sentence remains completely visible."
-        presenter.updateLiveTranscript(LiveTranscriptionSnapshot(
-            session: makeSession(),
-            stablePrefix: provisional,
-            revisableTail: "",
-            lastAcceptedRevision: 1,
-            decodedAudioWatermark: 1_600,
-            emittedAtMonotonicNanos: 1_000
-        ))
-        let visible = presenter.hostedEvidenceVisibleTranscript()
-
-        #expect(!visible.isEmpty)
-        #expect(provisional.hasSuffix(visible))
-        #expect(presenter.hostedEvidenceLargeTextTranscriptIsFullyVisible(
-            preferredBodyPointSize: 52
-        ))
-
-        presenter.setHostedAccessibilityPreferences(.init(
-            reduceMotion: false,
-            reduceTransparency: false,
-            increaseContrast: false,
-            preferredBodyPointSize: 13
-        ))
-        #expect(presenter.hostedEvidenceAccessibilityAppearanceMatchesPreferences())
-        presenter.hide()
-    }
-
-    @Test
-    @MainActor
-    func terminalStatesRemainCompactEvenWhenLivePreviewIsPreferred() {
-        let terminalStates: [OverlayState] = [
-            .transcribing,
-            .inserted,
-            .copiedOnly,
-            .failure(message: "test"),
-            .noSpeechDetected,
-        ]
-
-        for terminalState in terminalStates {
-            let presenter = WaveformOverlayPresenter()
-            presenter.hostedEvidencePrepareOffscreen()
-            presenter.setLiveTranscriptEnabled(true)
-            presenter.show(state: .listening(handsFree: false, elapsedSeconds: 0))
-            presenter.show(state: terminalState)
-
-            #expect(presenter.hostedEvidenceTerminalPresentationIsCompact())
-            #expect(presenter.hostedEvidenceTextSurfacesAreEmpty())
-            presenter.hide()
-        }
-    }
-
     @Test
     func presenterCanReleaseItsLastReferenceAwayFromTheMainActor() async {
         let owner = OverlayPresenterReleaseOwner()

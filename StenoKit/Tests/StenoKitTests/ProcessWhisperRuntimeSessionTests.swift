@@ -24,6 +24,38 @@ func brokenWhisperHelperInputSuppressesSIGPIPE() throws {
     }
 }
 
+@Test("Reading the helper's replies keeps none of them in memory")
+func helperRepliesAreFreedAsTheyAreRead() throws {
+    let reply = WhisperStreamingRuntimeProtocol.Frame(
+        operation: .audioAccepted, requestID: UUID(), generation: 1, payload: Data(count: 16)
+    )
+    let pipe = Pipe()
+    defer { try? pipe.fileHandleForWriting.close() }
+    let batch = try (0..<100).reduce(into: Data()) { bytes, _ in bytes.append(try reply.encoded()) }
+    func megabytesInUse() -> Double {
+        var statistics = malloc_statistics_t()
+        malloc_zone_statistics(nil, &statistics)
+        return Double(statistics.size_in_use) / 1_048_576
+    }
+    // The app reads every reply in one block of work, so its pool empties only when the helper quits.
+    // Each read takes a buffer of several KB, two to a reply: about 31 MB a round, if kept.
+    let grown = try (0..<3).map { _ in
+        try autoreleasepool {
+            let before = megabytesInUse()
+            for _ in 0..<20 {
+                try pipe.fileHandleForWriting.write(contentsOf: batch)
+                for _ in 0..<100 {
+                    let read = try WhisperStreamingRuntimeProtocol.decodeFrame(from: pipe.fileHandleForReading)
+                    try #require(read.payload == reply.payload)
+                }
+            }
+            return megabytesInUse() - before
+        }
+    }
+    // Other tests share this memory. One would have to grow during all three rounds to matter.
+    #expect(grown.min()! < 13, "MB more in use after each 2,000 replies: \(grown)")
+}
+
 @Test("Stale Foundation process state cannot block shutdown forever")
 func staleFoundationProcessStateHasABoundedWait() async {
     // Each poll sleeps at least 1 ms, so a 25 ms bound allows at most 26 polls

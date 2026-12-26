@@ -16,7 +16,7 @@ struct GroveTodayRulesTests {
 
     @Test("Starting a dictation and the plate's own changes are instant; only leaving the stage moves")
     func phaseAnimations() {
-        let outcome = GroveOutcome(kind: .inserted, title: "Inserted into Mail", text: "Move the planning meeting.")
+        let outcome = GroveOutcome(title: "Typed into Mail", text: "Move the planning meeting.")
         for reduceMotion in [false, true] {
             for phase in [GroveTodayPhase.listening, .transcribing, .settled(outcome)] {
                 #expect(GroveTodayView.animation(arrivingAt: phase, reduceMotion: reduceMotion) == nil, "\(phase)")
@@ -28,26 +28,28 @@ struct GroveTodayRulesTests {
 
     @Test("The ready sentence puts its keys in keycaps and reads them aloud by name")
     func readyLine() {
-        let both = GroveReadyLine.pieces(TodayShortcuts(optionHold: true, handsFreeKey: "F18"))
-        #expect(both.contains(.key("⌥ Option")))
-        #expect(both.contains(.key("F18")))
-        #expect(GroveReadyLine.spoken(both) == "Ready. Hold Option in any app and speak. Press F18 for hands-free.")
-        let off = GroveReadyLine.pieces(TodayShortcuts(optionHold: false, handsFreeKey: nil))
-        #expect(!off.contains { if case .key = $0 { true } else { false } })
-        #expect(GroveReadyLine.spoken(off).hasPrefix("Shortcuts are off."))
+        let both = GroveReadyLine(.option(handsFree: "F18"))
+        guard case .keys(let pieces) = both else {
+            Issue.record("The shortcuts are missing")
+            return
+        }
+        #expect(pieces.contains(.key("⌥ Option")))
+        #expect(pieces.contains(.key("F18")))
+        #expect(both.spoken == "Ready. Hold Option in any app and speak. Press F18 for hands-free.")
+        #expect(GroveReadyLine(.off).spoken.hasPrefix("Click to dictate here."))
     }
 
     @Test("Without Input Monitoring no key is offered, and the line says what the shortcuts need")
     func readyLineWithoutInputMonitoring() {
         var hotkeys = AppPreferences.Hotkeys(optionPressToTalkEnabled: true)
-        let blocked = TodayShortcuts(hotkeys, inputMonitoring: .denied)
-        #expect(blocked == TodayShortcuts(optionHold: false, handsFreeKey: nil, needsInputMonitoring: true))
-        #expect(GroveReadyLine.spoken(GroveReadyLine.pieces(blocked))
-            == "Your shortcuts need Input Monitoring. Turn it on for Steno in System Settings › Privacy & Security.")
-        #expect(TodayShortcuts(hotkeys, inputMonitoring: .granted).optionHold)
+        let blocked = DictationShortcuts(hotkeys, inputMonitoring: .denied)
+        #expect(blocked == .needsInputMonitoring)
+        #expect(GroveReadyLine(blocked).spoken
+            == "Click to dictate here. Your shortcuts need Input Monitoring. Turn it on for Steno in System Settings › Privacy & Security.")
+        #expect(DictationShortcuts(hotkeys, inputMonitoring: .granted) == .option(handsFree: "F18"))
         hotkeys.optionPressToTalkEnabled = false
         hotkeys.handsFreeGlobalKeyCode = nil
-        #expect(!TodayShortcuts(hotkeys, inputMonitoring: .denied).needsInputMonitoring)
+        #expect(DictationShortcuts(hotkeys, inputMonitoring: .denied) == .off)
     }
 
     @Test("Today's header counts Chinese words as words, English as before, once per change")
@@ -67,11 +69,11 @@ struct GroveTodayRulesTests {
     @Test("A result becomes the words the plate says")
     func resolve() {
         #expect(GroveTodayFlow.resolve(entry(.inserted), appName: "Mail")
-                == .settled(GroveOutcome(kind: .inserted, title: "Inserted into Mail", text: "Move the planning meeting.")))
+                == .settled(GroveOutcome(title: "Typed into Mail", text: "Move the planning meeting.")))
         #expect(GroveTodayFlow.resolve(entry(.copiedOnly, pasted: true), appName: "Terminal")
-                == .settled(GroveOutcome(kind: .inserted, title: "Pasted into Terminal", text: "Move the planning meeting.")))
+                == .settled(GroveOutcome(title: "Paste sent to Terminal", text: "Move the planning meeting.")))
         #expect(GroveTodayFlow.resolve(entry(.copiedOnly, reason: "appChanged"), appName: "Mail")
-                == .settled(GroveOutcome(kind: .copied, title: "Copied · App changed", text: "Move the planning meeting.")))
+                == .settled(GroveOutcome(title: "Copied · App changed", text: "Move the planning meeting.")))
         guard case .problem(let problem) = GroveTodayFlow.resolve(entry(.failed), appName: "Mail") else {
             Issue.record("A failed insertion is a problem")
             return
@@ -141,7 +143,7 @@ struct GroveTodayFlowTests {
             Issue.record("The plate settles on a result: \(flow.phase)")
             return
         }
-        #expect(outcome.title == "Inserted into Mail")
+        #expect(outcome.title == "Typed into Mail")
         #expect(flow.isHoldingNewEntries)
         #expect(await eventuallyOnMain { flow.phase == .idle })
         #expect(!flow.isHoldingNewEntries)

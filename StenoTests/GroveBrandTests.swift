@@ -55,7 +55,8 @@ struct GroveBrandTests {
             let theme = GroveTheme.resolve(scheme: scheme, increaseContrast: false)
             #expect(theme.accent == QuillColor(hex: scheme == .dark ? 0x6DC08F : 0x2A6B49))
             #expect(theme.forestMid == QuillColor(hex: 0x1B4430) && theme.panelMid == QuillColor(hex: 0x173A29))
-            #expect(GroveDayGrid.ramp(for: theme) == (scheme == .dark ? GroveDayGrid.darkRamp : GroveDayGrid.lightRamp))
+            #expect(GroveDayGrid.ramp(for: theme) == (scheme == .dark
+                ? [0x232826, 0x1F4A33, 0x2E6E4A, 0x4C9E6F, 0x7FD3A0] : [0xEEF5F0, 0xC4E6CF, 0x8FD0A8, 0x4FA374, 0x2A6B49]))
         }
 
         // The status item draws the voice quill.
@@ -75,45 +76,44 @@ struct GroveBrandTests {
         let applier = GroveBrandApplier(setDockIcon: { _ in })
         applier.start()
 
-        // The island grows out of the notch, as only glass does, and is forest inside.
-        let display = GroveOverlayRenderingTests.display
+        // The overlay is forest ink.
+        let display = OverlayRenderingTests.display
         let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
         presenter.hostedEvidencePrepareOffscreen()
-        presenter.hostedEvidenceSetPlacement(.notch(display: display, notch: try #require(display.notch)))
-        presenter.appearance = .grove
+        presenter.hostedEvidenceSetDisplay(display)
         presenter.updateAppearance(NSAppearance(named: .aqua))
         presenter.setStopAction {}
         presenter.show(state: .listening(handsFree: true, elapsedSeconds: 12))
-        #expect(presenter.hostedEvidencePlacement()?.isNotch == true)
         let png = try #require(presenter.hostedEvidenceRenderCurrentPNG(backdrop: nil, scale: 2))
         let rep = try #require(NSBitmapImageRep(data: png))
-        let row = presenter.hostedEvidenceGroveLayout().rowRect(width: presenter.hostedEvidenceCapsuleSize().width)
+        let row = presenter.hostedEvidenceLayout().pool
         let shell = try #require(rep.colorAt(x: Int((row.minX + 6) * 2), y: Int(row.midY * 2))?.usingColorSpace(.sRGB))
         #expect(shell.greenComponent > shell.redComponent && shell.greenComponent > shell.blueComponent
-                && shell.brightnessComponent < 0.4, "a forest island, not white paper: \(shell)")
+                && shell.brightnessComponent < 0.4, "forest ink, not white paper: \(shell)")
         presenter.hide()
 
         // Today's live stage is forest glass in light mode, not a white or pale tinted panel.
-        let size = CGSize(width: 560, height: 160)
-        let plate = GroveRecordingPlate(mode: .listening(startedAt: Date()), targetApp: "Mail")
-            .padding(20)
-            .frame(width: size.width, height: size.height, alignment: .topLeading)
-            .groveTheme(accentStyle: .citron)
-        let data = try await GroveRenderHarness.render(plate, controller: nil, variant: .light, size: size)
+        let controller = GroveRenderHarness.sampleController(.light)
+        controller.stageIsolatedPreviewLifecycle(.recordingHandsFree)
+        let size = GroveRenderHarness.windowSize
+        let data = try await GroveRenderHarness.render(ContentView(initialTab: .today), controller: controller, variant: .light, size: size)
         let stageRep = try #require(NSBitmapImageRep(data: data))
         let pixelsPerPoint = CGFloat(stageRep.pixelsWide) / size.width
-        // Inside the plate's left padding, below the quill: only the plate's own fill is there.
-        let plateFill = try #require(stageRep.colorAt(x: Int(30 * pixelsPerPoint), y: Int(85 * pixelsPerPoint))?.usingColorSpace(.sRGB))
+        // Inside the stage's left edge, beside the words: only its own fill is there.
+        let plateFill = try #require(stageRep.colorAt(x: Int(36 * pixelsPerPoint), y: Int(150 * pixelsPerPoint))?.usingColorSpace(.sRGB))
         #expect(plateFill.greenComponent > plateFill.redComponent && plateFill.greenComponent > plateFill.blueComponent
                 && plateFill.brightnessComponent < 0.4, "a forest glass stage, not paper or tint: \(plateFill)")
     }
 
     @Test("While the app loads, the main window shows Grove's ground, whatever accent 1.0 saved")
     func savedAccentWhileLoading() throws {
+        // Render the launch window without the interactive preview toolbar.
+        let controller = makeTestDictationController(hotkey: TransitionHotkey(), permissionStatusReader: {
+            PermissionStatusSnapshot(microphone: .unknown, accessibility: .unknown, inputMonitoring: .unknown)
+        })
+        controller.hasBootstrapped = false
         func render(_ accent: StenoAccentStyle) throws -> NSBitmapImageRep {
-            let controller = GroveRenderHarness.sampleController(.light, populated: false)
             controller.preferences.appearance.accent = accent
-            controller.hasBootstrapped = false
             // ImageRenderer draws one frame and runs no task, so the window stays as it is before loading.
             let renderer = ImageRenderer(content: AppWindowContent(controller: controller, appDelegate: AppDelegate())
                 .frame(width: 480, height: 320)

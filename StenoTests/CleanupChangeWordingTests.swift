@@ -20,8 +20,9 @@ struct CleanupChangeWordingTests {
     }
 
     private func cleanedUpDetail(_ record: DictationRecord) throws -> String {
-        let model = try #require(GroveHowItWasWritten.Model.make(
-            entry: WindowSampleData.entries()[0], record: record, appName: "Mail"))
+        var entry = WindowSampleData.entries()[0]
+        entry.record = record
+        let model = try #require(WhatHappenedSummary(entry: entry, appName: "Mail"))
         return try #require(model.steps.first { $0.name == "Cleaned up" }).detail
     }
 
@@ -41,7 +42,6 @@ struct CleanupChangeWordingTests {
             try #require(record.cleanupChanges?.count == CleanupChangeRecord.maximumCount)
             try #require(record.cleanupChangeCount == trueCount)
             #expect(try cleanedUpDetail(record) == "\(trueCount) changes")
-            #expect(WhatHappenedSummary.cleanupDetail(record).hasPrefix("\(trueCount) changes: "))
         }
     }
 
@@ -61,7 +61,6 @@ struct CleanupChangeWordingTests {
             let record = record(from: raw, to: clean)
             try #require(record.cleanupChanges == nil)
             #expect(try cleanedUpDetail(record) == "Not compared")
-            #expect(WhatHappenedSummary.cleanupDetail(record) == "not compared")
         }
     }
 
@@ -75,7 +74,6 @@ struct CleanupChangeWordingTests {
         let unchanged = record(from: "Same words.", to: "Same words.")
         try #require(unchanged.cleanupChanges == [])
         #expect(try cleanedUpDetail(unchanged) == "No changes")
-        #expect(WhatHappenedSummary.cleanupDetail(unchanged) == "no changes")
 
         let one = record(from: "um so it works", to: "so it works")
         #expect(try cleanedUpDetail(one) == "Removed “um”")

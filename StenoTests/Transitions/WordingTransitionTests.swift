@@ -11,7 +11,7 @@ import Testing
 struct WordingTransitionTests {
     typealias F = TransitionFixtures
 
-    @Test("A dictation that was not inserted is Saved in History on Today's note and in its chip")
+    @Test("Today explains where to recover a failed dictation and its chip names the problem")
     func savedInHistory() {
         let failed = F.entry(WindowSampleData.booking, status: .failed)
         guard case .problem(let note) = GroveTodayFlow.resolve(failed, appName: "Mail") else {
@@ -19,7 +19,7 @@ struct WordingTransitionTests {
             return
         }
         #expect(note.message.hasPrefix("Saved in History."), "Today says “\(note.message)”")
-        #expect(GroveRules.chips(for: failed).map(\.text).contains("Not inserted · Saved in History"))
+        #expect(GroveRules.chips(for: failed).map(\.text).contains("Not inserted"))
     }
 
     private func history(_ controller: DictationController, filter: HistoryFilter = .all) -> TransitionHost {
@@ -34,17 +34,19 @@ struct WordingTransitionTests {
         defer { host.close() }
         await host.settle { host.node(named: "Search dictations") != nil }
         try await host.type("zqxj", into: "Search dictations")
-        #expect(await host.settle { host.node { $0.text.hasPrefix("No dictations match") && !$0.text.contains("“") } != nil },
-                "the reader does not say nothing matches: \(host.names())")
+        try #require(await host.settle { host.node { $0.text.hasPrefix("No dictations match") } != nil })
+        #expect(host.nodes().filter { $0.text.hasPrefix("No dictations match") }.count == 1,
+                "explain an empty search once: \(host.names())")
         #expect(host.node { $0.text.hasPrefix("Select a dictation") } == nil, "the reader still asks to select a dictation")
     }
 
     @Test("A filter with nothing in it says so in the reader")
     func emptyFilterReader() async throws {
-        let host = history(F.sampleController([F.entry(WindowSampleData.booking)]), filter: .notInserted)
+        let host = history(F.sampleController([F.entry(WindowSampleData.booking)]), filter: .needsReview)
         defer { host.close() }
-        #expect(await host.settle { host.node { $0.text.hasPrefix("No dictations to show") } != nil },
+        #expect(await host.settle { host.node { $0.text.hasPrefix("No dictations in “Needs Review”") } != nil },
                 "the reader does not say the filter is empty: \(host.names())")
+        #expect(host.nodes().filter { $0.text.hasPrefix("No dictations") }.count == 1)
         #expect(host.node { $0.text.hasPrefix("Select a dictation") } == nil)
     }
 

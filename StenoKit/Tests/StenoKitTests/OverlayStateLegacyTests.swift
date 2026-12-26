@@ -12,9 +12,9 @@ struct OverlayStateLegacyTests {
     }
 
     @Test("Results map to the 1.0 state with the same meaning", arguments: [
-        (OverlayState.result(.inserted(appName: "Mail", method: .typed), showsWords: true), OverlayState.inserted),
+        (OverlayState.result(.inserted(appName: "Mail", method: .accessibility), showsWords: true), OverlayState.inserted),
         (.result(.copied(.secureField), showsWords: true), .copiedOnly),
-        (.result(.notPasted, showsWords: true), .failure(message: "Not pasted. Saved in History.")),
+        (.result(.notPasted, showsWords: true), .failure(message: "Not pasted. Clipboard changed.")),
         (.result(.failed(savedInHistory: true), showsWords: true), .failure(message: "Couldn\u{2019}t insert. Saved in History.")),
         (.busy(.stillFinishing), .failure(message: "Still finishing the last one")),
         (.busy(.pasteWaitsForDictation), .failure(message: "Finish this dictation first")),
@@ -22,6 +22,13 @@ struct OverlayStateLegacyTests {
     ])
     func resultsMap(state: OverlayState, expected: OverlayState) {
         #expect(state.legacyEquivalent == expected)
+    }
+
+    @Test("A sent keystroke is neither an acknowledged insertion nor an error", arguments: [
+        InsertionMethodKind.typed, .pasted
+    ])
+    func sent(method: InsertionMethodKind) {
+        #expect(OverlayState.result(.inserted(appName: "Mail", method: method), showsWords: true).legacyEquivalent == nil)
     }
 
     @Test("A discarded recording never maps to an inserted state")

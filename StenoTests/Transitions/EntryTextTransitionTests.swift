@@ -4,7 +4,7 @@ import SwiftUI
 import Testing
 @testable import Steno
 
-/// Saved dictations whose text is unusual, on Today's latest card and in History's reader: none
+/// Saved dictations whose text is unusual, in Today's open dictation and in History's reader: none
 /// at all, as an old no-speech entry, and words padded with blank lines and spaces.
 @Suite("Dictation text transitions", .serialized)
 @MainActor
@@ -54,14 +54,14 @@ struct EntryTextTransitionTests {
         #expect(!actions(host, "Fix a Word").isEmpty)
     }
 
-    @Test("Today's latest card offers no Copy and no Fix a Word when the latest dictation has no words")
+    @Test("Today's open dictation offers no Copy and no Fix a Word when the latest dictation has no words")
     func todayNoWords() async throws {
         let empty = F.entry("", status: .noSpeech, raw: "")
         let host = today(F.sampleController([empty, F.entry("Send the slides to Dana.", minutesAgo: 3)]))
         defer { host.close() }
-        // The card stands for the empty dictation: its actions are there and no words are drawn.
+        // The empty dictation is open: its actions are there and no words are drawn.
         #expect(await host.settle { !actions(host, "How It Was Written").isEmpty }, "\(host.names().prefix(12))")
-        #expect(host.transcriptViews().isEmpty, "the card shows another dictation's words")
+        #expect(host.transcriptViews().isEmpty, "Today shows another dictation's words")
         #expect(actions(host, "Copy").isEmpty, "an empty dictation offers Copy")
         #expect(actions(host, "Fix a Word").isEmpty, "an empty dictation offers Fix a Word")
 
@@ -74,7 +74,7 @@ struct EntryTextTransitionTests {
 
     // MARK: Padded words
 
-    @Test("Blank lines and spaces around a dictation's words are not drawn on Today's card or in History's reader, and its ranges still line up")
+    @Test("Blank lines and spaces around a dictation's words are not drawn on Today or in History's reader, and its ranges still line up")
     func paddedWordsDrawTrimmed() async throws {
         let padded = WindowSampleData.padded
         let trimmed = padded.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -46,45 +46,41 @@ struct WordFixWiringTests {
         defer { controller.teardown() }
         await controller.refreshHistory()
 
-        let fixer = WordFixers.current(for: controller)
-        #expect(fixer.isAvailable)
-        let range = (entry.cleanText as NSString).range(of: "Dana")
-        let occurrence = try #require(DictationRecordBridge.occurrence(of: "Dana", in: range, text: entry.cleanText))
+        let range = try #require(entry.cleanText.range(of: "Dana"))
+        let occurrence = try #require(WordFixLocator.occurrence(of: "Dana", at: range, in: entry.cleanText))
 
-        let fixed = try await fixer.applyWordFix(
+        let fixed = try await controller.applyWordFix(
             entryID: entry.id, original: "Dana", occurrence: occurrence, replacement: "Danna",
             appliesToFuture: false, confirmingCommonWord: false
         )
         #expect(fixed.cleanText == "Send it to Danna tomorrow.")
         let shown = try #require(controller.recentEntries.first { $0.id == entry.id })
         #expect(shown.cleanText == "Send it to Danna tomorrow.")
-        #expect(DictationRecordBridge.fixes(for: shown).map(\.replacement) == ["Danna"])
-        #expect(DictationRecordBridge.record(for: shown)?.recordingMS == 2_000)
+        #expect(shown.fixes?.map(\.replacement) == ["Danna"])
+        #expect(shown.record?.recordingMS == 2_000)
 
-        let undone = try await fixer.undoLastWordFix(entryID: entry.id)
+        let undone = try await controller.undoLastWordFix(entryID: entry.id)
         #expect(undone.cleanText == "Send it to Dana tomorrow.")
         let restored = try #require(controller.recentEntries.first { $0.id == entry.id })
-        #expect(DictationRecordBridge.fixes(for: restored).isEmpty)
+        #expect(restored.fixes?.isEmpty != false)
     }
 
     @Test("In an isolated preview the sample dictation is fixed in memory only")
     func previewFixStaysInMemory() async throws {
         let controller = IsolatedAppPreview.makeController(populated: false)
         WindowSampleData.install(on: controller)
-        let fixer = WordFixers.current(for: controller)
-        #expect(fixer.isAvailable)
 
         let text = WindowSampleData.latestText
-        let range = (text as NSString).range(of: "Dana")
-        let occurrence = try #require(DictationRecordBridge.occurrence(of: "Dana", in: range, text: text))
-        _ = try await fixer.applyWordFix(
+        let range = try #require(text.range(of: "Dana"))
+        let occurrence = try #require(WordFixLocator.occurrence(of: "Dana", at: range, in: text))
+        _ = try await controller.applyWordFix(
             entryID: WindowSampleData.latestID, original: "Dana", occurrence: occurrence, replacement: "Danna",
             appliesToFuture: false, confirmingCommonWord: false
         )
         let fixed = try #require(controller.recentEntries.first { $0.id == WindowSampleData.latestID })
         #expect(fixed.cleanText.contains("Danna"))
-        #expect(DictationRecordBridge.fixes(for: fixed).count == 1)
-        _ = try await fixer.undoLastWordFix(entryID: WindowSampleData.latestID)
+        #expect(fixed.fixes?.count == 1)
+        _ = try await controller.undoLastWordFix(entryID: WindowSampleData.latestID)
         let restored = try #require(controller.recentEntries.first { $0.id == WindowSampleData.latestID })
         #expect(restored.cleanText == text)
     }

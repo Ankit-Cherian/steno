@@ -61,4 +61,17 @@ struct GroveDayGridAccessibilityTests {
         #expect(afterChange.last?.isAccessibilitySelected() == true, "the chosen day does not read as selected")
         #expect(afterChange.first?.isAccessibilitySelected() == false)
     }
+
+    @Test("VoiceOver's outline is on the day it reads")
+    func outlineIsOnTheDay() {
+        let window = NSWindow(contentRect: CGRect(x: 100, y: 100, width: 300, height: 200), styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let view = GroveDayGridView(frame: CGRect(x: 40, y: 30, width: 45, height: 105))
+        window.contentView?.addSubview(view)
+        view.update(Self.surface(selectedDate: nil))
+        for (index, day) in Self.days(of: view).enumerated() {
+            let drawn = CGRect(x: CGFloat(index / 7) * 15, y: CGFloat(index % 7) * 15, width: 12, height: 12)
+            #expect(day.accessibilityFrame() == window.convertToScreen(view.convert(drawn, to: nil)), "\(day.accessibilityLabel() ?? "")")
+        }
+    }
 }

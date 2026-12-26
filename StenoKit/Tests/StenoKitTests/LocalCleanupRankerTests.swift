@@ -359,4 +359,12 @@ func rankerUsesConfidenceForRecoveryEdits() {
     #expect(lowConfidenceBest.rulePathID == recovered.rulePathID)
     #expect(highConfidenceBest.rulePathID == literal.rulePathID)
     #expect(highConfidenceExplicit.rulePathID == explicit.rulePathID)
+    for invalid in [-0.25, 1.25, Double.nan, .infinity, -.infinity] {
+        let raw = dictatedTranscript("ping terso", confidence: invalid)
+        let guess = ranker.bestCandidate(raw: raw, candidates: [literal, recovered], profile: profile)
+        let requested = ranker.bestCandidate(raw: raw, candidates: [literal, explicit], profile: profile)
+        #expect(guess.rulePathID == literal.rulePathID)
+        #expect(requested.rulePathID == explicit.rulePathID)
+    }
+
 }

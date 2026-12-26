@@ -92,6 +92,12 @@ struct HistoryCoverageTransitionTests {
         try await host.pressRow(containing: "The parties agree", in: "Dictations")
         #expect(await host.settle { says(host, "How it was written") && host.node { $0.text.contains("didn’t record the steps") } != nil },
                 "no note for an unrecorded dictation: \(host.names())")
+
+        try await host.pressRow(containing: "Book a table", in: "Dictations")
+        let reader = try #require(host.node(named: "Selected dictation"))
+        let lines = host.nodes(under: reader).map(\.text)
+        #expect(lines.filter { $0.contains("Not inserted") }.count == 1, "Reader: \(lines)")
+        #expect(lines.contains("Copy the words and paste them where you need them."))
     }
 
     // MARK: Fix a Word
@@ -103,7 +109,7 @@ struct HistoryCoverageTransitionTests {
         defer { host.close() }
         await host.settle { readerText(host) != nil }
         try await host.press("Fix a Word")
-        #expect(await host.settle { says(host, "Select a word in the text to fix it.") }, "no hint: \(host.names())")
+        #expect(await host.settle { says(host, "Click a word in the text to fix it.") }, "no hint: \(host.names())")
         let view = try #require(host.transcriptViews().first)
         #expect(await host.settle { (view.delegate as? TranscriptTextView.Coordinator)?.picksWord == true })
         let range = ((view.textStorage?.string ?? "") as NSString).range(of: "Dana")
@@ -119,57 +125,53 @@ struct HistoryCoverageTransitionTests {
     @Test("Fix a Word on a common word asks first, and Fix This and Future Dictations then fixes it and adds the correction")
     func fixACommonWordAfterConfirming() async throws {
         let entry = F.entry("Send the plan to Dana.")
-        let session = try await storedController([entry])
-        defer { Task { await session.close() } }
-        let feedback = GroveFeedback()
-        let host = host(session.controller, feedback: feedback, selected: entry.id)
-        defer { host.close() }
-        await host.settle { readerText(host) != nil }
-        try await host.press("Fix a Word")
-        let view = try #require(host.transcriptViews().first)
-        #expect(await host.settle { (view.delegate as? TranscriptTextView.Coordinator)?.picksWord == true })
-        view.setSelectedRange(((view.textStorage?.string ?? "") as NSString).range(of: "the"))
-        #expect(await host.settle { host.popoverWindows.contains { $0.contentView != nil } }, "no popover")
-        try await host.type("a", into: "Correct spelling")
-        try await host.press("This and future dictations")
-        await host.keyPress(36, characters: "\r")
-        #expect(await host.settle { feedback.dialog != nil }, "no question about the common word")
-        #expect(feedback.dialog?.title == "\u{201C}the\u{201D} is a common word. Fix it in this and future dictations?")
+        try await withDictation(entries: [entry]) { session, _ in
+            let feedback = GroveFeedback()
+            let host = host(session.controller, feedback: feedback, selected: entry.id)
+            defer { host.close() }
+            await host.settle { readerText(host) != nil }
+            try await host.press("Fix a Word")
+            let view = try #require(host.transcriptViews().first)
+            #expect(await host.settle { (view.delegate as? TranscriptTextView.Coordinator)?.picksWord == true })
+            view.setSelectedRange(((view.textStorage?.string ?? "") as NSString).range(of: "the"))
+            #expect(await host.settle { host.popoverWindows.contains { $0.contentView != nil } }, "no popover")
+            try await host.type("a", into: "Correct spelling")
+            try await host.press("This and future dictations")
+            await host.keyPress(36, characters: "\r")
+            #expect(await host.settle { feedback.dialog != nil }, "no question about the common word")
+            #expect(feedback.dialog?.title == "\u{201C}the\u{201D} is a common word. Fix it in this and future dictations?")
 
-        feedback.resolveDialog(confirmed: true)
-        #expect(await host.settle { readerText(host)?.contains("Send a plan") == true },
-                "after confirming, the reader says \(readerText(host) ?? "nothing")")
-        #expect(session.controller.preferences.lexiconEntries.contains(LexiconEntry(term: "the", preferred: "a", scope: .global)),
-                "no word correction for “the”")
+            feedback.resolveDialog(confirmed: true)
+            #expect(await host.settle { readerText(host)?.contains("Send a plan") == true },
+                    "after confirming, the reader says \(readerText(host) ?? "nothing")")
+            #expect(session.controller.preferences.lexiconEntries.contains(LexiconEntry(term: "the", preferred: "a", scope: .global)),
+                    "no word correction for “the”")
+        }
     }
 
     // MARK: Delete All
 
-    private func storedController(_ entries: [TranscriptEntry]) async throws -> WindowDictation {
-        try await WindowDictation.make(entries: entries)
-    }
-
     @Test("Delete All History asks with the count; Cancel keeps everything, Delete All empties the list and says so")
     func deleteAll() async throws {
-        let session = try await storedController([F.entry(WindowSampleData.booking), F.entry(WindowSampleData.groceries, minutesAgo: 3)])
-        defer { Task { await session.close() } }
-        let feedback = GroveFeedback()
-        let host = host(session.controller, feedback: feedback)
-        defer { host.close() }
-        await host.settle { rowNames(host).count == 2 }
+        try await withDictation(entries: [F.entry(WindowSampleData.booking), F.entry(WindowSampleData.groceries, minutesAgo: 3)]) { session, _ in
+            let feedback = GroveFeedback()
+            let host = host(session.controller, feedback: feedback)
+            defer { host.close() }
+            await host.settle { rowNames(host).count == 2 }
 
-        try await host.choose(menuItem: "Delete All History…")
-        #expect(await host.settle { host.node(named: "Delete all 2 dictations?") != nil }, "no dialog: \(host.names())")
-        try await host.press("Cancel")
-        #expect(await host.settle { host.node(named: "Delete all 2 dictations?") == nil })
-        #expect(rowNames(host).count == 2)
+            try await host.choose(menuItem: "Delete All History…")
+            #expect(await host.settle { host.node(named: "Delete all 2 dictations?") != nil }, "no dialog: \(host.names())")
+            try await host.press("Cancel")
+            #expect(await host.settle { host.node(named: "Delete all 2 dictations?") == nil })
+            #expect(rowNames(host).count == 2)
 
-        try await host.choose(menuItem: "Delete All History…")
-        #expect(await host.settle { host.node(named: HistoryRules.deleteAllButton) != nil })
-        try await host.press(HistoryRules.deleteAllButton)
-        #expect(await host.settle { says(host, "No dictations yet") }, "History did not empty: \(host.names())")
-        #expect(says(host, "Nothing here yet"), "the reader still shows a dictation")
-        #expect(await host.settle { feedback.notice?.text == "History deleted" })
+            try await host.choose(menuItem: "Delete All History…")
+            #expect(await host.settle { host.node(named: HistoryRules.deleteAllButton) != nil })
+            try await host.press(HistoryRules.deleteAllButton)
+            #expect(await host.settle { says(host, "No dictations yet") }, "History did not empty: \(host.names())")
+            #expect(readerText(host) == nil, "the reader still shows a dictation")
+            #expect(await host.settle { feedback.notice?.text == "History deleted" })
+        }
     }
 
     // MARK: Filters and empty states
@@ -180,9 +182,9 @@ struct HistoryCoverageTransitionTests {
         let host = host(controller)
         defer { host.close() }
         await host.settle { rowNames(host).count == 2 }
-        try await host.choose(menuItem: HistoryFilter.notInserted.menuTitle)
-        #expect(await host.settle { says(host, "No dictations in “Not Inserted”") }, "\(host.names())")
-        #expect(says(host, "No dictations to show"), "the reader kept a dictation the filter hides")
+        try await host.choose(menuItem: HistoryFilter.needsReview.menuTitle)
+        #expect(await host.settle { says(host, "No dictations in “Needs Review”") }, "\(host.names())")
+        #expect(readerText(host) == nil, "the reader kept a dictation the filter hides")
         try await host.press("Show All")
         #expect(await host.settle { rowNames(host).count == 2 })
         #expect(await host.settle { readerText(host) != nil })
@@ -193,7 +195,8 @@ struct HistoryCoverageTransitionTests {
         let controller = F.sampleController([])
         let host = host(controller)
         defer { host.close() }
-        #expect(await host.settle { says(host, "No dictations yet") && says(host, "Nothing here yet") }, "\(host.names())")
+        try #require(await host.settle { says(host, "No dictations yet") })
+        #expect(says(host, "History keeps your last 1,000 dictations on this Mac."))
 
         let first = F.entry(WindowSampleData.booking)
         controller.recentEntries = [first]
@@ -203,6 +206,26 @@ struct HistoryCoverageTransitionTests {
     }
 
     // MARK: Keys
+
+    @Test("The list scrolls to keep the dictation the arrow keys reach in view, both ways")
+    func listFollowsTheKeys() async throws {
+        let entries = (0..<60).map { F.entry("Dictation number \($0).", minutesAgo: Double($0) * 90) }
+        let host = host(F.sampleController(entries), feedback: GroveFeedback(), selected: entries[0].id)
+        defer { host.close() }
+        try #require(await host.settle { readerText(host) != nil })
+        host.window.makeFirstResponder(try #require(host.views(GroveKeyView.self).first))
+        let list = try #require(host.views(NSScrollView.self).first { $0.frame.width <= GroveMetrics.historyListWidth })
+        /// Whether the whole row is inside the list, once the list has settled.
+        func isInView(_ index: Int) async -> Bool {
+            let room = host.window.convertToScreen(list.convert(list.bounds, to: nil)).insetBy(dx: -4, dy: -4)
+            return await host.settle { host.node(identifier: "history.row.\(entries[index].id.uuidString)").map { room.contains($0.screenFrame) } ?? false }
+        }
+        for _ in 0..<40 { await host.key(125) }
+        #expect(await isInView(40), "Down went past the end of what the list shows")
+        #expect(list.contentView.bounds.minY > 0)
+        for _ in 0..<40 { await host.key(126) }
+        #expect(await isInView(0), "Up went past the top of what the list shows")
+    }
 
     @Test("Down and Up move through the list, Delete asks to delete the selected one, and Esc keeps it")
     func listKeys() async throws {
@@ -249,7 +272,7 @@ struct HistoryCoverageTransitionTests {
                 "⌘F did not focus the search: \(String(describing: host.window.firstResponder))")
 
         await host.keyPress(14, characters: "e", modifiers: .command)
-        #expect(await host.settle { says(host, "Select a word in the text to fix it.") }, "⌘E did not start Fix a Word")
+        #expect(await host.settle { says(host, "Click a word in the text to fix it.") }, "⌘E did not start Fix a Word")
 
         let window = host.window.frame
         let before = try #require(host.node(named: "How it was written")).screenFrame
@@ -270,7 +293,7 @@ struct HistoryCoverageTransitionTests {
         #expect(await host.settle { readerText(host)?.contains("Please send") == true })
         host.window.makeKey()
         await host.keyPress(14, characters: "e", modifiers: .command)
-        #expect(await host.settle { says(host, "Select a word in the text to fix it.") }, "⌘E did not start Fix a Word")
+        #expect(await host.settle { says(host, "Click a word in the text to fix it.") }, "⌘E did not start Fix a Word")
         #expect(readerText(host)?.contains("Please send") == true, "⌘E moved the selection back to the first dictation")
     }
 
@@ -324,20 +347,20 @@ struct HistoryCoverageTransitionTests {
     @Test("Copy in the reader puts the words on the clipboard and says so")
     func copyFromTheReader() async throws {
         let entry = F.entry(WindowSampleData.booking)
-        let session = try await WindowDictation.make(entries: [entry])
-        defer { Task { await session.close() } }
-        let feedback = GroveFeedback()
-        let host = host(session.controller, feedback: feedback, selected: entry.id)
-        defer { host.close() }
-        await host.settle { readerText(host) != nil }
-        try await host.press("Copy")
-        var copied = ""
-        for _ in 0..<12_000 where copied != entry.cleanText {
-            copied = await session.clipboard.latestValue
-            await host.pump(.milliseconds(10))
+        try await withDictation(entries: [entry]) { session, _ in
+            let feedback = GroveFeedback()
+            let host = host(session.controller, feedback: feedback, selected: entry.id)
+            defer { host.close() }
+            await host.settle { readerText(host) != nil }
+            try await host.press("Copy")
+            var copied = ""
+            for _ in 0..<12_000 where copied != entry.cleanText {
+                copied = await session.clipboard.latestValue
+                await host.pump(.milliseconds(10))
+            }
+            #expect(copied == entry.cleanText)
+            #expect(await host.settle { feedback.notice?.text == "Copied to the clipboard" })
         }
-        #expect(copied == entry.cleanText)
-        #expect(await host.settle { feedback.notice?.text == "Copied to the clipboard" })
     }
 }
 

@@ -142,14 +142,15 @@ struct AppRenderingTests {
         ]
         for (name, state) in states {
             let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
-            presenter.appearance = .grove
-            let data = try #require(presenter.hostedEvidenceRenderPNG(state: state))
+            presenter.hostedEvidencePrepareOffscreen()
+            presenter.show(state: state)
+            let data = try #require(presenter.hostedEvidenceRenderCurrentPNG())
+            presenter.hide()
             try data.write(to: root.appendingPathComponent("overlay-\(name).png"))
             #expect(data.count > 500)
         }
         for pointSize in [13.0, 22.0] {
             let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
-            presenter.appearance = .grove
             presenter.setHostedAccessibilityPreferences(OverlayAccessibilityPreferences(
                 reduceMotion: true, reduceTransparency: true, increaseContrast: true,
                 preferredBodyPointSize: pointSize))
@@ -166,12 +167,15 @@ struct AppRenderingTests {
                 stablePrefix: "Keep the exact date and do not change the meaning. ",
                 revisableTail: String(repeating: "A longer thought flows across the available width with room for natural pauses. ", count: 12),
                 lastAcceptedRevision: 1, decodedAudioWatermark: 16_000)
-            let data = try #require(presenter.hostedEvidenceRenderPNG(
-                state: .listening(handsFree: true, elapsedSeconds: 90), snapshot: snapshot))
+            presenter.hostedEvidencePrepareOffscreen()
+            presenter.show(state: .listening(handsFree: true, elapsedSeconds: 90))
+            presenter.updateLiveTranscript(snapshot)
+            let data = try #require(presenter.hostedEvidenceRenderCurrentPNG())
             try data.write(to: root.appendingPathComponent("overlay-long-accessible-\(Int(pointSize)).png"))
             #expect(renderedTranscript.contains("natural pauses."))
             #expect(data.count > 500)
             presenter.setHostedEvidenceHandler(nil)
+            presenter.hide()
         }
     }
 

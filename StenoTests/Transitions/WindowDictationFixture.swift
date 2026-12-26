@@ -18,6 +18,7 @@ actor ScriptedCoordinator: DictationSessionCoordinating {
     private var outcome: Outcome
     private var held = false
     private var failure: String?
+    private var typeWords: (@MainActor @Sendable (String) -> Void)?
     private(set) var events: [String] = []
 
     init(history: HistoryStore, outcome: Outcome) {
@@ -30,6 +31,8 @@ actor ScriptedCoordinator: DictationSessionCoordinating {
     func hold() { held = true }
     func release() { held = false }
     func count(_ event: String) -> Int { events.filter { $0 == event }.count }
+    /// Types each inserted dictation where the test's window has its caret, as inserting into it does.
+    func typeWords(with type: @escaping @MainActor @Sendable (String) -> Void) { typeWords = type }
     /// Makes the next transcription throw with `message`, as a runtime failure does.
     func failNextTranscription(_ message: String) { failure = message }
 
@@ -70,6 +73,7 @@ actor ScriptedCoordinator: DictationSessionCoordinating {
             outcome.status = .copiedOnly
             outcome.copyReason = reason
         }
+        if outcome.status == .inserted { await typeWords?(outcome.text) }
         if outcome.status != .noSpeech {
             var entry = TranscriptEntry(appBundleID: outcome.bundleID, rawText: outcome.text, cleanText: outcome.text,
                                         durationMS: 4_000, audioURL: nil, insertionStatus: outcome.status)
@@ -97,49 +101,15 @@ actor ScriptedCoordinator: DictationSessionCoordinating {
     func setHandsFreeEnabled(_ enabled: Bool) async {}
 }
 
-/// A real controller with its own History in a temporary folder, a scripted coordinator, an
-/// offscreen overlay and every permission granted, so a window test can dictate through Today's
-/// and the menu's own controls.
 @MainActor
-struct WindowDictation {
-    let controller: DictationController
-    /// The shortcuts, as the keys pressed in another app reach the controller.
-    let hotkey: TransitionHotkey
-    let coordinator: ScriptedCoordinator
-    let history: HistoryStore
-    let clipboard: MemoryClipboardService
-    let overlay: WaveformOverlayPresenter
-    let directory: URL
-
-    static func make(entries: [TranscriptEntry] = [],
-                     outcome: ScriptedCoordinator.Outcome = .init(text: "Book the room for Friday at ten.", status: .inserted),
-                     permissions: PermissionStatusSnapshot = .init(microphone: .granted, accessibility: .granted, inputMonitoring: .granted))
-        async throws -> WindowDictation {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("StenoWindowDictation-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let clipboard = MemoryClipboardService()
-        let history = HistoryStore(storageURL: directory.appendingPathComponent("history.json"))
-        for entry in entries.reversed() { try await history.append(entry: entry) }
-        let coordinator = ScriptedCoordinator(history: history, outcome: outcome)
-        let overlay = WaveformOverlayPresenter(observeAccessibilityChanges: false)
-        overlay.hostedEvidencePrepareOffscreen()
-        let hotkey = TransitionHotkey()
-        let controller = makeTestDictationController(
-            hotkey: hotkey, overlay: overlay, coordinator: coordinator, historyStore: history,
-            legacyHistoryURL: directory.appendingPathComponent("legacy.json"), clipboardService: clipboard,
-            permissionStatusReader: { permissions })
-        controller.microphoneAccessProvider = { permissions.microphone }
-        controller.microphonePermissionStatus = permissions.microphone
-        controller.accessibilityPermissionStatus = permissions.accessibility
-        controller.inputMonitoringPermissionStatus = permissions.inputMonitoring
-        await controller.refreshHistory()
-        return WindowDictation(controller: controller, hotkey: hotkey, coordinator: coordinator, history: history, clipboard: clipboard,
-                               overlay: overlay, directory: directory)
-    }
-
-    func close() async {
-        await controller.teardownAndWait()
-        overlay.hide()
-        try? FileManager.default.removeItem(at: directory)
+func withDictation(
+    entries: [TranscriptEntry] = [],
+    outcome: ScriptedCoordinator.Outcome = .init(text: "Book the room for Friday at ten.", status: .inserted),
+    _ test: (WindowDictation, ScriptedCoordinator) async throws -> Void
+) async throws {
+    let history = WindowTestHistory()
+    let coordinator = ScriptedCoordinator(history: history.store, outcome: outcome)
+    try await history.withWindow(coordinator: coordinator, entries: entries) { window in
+        try await test(window, coordinator)
     }
 }

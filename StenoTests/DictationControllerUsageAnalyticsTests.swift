@@ -103,7 +103,8 @@ func insightsRefreshBackfillsAllRecoverableHistory() async throws {
 
     #expect(controller.usageAnalyticsError.isEmpty)
     #expect(controller.usageAnalyticsSnapshot.totalSessions == 2)
-    #expect(controller.usageAnalyticsSnapshot.totalWords == 6)
+    #expect(controller.usageAnalyticsSnapshot.totalWords == 4)
+    #expect(controller.usageAnalyticsSnapshot.totalSpokenWords == 6)
     #expect(controller.usageAnalyticsSnapshot.coverage.count == 2)
 
     let gapDay = controller.usageAnalyticsSnapshot.dailyUsage.first {
@@ -296,13 +297,11 @@ func analyticsWriteWarningSurvivesRefresh() async throws {
     let historyStore = HistoryStore(
         storageURL: directory.appendingPathComponent("current-history.json")
     )
+    let coordinator = InsightsWarningCoordinator(historyStore: historyStore, createdAt: insightTestDate(2026, 7, 10))
     let controller = makeTestDictationController(
         hotkey: InsightsTestHotkeyService(),
         mediaInterruption: InsightsNoopMediaInterruptionService(),
-        coordinator: InsightsWarningCoordinator(
-            historyStore: historyStore,
-            createdAt: insightTestDate(2026, 7, 10)
-        ),
+        coordinator: coordinator,
         historyStore: historyStore,
         usageAnalyticsStore: UsageAnalyticsStore(
             storageURL: directory.appendingPathComponent("usage-analytics.json")
@@ -330,6 +329,14 @@ func analyticsWriteWarningSurvivesRefresh() async throws {
     #expect(controller.usageAnalyticsSnapshot.totalWords == 4)
     #expect(controller.usageAnalyticsSnapshot.totalDurationMS == 7_000)
     #expect(controller.usageAnalyticsSnapshot.estimatedCleanupSessionCount == 1)
+
+    // A later dictation that saved its numbers ends the warning.
+    await coordinator.stopWarning()
+    #expect(await waitForInsightsCondition { controller.recordingLifecycleState == .idle })
+    controller.pressToTalkStart()
+    #expect(await waitForInsightsCondition { controller.isRecording })
+    controller.pressToTalkStop()
+    #expect(await waitForInsightsCondition { controller.usageAnalyticsWriteWarning.isEmpty })
 }
 
 @MainActor
@@ -530,6 +537,8 @@ private final class InsightsTestHotkeyService: HotkeyService {
 private actor InsightsWarningCoordinator: DictationSessionCoordinating {
     private let historyStore: HistoryStore
     private let createdAt: Date
+    private var warns = true
+    func stopWarning() { warns = false }
 
     init(historyStore: HistoryStore, createdAt: Date) {
         self.historyStore = historyStore
@@ -561,7 +570,7 @@ private actor InsightsWarningCoordinator: DictationSessionCoordinating {
             status: .inserted,
             method: .direct,
             insertedText: "Test transcript",
-            usageAnalyticsWarning: "Exact usage details could not be saved."
+            usageAnalyticsWarning: warns ? "Exact usage details could not be saved." : nil
         )
     }
 

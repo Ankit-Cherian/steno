@@ -57,7 +57,7 @@ struct PreferencesCompatibilityTests {
         for path in [cli, model, vad] { FileManager.default.createFile(atPath: path, contents: Data()) }
 
         var p = AppPreferences.default
-        p.appearance = .init(mode: .light, accent: .rose, recordHeroStyle: .ring, atmosphereIntensity: 40, showsLineNumbers: false)
+        p.appearance = .init(mode: .light, accent: .rose, color: .plum, recordHeroStyle: .ring, atmosphereIntensity: 40, showsLineNumbers: false)
         p.general = .init(launchAtLoginEnabled: true, showDockIcon: false, showOnboarding: false, successNoticesShown: 9)
         p.hotkeys = .init(optionPressToTalkEnabled: false, handsFreeGlobalKeyCode: handsFreeKey)
         p.dictation = .init(
@@ -67,7 +67,9 @@ struct PreferencesCompatibilityTests {
         p.media = .init(pauseDuringHandsFree: false, pauseDuringPressToTalk: false)
         p.recording = .init(
             inputDeviceID: "AppleUSBAudioEngine:V:M:1:1", afterInserting: "always",
-            pasteLastShortcut: "control+option+command+9")
+            pasteLastShortcut: "control+option+command+9", captions: true,
+            overlayPlaces: ["37D8832A-2D66-02CA-B9F7-8F30A301B230": OverlayPlace(across: 0.25, inward: 0.5, isLow: true)],
+            overlaySize: OverlaySize(width: 0.5, isMini: true), overlayDisplay: "37D8832A-2D66-02CA-B9F7-8F30A301B230")
         p.lexiconEntries = [
             LexiconEntry(
                 term: "kube control", preferred: "kubectl", scope: .app(bundleID: "com.example.Editor"),
@@ -184,7 +186,7 @@ struct PreferencesCompatibilityTests {
             onlyIn100[section] = oldKeys.subtracting(fileKeys)
         }
         #expect(
-            onlyIn11 == ["<top>": ["recording"], "appearance": ["showsLineNumbers"], "general": ["successNoticesShown"],
+            onlyIn11 == ["<top>": ["recording"], "appearance": ["showsLineNumbers", "color"], "general": ["successNoticesShown"],
                          "hotkeys": [], "dictation": [], "insertion": [], "media": []],
             "keys only the 1.1 file has: \(onlyIn11)")
         #expect(
@@ -365,6 +367,7 @@ struct PreferencesCompatibilityTests {
     // MARK: Cleanup labels
 
     @Test("The Layout and Filler words labels are paired with the 1.0.1 raw values")
+    @MainActor
     func labelTablesPairEachLabelWithItsRawValue() {
         #expect(
             CleanupStyleSettingsSection.fillers.map { "\($0.0.rawValue)=\($0.1)" }
@@ -397,7 +400,7 @@ struct PreferencesCompatibilityTests {
 
     @MainActor
     private func popupTitles(_ host: TransitionHost, label: String) -> [String] {
-        host.views(NSPopUpButton.self).filter { $0.accessibilityLabel() == label }.map { $0.titleOfSelectedItem ?? "" }
+        host.menus(named: label).map(\.value)
     }
 
     private static func encodedProfile(_ preferences: AppPreferences, key: String?) throws -> [String: String] {
@@ -459,12 +462,12 @@ struct PreferencesCompatibilityTests {
         // SwiftUI names the menus only once the accessibility tree has been read.
         await host.settle { host.node(named: group) != nil && !popupTitles(host, label: group).isEmpty }
         let titles = popupTitles(host, label: group)
-        try #require(!titles.isEmpty, "no \(group) menu in the app row; popups: \(host.views(NSPopUpButton.self).map { $0.accessibilityLabel() ?? "-" })")
+        try #require(!titles.isEmpty, "no \(group) menu in the app row")
         if group == "Filler words" {
             #expect(popupTitles(host, label: "Layout") == ["As spoken"], "a saved Command layout is not shown as As spoken: \(popupTitles(host, label: "Layout"))")
         }
 
-        try await host.choose(menuItem: label) { $0.accessibilityLabel() == group }
+        try await host.choose(menuItem: label, in: group)
         let p = try #require(session.draft.preferences.appStyleProfiles[bundleID])
         #expect((group == "Layout" ? p.structureMode.rawValue : p.fillerPolicy.rawValue) == raw)
         if group == "Filler words" { #expect(p.structureMode == .command, "the filler pick rewrote the saved Command layout to \(p.structureMode)") }

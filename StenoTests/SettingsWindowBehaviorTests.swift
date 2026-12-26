@@ -128,6 +128,15 @@ struct SettingsSessionTests {
         await controller.teardownAndWait()
     }
 
+    @Test("Adding an app override starts from what the app gets now: slash commands stay as spoken in Xcode")
+    func newOverrideChangesNothing() {
+        let global = AppPreferences.default.globalStyleProfile
+        let xcode = CleanupStyleSettingsSection.newOverride(for: "com.apple.dt.Xcode", global: global)
+        #expect(xcode.commandPolicy == .passthrough)
+        let notes = CleanupStyleSettingsSection.newOverride(for: "com.apple.Notes", global: global)
+        #expect(notes.commandPolicy == global.commandPolicy && notes.structureMode == global.structureMode)
+    }
+
     @Test("Slash commands is drafted with the other Cleanup rows and saves the existing preference")
     func slashCommandsDraftsAndSaves() async throws {
         let controller = IsolatedAppPreview.makeController(populated: false)
@@ -162,6 +171,52 @@ struct SettingsDraftBarTests {
         return preferences
     }
 
+    @Test("One choice says where words show, over the two switches earlier versions read")
+    func wordsPlace() {
+        for (choice, overlay, captions) in [(WordsPlaceChoice.overlay, true, false), (.captions, false, true), (.both, true, true), (.neither, false, false)] {
+            var preferences = preferences()
+            preferences.showsWordsIn = choice
+            #expect(preferences.dictation.showLiveTranscriptWhileRecording == overlay && preferences.recording.showsCaptions == captions)
+            // And back, from switches an earlier version saved.
+            var older = self.preferences()
+            older.dictation.showLiveTranscriptWhileRecording = overlay
+            older.recording.captions = captions
+            #expect(older.showsWordsIn == choice)
+        }
+        #expect(AppPreferences.default.showsWordsIn == .neither, "off until someone chooses")
+        var both = preferences(), saved = both
+        saved.showsWordsIn = .neither
+        both.showsWordsIn = .both
+        #expect(SettingsCatalog.summary(of: SettingsCatalog.changes(from: saved, to: both)) == "1 unsaved change: Show your words in")
+    }
+
+    @Test("An update changes nobody's choice: the two switches in a saved file are read as one, and written back as they were",
+          arguments: [(true, false, WordsPlaceChoice.overlay), (true, true, .both), (false, false, .neither), (false, true, .captions), (true, nil, .overlay), (false, nil, .neither)] as [(Bool, Bool?, WordsPlaceChoice)])
+    func savedWordsPlace(live: Bool, captions: Bool?, choice: WordsPlaceChoice) throws {
+        var file = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(preferences())) as? [String: Any])
+        var dictation = try #require(file["dictation"] as? [String: Any]), recording = file["recording"] as? [String: Any] ?? [:]
+        dictation["showLiveTranscriptWhileRecording"] = live
+        recording["captions"] = captions
+        file["dictation"] = dictation
+        file["recording"] = recording
+        var read = try JSONDecoder().decode(AppPreferences.self, from: JSONSerialization.data(withJSONObject: file))
+        read.normalize()
+        #expect(read.showsWordsIn == choice)
+        let written = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(read)) as? [String: Any])
+        #expect((written["dictation"] as? [String: Any])?["showLiveTranscriptWhileRecording"] as? Bool == live)
+        #expect((written["recording"] as? [String: Any])?["captions"] as? Bool == captions)
+    }
+
+    @Test("Search finds the overlay's place and size", arguments: ["overlay position", "reset overlay", "move overlay", "mini", "smaller", "minimize", "display"])
+    func overlaySearch(query: String) {
+        #expect(SettingsCatalog.search(query).contains { $0.section == .recording && $0.rows.contains("Overlay position and size") })
+    }
+
+    @Test("Search finds where words show by the names the switches had", arguments: ["live transcript", "Show live transcript", "captions", "subtitles", "words"])
+    func wordsPlaceSearch(query: String) {
+        #expect(SettingsCatalog.search(query).contains { $0.section == .recording && $0.rows.contains("Show your words in") })
+    }
+
     @Test("The bar names one change, lists two or three, and counts more")
     func summaries() {
         let saved = preferences()
@@ -169,7 +224,7 @@ struct SettingsDraftBarTests {
         draft.hotkeys.handsFreeGlobalKeyCode = 64
         #expect(SettingsCatalog.summary(of: SettingsCatalog.changes(from: saved, to: draft)) == "1 unsaved change: Hands-free key")
         draft.dictation.showLiveTranscriptWhileRecording.toggle()
-        #expect(SettingsCatalog.summary(of: SettingsCatalog.changes(from: saved, to: draft)) == "2 unsaved changes: Hands-free key, Show live transcript")
+        #expect(SettingsCatalog.summary(of: SettingsCatalog.changes(from: saved, to: draft)) == "2 unsaved changes: Hands-free key, Show your words in")
         draft.media.pauseDuringHandsFree.toggle()
         draft.general.showDockIcon.toggle()
         #expect(SettingsCatalog.summary(of: SettingsCatalog.changes(from: saved, to: draft)) == "4 unsaved changes")
@@ -278,7 +333,8 @@ struct SettingsDraftBarTests {
         ("spoken formatting", []),
         ("dock", [.general]),
         ("dark", [.appearance]),
-        ("accent", []),
+        ("accent", [.appearance]),
+        ("captions", [.recording]),
         ("line numbers", []),
         ("zebra", []),
         ("   ", []),

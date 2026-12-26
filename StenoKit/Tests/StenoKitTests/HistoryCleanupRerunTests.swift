@@ -6,6 +6,7 @@ import Testing
 /// One app's services, wired the way DictationController builds them, sharing a History file
 /// between live dictation and "Run cleanup again".
 private struct RerunFixture {
+    private let files: TestDirectory
     let historyURL: URL
     let history: HistoryStore
     let lexicon: PersonalLexiconService
@@ -16,30 +17,19 @@ private struct RerunFixture {
         entries: [LexiconEntry] = defaultVocabularyEntries,
         globalProfile: StyleProfile = defaultStyleProfile,
         snippets: [Snippet] = []
-    ) {
-        historyURL = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("rerun-history-\(UUID().uuidString).json")
+    ) throws {
+        files = try TestDirectory()
+        historyURL = files.url.appendingPathComponent("history.json")
         history = HistoryStore(storageURL: historyURL)
         lexicon = PersonalLexiconService(entries: entries)
         styles = StyleProfileService(globalProfile: globalProfile, appProfiles: [:])
         self.snippets = SnippetService(snippets: snippets)
     }
 
-    func cleanUp() {
-        try? FileManager.default.removeItem(at: historyURL)
-        let directory = historyURL.deletingLastPathComponent()
-        let name = historyURL.lastPathComponent
-        for file in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] where file.hasPrefix(name) {
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(file))
-        }
-    }
-
     /// Dictates `text` live in the app and returns the History entry it saved.
     func dictate(_ text: String, bundleID: String, appName: String) async throws -> TranscriptEntry {
-        let audioURL = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("rerun-\(UUID().uuidString).wav")
+        let audioURL = files.url.appendingPathComponent("\(UUID()).wav")
         try Data().write(to: audioURL)
-        defer { try? FileManager.default.removeItem(at: audioURL) }
 
         let raw = dictatedTranscript(text)
         let coordinator = SessionCoordinator(
@@ -93,8 +83,7 @@ func rerunMatchesLiveForIDEsAndTerminals() async throws {
     let dictations = ["npm install foo", "git status then git push", "/build target", "open stenoh in steno kit"]
     for (bundleID, name) in apps {
         for text in dictations {
-            let fixture = RerunFixture()
-            defer { fixture.cleanUp() }
+            let fixture = try RerunFixture()
             let live = try await fixture.dictate(text, bundleID: bundleID, appName: name)
             try await fixture.rerun(live)
             #expect(try await fixture.stored(live).cleanText == live.cleanText, "\(bundleID): \(text)")
@@ -104,8 +93,7 @@ func rerunMatchesLiveForIDEsAndTerminals() async throws {
 
 @Test("A re-run keeps the first cleaned text, and it can be restored")
 func rerunKeepsOriginalForRestore() async throws {
-    let fixture = RerunFixture()
-    defer { fixture.cleanUp() }
+    let fixture = try RerunFixture()
     let live = try await fixture.dictate("ship the gizmo build today", bundleID: "com.apple.Notes", appName: "Notes")
     #expect(live.cleanText == "Ship the gizmo build today")
     #expect(live.originalCleanText == nil)
@@ -131,8 +119,7 @@ func rerunKeepsOriginalForRestore() async throws {
 
 @Test("A re-run that gives the original text back leaves nothing to restore")
 func rerunBackToOriginalClearsRestore() async throws {
-    let fixture = RerunFixture()
-    defer { fixture.cleanUp() }
+    let fixture = try RerunFixture()
     let live = try await fixture.dictate("ship the gizmo build today", bundleID: "com.apple.Notes", appName: "Notes")
     await fixture.lexicon.upsert(term: "gizmo", preferred: "Gizmo", scope: .global)
     try await fixture.rerun(live)
@@ -146,8 +133,7 @@ func rerunBackToOriginalClearsRestore() async throws {
 
 @Test("Re-running a dictation that used a spoken lowercase directive doesn't add the directive word")
 func rerunReplaysDirectives() async throws {
-    let fixture = RerunFixture(snippets: [Snippet(trigger: "brb", expansion: "Be right back")])
-    defer { fixture.cleanUp() }
+    let fixture = try RerunFixture(snippets: [Snippet(trigger: "brb", expansion: "Be right back")])
     let cases = [
         ("lowercase hello there", "hello there"),
         ("literal lowercase Foo Bar", "lowercase Foo Bar"),
@@ -166,8 +152,7 @@ func rerunReplaysDirectives() async throws {
 
 @Test("An older entry whose directive History can't replay is left unchanged")
 func rerunLeavesUnreplayableDirectiveAlone() async throws {
-    let fixture = RerunFixture()
-    defer { fixture.cleanUp() }
+    let fixture = try RerunFixture()
     // Saved by a version without spoken directives, or already re-run by 1.0.0, which put the
     // directive word back.
     let older = TranscriptEntry(
@@ -189,14 +174,13 @@ func rerunLeavesUnreplayableDirectiveAlone() async throws {
 
 @Test("A re-run that would leave no text is not saved")
 func rerunThatEmptiesTextIsNotSaved() async throws {
-    let fixture = RerunFixture(globalProfile: StyleProfile(
+    let fixture = try RerunFixture(globalProfile: StyleProfile(
         name: "Aggressive",
         tone: .natural,
         structureMode: .paragraph,
         fillerPolicy: .aggressive,
         commandPolicy: .transform
     ))
-    defer { fixture.cleanUp() }
     let entry = TranscriptEntry(
         appBundleID: "com.apple.Notes",
         rawText: "Um, uh.",
@@ -214,8 +198,7 @@ func rerunThatEmptiesTextIsNotSaved() async throws {
 
 @Test("History with a kept original decodes with the 1.0.0 types")
 func historyWithOriginalDecodesInReleasedVersion() async throws {
-    let fixture = RerunFixture()
-    defer { fixture.cleanUp() }
+    let fixture = try RerunFixture()
     let live = try await fixture.dictate("ship the gizmo build today", bundleID: "com.apple.Notes", appName: "Notes")
     await fixture.lexicon.upsert(term: "gizmo", preferred: "Gizmo", scope: .global)
     try await fixture.rerun(live)

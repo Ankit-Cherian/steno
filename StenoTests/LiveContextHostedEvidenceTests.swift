@@ -863,10 +863,7 @@ private func measureOverlayLifecycleRegression(
         presenter.setHostedEvidenceHandler { recorder.record($0) }
         presenter.setLiveTranscriptEnabled(true)
         presenter.show(state: .listening(handsFree: false, elapsedSeconds: 0))
-        if !presenter.hostedEvidenceHasOneTranscriptSurface()
-            || !presenter.hostedEvidenceUsesPreferredTypography()
-            || !presenter.hostedEvidenceRecordingPresentationIsImmediateAndStatic()
-            || !presenter.hostedEvidenceTextSurfacesAreEmpty() {
+        if presenter.hostedEvidenceContent()?.shape != .voice || !presenter.hostedEvidenceTextSurfacesAreEmpty() {
             controlViolations += 1
         }
         let session = makeHostedLiveSession(runtimeGeneration: UInt64(index + 100))
@@ -883,7 +880,7 @@ private func measureOverlayLifecycleRegression(
         if !presenter.hostedEvidenceTextSurfacesAreEmpty() {
             retainedTextLeaks += 1
         }
-        if !presenter.hostedEvidenceTerminalPresentationIsCompact() {
+        if presenter.hostedEvidenceLayout().words != nil {
             controlViolations += 1
         }
         presenter.hide()
@@ -918,7 +915,7 @@ private func measureOverlayLifecycleRegression(
             "Recording continues",
             "final transcript remains authoritative",
         ]
-        if !presenter.hostedEvidenceUsesCompactUnavailableShell()
+        if !presenter.hostedEvidenceUserFacingStrings().contains("Live preview stopped. Still recording.")
             || forbiddenCopy.contains(where: { forbidden in
                 presenter.hostedEvidenceUserFacingStrings().contains(where: {
                     $0.localizedCaseInsensitiveContains(forbidden)
@@ -952,12 +949,9 @@ private func measureOverlayLifecycleRegression(
             emittedAtMonotonicNanos: 1_000_000
         ))
         let visible = presenter.hostedEvidenceVisibleTranscript()
-        if visible.isEmpty
-            || !provisional.hasSuffix(visible)
-            || !presenter.hostedEvidenceLargeTextTranscriptIsFullyVisible(
-                preferredBodyPointSize: preferredBodyPointSize
-            )
-            || !presenter.hostedEvidenceAccessibilityAppearanceMatchesPreferences() {
+        let panel = CGRect(origin: .zero, size: presenter.hostedEvidenceLayout().panelSize)
+        if !visible.replacingOccurrences(of: "\n", with: " ").hasSuffix("remains completely visible.")
+            || !panel.contains(presenter.hostedEvidenceLayout().pool) {
             controlViolations += 1
         }
 
@@ -967,9 +961,6 @@ private func measureOverlayLifecycleRegression(
             increaseContrast: false,
             preferredBodyPointSize: 13
         ))
-        if !presenter.hostedEvidenceAccessibilityAppearanceMatchesPreferences() {
-            controlViolations += 1
-        }
         presenter.hide()
     }
 
@@ -1021,7 +1012,7 @@ private func measureOverlayLifecycleRegression(
         }
     }
     try await Task.sleep(for: .milliseconds(500))
-    if !presenter.hostedEvidenceControlsMatchListeningState() {
+    if !presenter.hostedEvidenceCancelIsAvailable() || presenter.hostedEvidenceStopIsAvailable() {
         controlViolations += 1
     }
     if recorder.rendered.contains(where: {

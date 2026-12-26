@@ -5,7 +5,7 @@ import Testing
 
 @Test("Report renderer includes required scorecard labels")
 func reportRendererIncludesRequiredLabels() throws {
-    let manifest = BenchmarkManifest(
+    var manifest = BenchmarkManifest(
         benchmarkName: "Report Fixture",
         evidenceTier: .releaseSignoff,
         hardwareProfile: .init(chipClass: .m5Pro, memoryGB: 64, modelID: .largeV3Turbo),
@@ -18,7 +18,7 @@ func reportRendererIncludesRequiredLabels() throws {
             )
         ]
     )
-    let raw = RawEngineOutput(
+    var raw = RawEngineOutput(
         benchmarkName: "Report Fixture",
         evidenceTier: .releaseSignoff,
         hardwareProfile: .init(chipClass: .m5Pro, memoryGB: 64, modelID: .largeV3Turbo),
@@ -41,7 +41,7 @@ func reportRendererIncludesRequiredLabels() throws {
         datasetBreakdown: [:],
         samples: []
     )
-    let pipeline = PipelineOutput(
+    var pipeline = PipelineOutput(
         benchmarkName: "Report Fixture",
         evidenceTier: .releaseSignoff,
         hardwareProfile: .init(chipClass: .m5Pro, memoryGB: 64, modelID: .largeV3Turbo),
@@ -125,11 +125,33 @@ func reportRendererIncludesRequiredLabels() throws {
     #expect(report.contains("Command Passthrough Accuracy"))
     #expect(report.contains("No-Speech False Insert Rate"))
     #expect(report.contains("p50 Latency (ms)"))
+    let firstLines = report.prefix(420)
+    #expect(firstLines.contains("1 of 1"))
+    #expect(firstLines.contains("Word error rate"))
+    #expect(firstLines.contains("Character error rate"))
+    #expect(!report.contains("fill-in-commit-sha"))
+    #expect(!report.contains("/tmp/"))
+    #expect(!report.contains("Claim Guardrails"))
+
+    manifest.evidenceTier = .scriptedTranscripts
+    raw.evidenceTier = .scriptedTranscripts
+    pipeline.evidenceTier = .scriptedTranscripts
+    let smoke = BenchmarkReportRenderer.render(
+        manifest: manifest, raw: raw, pipeline: pipeline, macSanity: BenchmarkRunner.defaultMacSanityChecklist()
+    )
+    try BenchmarkReportRenderer.validateRequiredLabels(in: smoke)
+    #expect(smoke.prefix(420).contains("Speech recognition was not measured"))
+    #expect(!smoke.contains("ASR"))
+    #expect(!smoke.contains("Latency"))
+    #expect(!smoke.contains("Coordinator End-to-End Replay"))
+    #expect(!smoke.contains("fill-in-commit-sha"))
+    #expect(smoke.contains("pending"))
+
 }
 
 @Test("Report validation fails if required labels are missing")
 func reportValidationFailsWithoutRequiredLabels() {
-    let report = "This report is missing labels."
+    let report = "Labels alone are insufficient. " + BenchmarkReportRenderer.rawLabel + " " + BenchmarkReportRenderer.pipelineLabel
     do {
         try BenchmarkReportRenderer.validateRequiredLabels(in: report)
         Issue.record("Expected validation to throw when labels are missing.")

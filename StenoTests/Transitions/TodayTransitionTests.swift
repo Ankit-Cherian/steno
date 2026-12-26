@@ -66,7 +66,7 @@ struct TodayTransitionTests {
         let host = host(controller)
         defer { host.close() }
         await host.settle { cardText(host) != nil }
-        let hint = "Select a word in the text to fix it."
+        let hint = "Click a word in the text to fix it."
         #expect(host.node { $0.text == hint } == nil)
 
         try await host.press("Fix a Word")
@@ -121,6 +121,7 @@ struct TodayTransitionTests {
         // nested run loop there, which crashes on macOS 26 when the update cycle commits from idle.
         #expect(!popover.animates, "the Fix a Word popover animates its resize")
 
+        try await host.press("This and future dictations")
         try await setCorrection("Fri", in: host)
         let short = window.frame.height
         try await setCorrection("Mondays, Tuesdays and Wednesdays before the quarterly planning review", in: host)
@@ -131,6 +132,7 @@ struct TodayTransitionTests {
             #expect(await host.settle { window.frame.height == short }, "round \(round): the popover did not shrink back")
             try await setCorrection("Mondays, Tuesdays and Wednesdays before the quarterly planning review", in: host)
             #expect(await host.settle { window.frame.height == long }, "round \(round): the popover did not grow")
+            #expect(!popover.animates)
         }
 
         await host.keyPress(53, characters: "\u{1B}")
@@ -138,7 +140,7 @@ struct TodayTransitionTests {
         #expect(cardText(host)?.contains("Friday") == true)
     }
 
-    @Test("The stage goes ready, listening, transcribing, result, and folds into the card with the old latest in the list")
+    @Test("The stage goes ready, listening, transcribing, result, and the result opens in the list with the old latest a row")
     func stageLifecycleFoldsIntoTheCard() async throws {
         let older = F.entry(WindowSampleData.latestText, minutesAgo: 20)
         let controller = F.sampleController([older, F.entry(WindowSampleData.groceries, minutesAgo: 40)])
@@ -154,7 +156,7 @@ struct TodayTransitionTests {
         #expect(host.node(identifier: "today.start") == nil, "the ready stage stayed up while listening")
         #expect(host.node { $0.text == "Listening" } != nil)
         #expect(host.node { $0.text.contains("Book the room for Friday") } != nil)
-        #expect(host.node(named: "Latest dictation") == nil, "the card stayed while the stage is up")
+        #expect(cardText(host) == GroveFlowText.displayText(older.cleanText), "the day's list left while recording")
 
         controller.stageIsolatedPreviewLifecycle(.transcribing)
         #expect(await host.settle { host.node(named: "Cancel") != nil })
@@ -166,17 +168,16 @@ struct TodayTransitionTests {
         controller.stageIsolatedPreviewRecording(targetApp: nil, words: nil)
         controller.stageIsolatedPreviewLifecycle(.idle)
         controller.recordingStartedAt = nil
-        #expect(await host.settle { host.node { $0.text.hasPrefix("Inserted into") } != nil }, "no result: \(host.names())")
+        #expect(await host.settle { host.node { $0.text.hasPrefix("Typed into") } != nil }, "no result: \(host.names())")
         #expect(host.node(named: "Cancel") == nil)
 
         #expect(await host.settle { host.node(identifier: "today.start") != nil }, "the stage never came back to ready")
         #expect(await host.settle { cardText(host) == GroveFlowText.displayText(result.cleanText) },
                 "the card shows \(cardText(host) ?? "nothing")")
-        #expect(host.node { $0.text.hasPrefix("Inserted into") } == nil, "the result stayed after the fold")
-        #expect(host.node(named: "Earlier today") != nil)
-        #expect(host.nodes().contains { $0.role == "AXButton" && $0.name.hasPrefix(String(older.cleanText.prefix(30))) },
-                "the old latest did not move into the list")
-        #expect(host.transcriptViews().count == 1, "a second card is still drawn")
+        #expect(host.node { $0.text.hasPrefix("Typed into") } == nil, "the result stayed after the fold")
+        #expect(host.nodes().contains { $0.role == "AXButton" && $0.name.contains(String(older.cleanText.prefix(30))) },
+                "the old latest did not become a row")
+        #expect(host.transcriptViews().count == 1, "two dictations are open")
     }
 
     @Test("A new dictation's plate starts without the words of the one before")

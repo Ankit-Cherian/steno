@@ -278,16 +278,18 @@ struct GroveOnboardingRenderingTests {
     func measuredTime() {
         #expect(GroveOnboardingFirstDictation.secondsText(for: Self.firstDictation) == "1.1 seconds")
         #expect(GroveOnboardingFirstDictation.secondsText(for: SettingsPreviewData.firstDictation) == nil)
-        var slow = Self.firstDictation
-        slow.record = DictationRecord(endToEndMS: 12_400)
-        #expect(GroveOnboardingFirstDictation.secondsText(for: slow) == "12 seconds")
+        for (ms, expected) in [(15, "under 0.1 seconds"), (999, "1 second"), (12_400, "12 seconds")] {
+            var entry = Self.firstDictation
+            entry.record = DictationRecord(endToEndMS: ms)
+            #expect(GroveOnboardingFirstDictation.secondsText(for: entry) == expected)
+        }
     }
 }
 
 extension View {
     /// A bare page in the quiet design, for a pane drawn without the window around it.
     func groveSettingsPage() -> some View {
-        GroveSettingsContent(accent: .dodger) { self }
+        GroveSettingsContent(color: .forest) { self }
     }
 }
 
@@ -300,6 +302,7 @@ struct GroveSettingsLogicTests {
     }
 
     @Test("The drafts bar counts changes and names a few of them")
+    @MainActor
     func draftsBarWords() {
         #expect(GroveDraftBarStatus.headline(count: 1, fallback: "") == "1 unsaved change")
         #expect(GroveDraftBarStatus.headline(count: 3, fallback: "") == "3 unsaved changes")

@@ -117,7 +117,7 @@ struct GroveShellRenderingTests {
 
     @Test("Every pill button kind, on the window ground and on forest glass", arguments: [Variant.light, .dark])
     func buttons(variant: Variant) async throws {
-        let view = GroveWindowContent(accent: .citron, feedback: GroveFeedback()) {
+        let view = GroveWindowContent(color: .forest, feedback: GroveFeedback()) {
             VStack(spacing: 16) {
                 HStack(spacing: 10) {
                     Button("Primary") {}.buttonStyle(.grove(.primary, .large))
@@ -146,7 +146,7 @@ struct GroveShellRenderingTests {
         feedback.announce = { _ in }
         feedback.post("Copied to the clipboard")
         feedback.confirm(title: HistoryRules.deleteOneTitle, message: HistoryRules.deleteOneMessage, confirmTitle: "Delete") {}
-        let view = GroveWindowContent(accent: .citron, feedback: feedback) {
+        let view = GroveWindowContent(color: .forest, feedback: feedback) {
             Color.clear
         }
         let data = try await GroveRenderHarness.render(view, controller: nil, variant: variant,

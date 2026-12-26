@@ -382,6 +382,8 @@ final class ObservedMediaService: MediaInterruptionService {
         }
         events.append("media.release.end")
     }
+
+    func settle(within limit: Duration) async { await inner.settle(within: limit) }
 }
 
 /// A gate for the media resume's waits. The resume's sleeps run with

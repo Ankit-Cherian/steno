@@ -288,19 +288,19 @@ func pressWhileFinishingShowsCue() async {
     hotkey.press([])
     #expect(await waitForShortcutEvent("transcription.start", in: events))
     #expect(controller.recordingLifecycleState == .transcribing)
-    #expect(overlayText() == "Transcribing\u{2026}")
+    #expect(overlayText() == "Transcribing")
 
     OptionShortcut.optionArrow.perform(on: hotkey)
     try? await Task.sleep(for: .milliseconds(50))
-    #expect(overlayText() == "Transcribing\u{2026}")
+    #expect(overlayText() == "Transcribing")
 
     hotkey.press([.option])
-    #expect(overlayText() == "Transcribing\u{2026}")
+    #expect(overlayText() == "Transcribing")
     hotkey.holdPastConfirmationWindow()
     #expect(overlayText() == notice)
     #expect(controller.status.hasPrefix("Still finishing the previous dictation."))
     hotkey.press([])
-    #expect(await waitForShortcutCondition { overlayText() == "Transcribing\u{2026}" })
+    #expect(await waitForShortcutCondition { overlayText() == "Transcribing" })
 
     controller.toggleHandsFree()
     #expect(overlayText() == notice)
@@ -328,8 +328,8 @@ func recordingLimitStopsAndTranscribes(handsFree: Bool) async {
     // The clock moves only when the test moves it, so each check of the limit
     // sees the phase the test chose, however late the once-a-second check runs.
     controller.recordingDurationLimit = RecordingDurationLimit(maximumSeconds: 3_600, warningLeadSeconds: 1_800)
-    var skipped: TimeInterval = 0
-    controller.recordingLimitClock = { Date().addingTimeInterval(skipped) }
+    let skipped = TestInput<TimeInterval>(0)
+    controller.recordingLimitClock = { Date().addingTimeInterval(skipped.value) }
 
     if handsFree {
         controller.toggleHandsFree()
@@ -340,13 +340,13 @@ func recordingLimitStopsAndTranscribes(handsFree: Bool) async {
     }
     #expect(await waitForShortcutCondition { controller.isRecording })
 
-    skipped = 1_800
+    skipped.value = 1_800
     #expect(await waitForShortcutCondition {
-        presenter.hostedEvidenceUserFacingStrings().first?.hasPrefix("Stops in") == true
+        presenter.hostedEvidenceUserFacingStrings().contains { $0.hasSuffix(" left") }
     })
     #expect(controller.status == "Recording stops automatically in one minute.")
     #expect(controller.isRecording)
-    skipped = 3_600
+    skipped.value = 3_600
     #expect(await waitForShortcutEvent("transcription.start", in: events))
     #expect(await waitForShortcutCondition { controller.lastTranscript == "Nearby words" })
     #expect(await events.count(of: "capture.cancel") == 0)
@@ -364,43 +364,93 @@ func recordingLimitStopsAndTranscribes(handsFree: Bool) async {
 }
 
 @MainActor
-@Test("A length-limit check that runs late, past the limit, still warns before it stops", arguments: [false, true])
-func lateLimitCheckStillWarnsFirst(handsFree: Bool) async {
+@Test("A recording stops at 30 minutes; a check that runs late warns first and stops one minute later", arguments: [false, true])
+func recordingStopsAtThirtyMinutes(handsFree: Bool) async {
+    let minute: TimeInterval = 60
+    // (first check that finds the warning due, last moment still recording, stop)
+    let cases: [(TimeInterval, TimeInterval, TimeInterval)] = [
+        (29 * minute + 1, 30 * minute - 0.1, 30 * minute),
+        // The Mac slept or the timer stalled until 35 minutes.
+        (35 * minute, 36 * minute - 0.1, 36 * minute),
+    ]
+    for (warned, last, stop) in cases {
+        let events = ShortcutEventLog()
+        let presenter = makeShortcutTestPresenter()
+        let hotkey = FilteringHotkeyService()
+        let controller = makeTestDictationController(
+            hotkey: hotkey,
+            overlay: presenter,
+            coordinator: ShortcutTestCoordinator(events: events)
+        )
+        defer { controller.teardown() }
+        #expect(controller.recordingDurationLimit == .standard)
+        // The length of the recording is only ever what the test says it is.
+        let elapsed = TestInput<TimeInterval>(0)
+        controller.recordingLimitClock = { [weak controller] in
+            (controller?.recordingStartedAt ?? Date()).addingTimeInterval(elapsed.value)
+        }
+
+        if handsFree {
+            controller.toggleHandsFree()
+        } else {
+            hotkey.press([.option])
+            hotkey.holdPastConfirmationWindow()
+        }
+        #expect(await waitForShortcutCondition { controller.isRecording })
+
+        elapsed.value = warned
+        #expect(await waitForShortcutCondition {
+            presenter.hostedEvidenceUserFacingStrings().contains { $0.hasSuffix(" left") }
+        }, "\(presenter.hostedEvidenceUserFacingStrings())")
+        #expect(controller.status == "Recording stops automatically in one minute.")
+
+        // Long enough for a check to see it.
+        elapsed.value = last
+        try? await Task.sleep(for: .milliseconds(1_300))
+        #expect(controller.isRecording)
+        #expect(await events.count(of: "transcription.start") == 0)
+
+        elapsed.value = stop
+        #expect(await waitForShortcutEvent("transcription.start", in: events))
+        #expect(await waitForShortcutCondition { controller.lastTranscript == "Nearby words" })
+        #expect(await events.count(of: "capture.cancel") == 0)
+        if !handsFree { hotkey.press([]) }
+    }
+}
+
+@MainActor
+@Test("The length limit is still checked while a menu is open or a window is dragged")
+func limitIsCheckedDuringEventTracking() async {
     let events = ShortcutEventLog()
-    let presenter = makeShortcutTestPresenter()
-    let hotkey = FilteringHotkeyService()
     let controller = makeTestDictationController(
-        hotkey: hotkey,
-        overlay: presenter,
+        hotkey: FilteringHotkeyService(),
+        overlay: makeShortcutTestPresenter(),
         coordinator: ShortcutTestCoordinator(events: events)
     )
     defer { controller.teardown() }
-    controller.recordingDurationLimit = RecordingDurationLimit(maximumSeconds: 3_600, warningLeadSeconds: 1_800)
-    var skipped: TimeInterval = 0
-    controller.recordingLimitClock = { Date().addingTimeInterval(skipped) }
-
-    if handsFree {
-        controller.toggleHandsFree()
-    } else {
-        hotkey.press([.option])
-        hotkey.holdPastConfirmationWindow()
+    let elapsed = TestInput<TimeInterval>(0)
+    controller.recordingLimitClock = { [weak controller] in
+        (controller?.recordingStartedAt ?? Date()).addingTimeInterval(elapsed.value)
     }
+    controller.toggleHandsFree()
     #expect(await waitForShortcutCondition { controller.isRecording })
+    elapsed.value = 29 * 60
 
-    // The first check after the jump finds the limit already passed.
-    skipped = 3_700
-    #expect(await waitForShortcutCondition {
-        presenter.hostedEvidenceUserFacingStrings().first?.hasPrefix("Stops in") == true
-    }, "\(presenter.hostedEvidenceUserFacingStrings())")
-    #expect(controller.status == "Recording stops automatically in one minute.")
-    #expect(controller.isRecording)
-    #expect(await events.count(of: "transcription.start") == 0)
-
-    // The stop comes the full warning lead after the warning.
-    skipped = 3_700 + 1_800
-    #expect(await waitForShortcutEvent("transcription.start", in: events))
-    #expect(await waitForShortcutCondition { controller.lastTranscript == "Nearby words" })
-    #expect(await events.count(of: "capture.cancel") == 0)
+    // A menu or a drag runs the main run loop in this mode only, from inside an event.
+    let warned = await withCheckedContinuation { continuation in
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
+            MainActor.assumeIsolated {
+                let end = Date().addingTimeInterval(3)
+                while Date() < end, controller.status != "Recording stops automatically in one minute." {
+                    RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(0.05))
+                }
+                continuation.resume(returning: controller.status == "Recording stops automatically in one minute.")
+            }
+        }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+    }
+    #expect(warned)
+    controller.cancelActiveRecording()
 }
 
 // MARK: - Turning off Hold Option to talk
@@ -547,7 +597,7 @@ extension OverlayState {
             switch result {
             case .inserted, .copied:
                 return false
-            case .notPasted, .failed, .microphoneDisconnected, .transcriptionFailed,
+            case .notPasted, .unconfirmed, .failed, .microphoneDisconnected, .transcriptionFailed,
                  .microphoneAccessOff, .shortcutsUnavailable, .speechModelMissing:
                 return true
             }

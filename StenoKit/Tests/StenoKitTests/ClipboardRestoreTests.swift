@@ -105,6 +105,56 @@ func copyOnlyFallbackKeepsDictationOnClipboard() async throws {
     #expect(pasteboard.plainText == "git status")
 }
 
+@Test("A copy made while Steno reads the previous clipboard wins without a paste or a second write")
+func copyDuringSnapshotWins() async {
+    let copy = FakePasteboard.Item(representations: ["public.utf8-plain-text": Data("new copy".utf8)])
+    let pasteboard = FakePasteboard(items: [copiedImageItem], copyDuringSnapshot: copy)
+    let keys = FakeKeyPoster()
+    let result = await makeTerminalService(pasteboard: pasteboard, keys: keys)
+        .insert(text: "draft text", target: terminalContext)
+
+    #expect(result.delivery == .notPasted)
+    #expect(result.insertedText == "draft text")
+    #expect(keys.events.isEmpty)
+    #expect(pasteboard.transientWrites.isEmpty)
+    #expect(pasteboard.items == [copy])
+}
+
+@Test("Steno's own restore from the last paste never refuses the next one")
+func ownRestoreDuringSnapshotStillPastes() async {
+    let pasteboard = FakePasteboard(items: [copiedImageItem])
+    let keys = FakeKeyPoster()
+    let service = makeTerminalService(pasteboard: pasteboard, keys: keys, restoreDelay: .milliseconds(200))
+
+    _ = await service.insert(text: "one", target: terminalContext)
+    pasteboard.duringNextSnapshot { _ = await eventually { pasteboard.restoreCount == 1 } }
+    let second = await service.insert(text: "two", target: terminalContext)
+
+    #expect(second.delivery == .pasteSent)
+    #expect(keys.commandShortcuts.count == 2)
+    #expect(pasteboard.transientWrites == ["one", "two"])
+    #expect(await eventually { pasteboard.restoreCount == 2 })
+    #expect(pasteboard.items == [copiedImageItem])
+}
+
+@Test("A copy made while Steno's last paste is still on the clipboard is never lost", arguments: [false, true])
+func copyOverOwnWriteDuringSnapshotSurvives(isPrivate: Bool) async throws {
+    let pasteboard = FakePasteboard(items: [copiedImageItem])
+    let keys = FakeKeyPoster()
+    let service = makeTerminalService(pasteboard: pasteboard, keys: keys, restoreDelay: .milliseconds(600))
+    var copy = FakePasteboard.Item(representations: ["public.utf8-plain-text": Data("new copy".utf8)])
+    if isPrivate { copy.representations["org.nspasteboard.ConcealedType"] = Data() }
+
+    _ = await service.insert(text: "one", target: terminalContext)
+    pasteboard.duringNextSnapshot { [copy] in pasteboard.userCopies(copy) }
+    let second = await service.insert(text: "two", target: terminalContext)
+
+    // A private item can't be put back, so Steno leaves it alone. An ordinary copy returns after the paste.
+    #expect(second.delivery == (isPrivate ? .notPasted : .pasteSent))
+    #expect(await eventually { pasteboard.restoreAttemptCount == (isPrivate ? 1 : 2) })
+    #expect(pasteboard.items == [copy])
+}
+
 @Test("Paste is not sent when the clipboard changed after Steno's write")
 func pasteSkippedWhenClipboardChangedBeforeKeystroke() async throws {
     let pasteboard = FakePasteboard(items: [copiedImageItem])
@@ -218,5 +268,32 @@ func remoteDesktopPasteKeepsTranscriptOnClipboard() async throws {
     try await Task.sleep(for: .milliseconds(300))
     #expect(pasteboard.restoreCount == 0)
     #expect(pasteboard.plainText == "remote text")
+}
+
+@Suite("Clipboard at quit")
+struct ClipboardAtQuitTests {
+    @Test("Quitting right after a paste still puts the person's clipboard back")
+    func quitRestoresTheClipboard() async throws {
+        let terminal = AppContext(bundleIdentifier: "com.apple.Terminal", appName: "Terminal")
+        let copied = FakePasteboard.Item(representations: ["public.utf8-plain-text": Data("what I copied".utf8)])
+        let pasteboard = FakePasteboard(items: [copied])
+        let accessibility = FakeAccessibilityClient(focusedBundle: terminal.bundleIdentifier)
+        let keys = FakeKeyPoster()
+        let service = makeProductionInsertionService(
+            clipboard: pasteboard, keys: keys,
+            activator: FakeApplicationActivator(frontmost: terminal.bundleIdentifier, running: [terminal.bundleIdentifier]),
+            accessibility: accessibility
+        )
+        let harness = try makeProductionCoordinator(
+            recognizedText: "git status", insertionService: service, accessibility: accessibility
+        )
+        let session = try await harness.coordinator.startPressToTalk(appContext: terminal, options: SessionStartOptions())
+        let result = try await harness.coordinator.stopPressToTalk(sessionID: session)
+        try #require(result.pasteAttempted == true)
+
+        // Steno exits as soon as the coordinator has shut down.
+        await harness.coordinator.shutdown()
+        #expect(pasteboard.items == [copied], "left on the clipboard: \(pasteboard.plainText ?? "nothing")")
+    }
 }
 #endif

@@ -106,7 +106,7 @@ struct InsightsCoverageTransitionTests {
         #expect(says(host, "The last dictation couldn’t be counted in Insights."))
     }
 
-    @Test("Where your words went names each app with its words and share, or says none were counted")
+    @Test("Dictation by app names each app with its words and share, or says none were counted")
     func appRows() async throws {
         let controller = F.sampleController()
         let host = host(controller)

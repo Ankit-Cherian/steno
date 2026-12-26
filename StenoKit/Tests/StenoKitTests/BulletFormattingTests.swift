@@ -40,3 +40,13 @@ func bulletsSplitClauses() async throws {
     #expect(try await bullets("The total was 1.25. Pay by Friday.")
         == "- The total was 1.25\n- Pay by Friday")
 }
+
+@Test("Bullets split between items and keep punctuation inside a quotation, code or a group")
+func bulletsPreserveDelimitedText() async throws {
+    for item in ["‘uh, basically, ready’", "“one. two; three”", "\"red, blue\"", "'don't, stop'",
+                 "`x, y`", "B (a, b; c)", "🧭 [north, west]", "A {x, [y, z]}"] {
+        let text = "Keep \(item), then finish."
+        #expect(try await bullets(text) == "- Keep \(item)\n- Then finish")
+    }
+    #expect(try await bullets("Don’t stop, wait. They’re here.") == "- Don’t stop\n- Wait\n- They’re here")
+}

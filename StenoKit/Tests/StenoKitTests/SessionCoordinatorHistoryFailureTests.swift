@@ -10,7 +10,11 @@ private actor DeliveryCounter {
 
 private actor RecordedUsageEvents: UsageAnalyticsRecording {
     private(set) var count = 0
-    func record(event: UsageEvent) async throws { count += 1 }
+    private(set) var ids: [UUID] = []
+    func record(event: UsageEvent) async throws {
+        count += 1
+        ids.append(event.id)
+    }
 }
 
 @Suite("History write failure after insertion", .serialized)
@@ -97,5 +101,55 @@ struct SessionCoordinatorHistoryFailureTests {
         #expect(result.status == .failed)
         #expect(result.insertedText == "Keep this text")
         #expect(result.historyWarning != nil)
+    }
+
+    @Test("A dictation canceled just after History saved it is counted too, so the two agree")
+    func canceledAfterSavingIsCounted() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("history-cancel-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let audioURL = directory.appendingPathComponent("audio.wav")
+        try Data().write(to: audioURL)
+        let history = HistoryStore(storageURL: directory.appendingPathComponent("transcript-history.json"))
+        let usage = RecordedUsageEvents()
+        let completion = CompletionTask()
+
+        let coordinator = SessionCoordinator(
+            captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
+            transcriptionEngine: StaticTranscriptionEngine { _, _ in
+                RawTranscript(text: "keep this text", avgConfidence: 0.93)
+            },
+            cleanupEngine: RuleBasedCleanupEngine(),
+            // Nothing can insert it, so it is saved as not inserted.
+            insertionService: InsertionService(transports: []),
+            historyStore: history,
+            lexiconService: PersonalLexiconService(),
+            styleProfileService: StyleProfileService(),
+            usageRecorder: usage,
+            stepObserver: { if $0 == .historySaved { completion.cancel() } }
+        )
+        let sessionID = try await coordinator.startPressToTalk(appContext: .unknown)
+        let task = Task { try await coordinator.stopPressToTalk(sessionID: sessionID) }
+        completion.set(task)
+        await #expect(throws: CancellationError.self) { try await task.value }
+
+        let saved = await history.recent(limit: 10)
+        #expect(saved.count == 1)
+        #expect(await usage.ids == saved.map(\.id))
+    }
+}
+
+/// The running completion, canceled from inside it.
+private final class CompletionTask: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<InsertResult, Error>?
+
+    func set(_ task: Task<InsertResult, Error>) { lock.withLock { self.task = task } }
+
+    func cancel() {
+        // The observer can run before the test has stored the task.
+        while lock.withLock({ task == nil }) { usleep(1_000) }
+        lock.withLock { task }?.cancel()
     }
 }

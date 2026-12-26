@@ -135,18 +135,18 @@ struct GroveMenuTests {
     @Test("At rest the header names only a shortcut that is on, and says when the microphone is off")
     func headerTruthfulAtRest() {
         var handsFree = snapshot()
-        handsFree.shortcuts = TodayShortcuts(optionHold: false, handsFreeKey: "F18")
+        handsFree.shortcuts = .handsFree("F18")
         #expect(GroveMenuState(snapshot: handsFree).title == "Ready")
         #expect(GroveMenuState(snapshot: handsFree).subtitle == "Press F18 to dictate")
         #expect(GroveMenuState(snapshot: handsFree).statusHint == "press F18 to dictate")
         var off = snapshot()
-        off.shortcuts = TodayShortcuts(optionHold: false, handsFreeKey: nil)
+        off.shortcuts = .off
         #expect(GroveMenuState(snapshot: off).subtitle == "Shortcuts are off")
         var blocked = snapshot()
-        blocked.shortcuts = TodayShortcuts(optionHold: false, handsFreeKey: nil, needsInputMonitoring: true)
+        blocked.shortcuts = .needsInputMonitoring
         #expect(GroveMenuState(snapshot: blocked).subtitle == "Shortcuts need Input Monitoring")
         var both = snapshot()
-        both.shortcuts = TodayShortcuts(optionHold: true, handsFreeKey: "F18")
+        both.shortcuts = .option(handsFree: "F18")
         #expect(GroveMenuState(snapshot: both).subtitle == "Hold ⌥ Option to dictate")
         #expect(GroveMenuState(snapshot: both).statusHint == "hold Option to dictate")
         var denied = both

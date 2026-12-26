@@ -10,7 +10,7 @@ func rawRunKeepsDecoderConfidenceAndSegments() async throws {
     try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
-    try Data().write(to: tempDir.appendingPathComponent("sample.wav"))
+    try makeProductionBenchmarkWAV(sampleCount: 4_000).write(to: tempDir.appendingPathComponent("sample.wav"))
     let scriptURL = try writeFakeWhisper(
         in: tempDir,
         json: #"{"transcription":[{"offsets":{"from":0,"to":1200},"text":" ping terso","tokens":[{"p":0.9},{"p":0.96}]}]}"#
@@ -19,7 +19,8 @@ func rawRunKeepsDecoderConfidenceAndSegments() async throws {
     let manifest = BenchmarkManifest(
         benchmarkName: "Confidence Fixture",
         samples: [
-            .init(id: "sample", dataset: "fixture", audioPath: "sample.wav", referenceText: "ping TURSO")
+            .init(id: "sample", dataset: "fixture", audioPath: "sample.wav", referenceText: "ping TURSO",
+                  audioDurationMS: 10_000)
         ]
     )
     let output = await BenchmarkRunner.runRaw(
@@ -35,6 +36,10 @@ func rawRunKeepsDecoderConfidenceAndSegments() async throws {
 
     let sample = try #require(output.samples.first)
     #expect(sample.status == .success)
+    // The audio has 4,000 frames at 16 kHz. Neither the manifest nor the decoder's
+    // segment timestamps describe the duration of the file we just timed.
+    #expect(sample.audioDurationMS == 250)
+    #expect(sample.rtf == Double(sample.elapsedMS) / 250)
     #expect(sample.hypothesisText == "ping terso")
     let confidence = try #require(sample.avgConfidence)
     #expect(abs(confidence - 0.93) < 1e-9)

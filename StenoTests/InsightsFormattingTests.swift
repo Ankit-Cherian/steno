@@ -23,3 +23,15 @@ func spokenCalendarDay() {
                                  unavailableDurationSessionCount: 0, isTracked: true, isActive: false, isInCurrentStreak: false)
     #expect(UsageCalendar.dayDetail(quiet) == "No dictations.")
 }
+
+@Test("VoiceOver hears the time that is on screen, also past an hour", arguments: [
+    (3_690_000, "1 h 2 min", "1 hour, 2 minutes"),
+    (3_599_600, "1 h", "1 hour"),
+    (7_170_000, "2 h", "2 hours"),
+    (7_500_000, "2 h 5 min", "2 hours, 5 minutes"),
+    (111_000, "1 min 51 s", "1 minute, 51 seconds"),
+])
+func spokenTimeMatchesTheScreen(milliseconds: Int, shown: String, spoken: String) {
+    #expect(InsightsDuration.minutesSecondsText(milliseconds) == shown)
+    #expect(InsightsDuration.spokenText(milliseconds) == spoken)
+}

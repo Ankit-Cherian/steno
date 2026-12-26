@@ -9,53 +9,90 @@ import Testing
 struct GroveHistoryRulesTests {
     @Test("How it was written names the heard step and pairs each timed step with its wording")
     func steps() {
-        let record = WindowSampleData.latestRecord
         let entry = WindowSampleData.entries()[0]
-        let model = GroveHowItWasWritten.Model.make(entry: entry, record: record, appName: "Mail")
-        #expect(model?.steps.map(\.name) == ["Heard", "Transcribed", "Cleaned up", "Inserted"])
+        let model = WhatHappenedSummary(entry: entry, appName: "Mail")
+        #expect(model?.steps.map(\.name) == ["Heard", "Transcribed", "Cleaned up", "Typed"])
         #expect(model?.steps.map(\.time) == ["12.0 s", "0.8 s", "under 0.1 s", "under 0.1 s"])
         #expect(model?.steps.map(\.detail) == ["MacBook Pro Microphone", "Small model", "Removed “um”, added a period", "Into Mail"])
     }
 
-    @Test("The time after release is transcription, cleanup and insertion, never the recording")
-    func afterRelease() {
-        let record = WindowSampleData.latestRecord
-        #expect(GroveHowItWasWritten.Model.millisecondsAfterRelease(record) == 910)
-        #expect(GroveHowItWasWritten.Model.afterReleaseText(record) == "0.9 s")
-        #expect(GroveHowItWasWritten.Model.timeText(40) == "under 0.1 s")
-        #expect(GroveHowItWasWritten.Model.timeText(12_400) == "12.4 s")
-        #expect(GroveHowItWasWritten.Model.timeText(59_940) == "59.9 s")
-        #expect(GroveHowItWasWritten.Model.timeText(59_960) == "1 min")
-        #expect(GroveHowItWasWritten.Model.timeText(241_000) == "4 min 1 s")
-        #expect(GroveHowItWasWritten.Model.timeText(3_600_000) == "60 min")
-        // A record that kept only the total uses it.
-        #expect(GroveHowItWasWritten.Model.millisecondsAfterRelease(DictationRecord(endToEndMS: 1_300)) == 1_300)
-        #expect(GroveHowItWasWritten.Model.millisecondsAfterRelease(DictationRecord()) == nil)
+    @Test("Old records never gain a receipt when the method is unknown or was direct typing")
+    func oldReceipts() {
+        var entry = WindowSampleData.entries()[0]
+        entry.record?.outcome = "inserted"
+        for method in ["typed", nil, "future"] {
+            entry.record?.insertionMethod = method
+            #expect(GroveRules.result(for: entry).text == "Typed")
+            #expect(GroveRules.chips(for: entry).isEmpty)
+        }
+        entry.record?.insertionMethod = "accessibility"
+        #expect(GroveRules.result(for: entry).text == "Inserted")
+        #expect(entry.delivery.historyFilter == .sent)
     }
 
-    @Test("History's filter menu writes Not Inserted in title case, and deleting one says it can't be undone")
+    @Test("Measured time from stopping to delivery includes gaps between steps")
+    func measuredWait() {
+        var entry = WindowSampleData.entries()[0]
+        entry.record?.endToEndMS = 1_825
+        let model = WhatHappenedSummary(entry: entry, appName: "Mail")
+        #expect(model?.afterRelease == "1.8 s")
+    }
+
+    @Test("Older records can use transcription, cleanup and insertion, never the recording")
+    func afterRelease() {
+        let record = WindowSampleData.latestRecord
+        #expect(WhatHappenedSummary.millisecondsAfterRelease(record) == 910)
+        #expect(WhatHappenedSummary(entry: WindowSampleData.entries()[0], appName: "Mail")?.afterRelease == "0.9 s")
+        #expect(WhatHappenedSummary.timeText(40) == "under 0.1 s")
+        #expect(WhatHappenedSummary.timeText(12_400) == "12.4 s")
+        #expect(WhatHappenedSummary.timeText(59_940) == "59.9 s")
+        #expect(WhatHappenedSummary.timeText(59_960) == "1 min")
+        #expect(WhatHappenedSummary.timeText(241_000) == "4 min 1 s")
+        #expect(WhatHappenedSummary.timeText(3_600_000) == "60 min")
+        // A record that kept only the total uses it.
+        #expect(WhatHappenedSummary.millisecondsAfterRelease(DictationRecord(endToEndMS: 1_300)) == 1_300)
+        #expect(WhatHappenedSummary.millisecondsAfterRelease(DictationRecord()) == nil)
+    }
+
+    @Test("History's filter menu writes Needs Review in title case, and deleting one says it can't be undone")
     func filterMenuTitles() {
-        #expect(HistoryFilter.allCases.map(\.menuTitle) == ["All", "Inserted", "Copied", "Not Inserted"])
+        #expect(HistoryFilter.allCases.map(\.menuTitle) == ["All", "Sent to App", "Copied", "Needs Review"])
         #expect(HistoryRules.deleteOneMessage.hasSuffix("This can’t be undone."))
     }
 
-    @Test("The sentence names what became of the text")
-    func verb() {
-        #expect(GroveHowItWasWritten.Model.verb(for: DictationRecord(insertionMethod: "typed")) == "Written")
-        #expect(GroveHowItWasWritten.Model.verb(for: DictationRecord(outcome: "copied")) == "Copied")
-        #expect(GroveHowItWasWritten.Model.verb(for: DictationRecord(outcome: "failed")) == "Transcribed")
+    @Test("The sentence and final step use the same outcome as the History list", arguments: [
+        (InsertionStatus.inserted, false, "Typed", "Typed"),
+        (.copiedOnly, false, "Copied", "Copied"),
+        (.copiedOnly, true, "Paste sent", "Paste sent"),
+        (.failed, false, "Finished", "Not inserted")
+    ])
+    func verb(status: InsertionStatus, paste: Bool, verb: String, step: String) {
+        var entry = WindowSampleData.entries()[0]
+        entry.insertionStatus = status
+        entry.pasteAttempted = paste
+        let model = WhatHappenedSummary(entry: entry, appName: "Mail")
+        #expect(model?.verb == verb)
+        #expect(model?.steps.last?.name == step)
+        #expect(GroveRules.result(for: entry).text == step)
     }
 
-    @Test("A record without a timed step reads as saved before step records")
+    @Test("Missing or damaged timings do not become a partial total")
     func noTimings() {
-        let entry = WindowSampleData.entries()[0]
-        #expect(GroveHowItWasWritten.Model.make(entry: entry, record: DictationRecord(), appName: "Mail") == nil)
+        var entry = WindowSampleData.entries()[0]
+        entry.record = DictationRecord()
+        #expect(WhatHappenedSummary(entry: entry, appName: "Mail") == nil)
+        entry.record = DictationRecord(transcriptionMS: 100, cleanupMS: 2)
+        #expect(WhatHappenedSummary(entry: entry, appName: "Mail")?.afterRelease == nil)
+        entry.record?.insertionMS = Int.max
+        #expect(WhatHappenedSummary(entry: entry, appName: "Mail")?.afterRelease == nil)
+        entry.record = DictationRecord(endToEndMS: 1_300)
+        #expect(WhatHappenedSummary(entry: entry, appName: "Mail")?.afterRelease == "1.3 s")
     }
 
     @Test("Cleanup is said in a few words")
     func cleanupWords() {
         func detail(_ changes: [CleanupChangeRecord]?) -> String {
-            GroveHowItWasWritten.Model.cleanupDetail(DictationRecord(cleanupChanges: changes))
+            WhatHappenedSummary.cleanupDetail(DictationRecord(cleanupChanges: changes))
         }
         #expect(detail([]) == "No changes")
         #expect(detail([CleanupChangeRecord(kind: "removed", before: "um", after: nil)]) == "Removed “um”")
@@ -72,10 +109,19 @@ struct GroveHistoryRulesTests {
             TranscriptEntry(createdAt: calendar.date(from: DateComponents(year: 2026, month: 10, day: day, hour: hour, minute: 24))!,
                             appBundleID: "com.apple.mail", rawText: "a", cleanText: "a", durationMS: 1, audioURL: nil, insertionStatus: .inserted)
         }
-        #expect(GroveEntryMeta.whenText(entry(7, 10), showsDay: true, now: now, calendar: calendar) == "10:24")
-        #expect(GroveEntryMeta.whenText(entry(6, 17), showsDay: true, now: now, calendar: calendar) == "Yesterday, 17:24")
-        #expect(GroveEntryMeta.whenText(entry(2, 9), showsDay: true, now: now, calendar: calendar).hasSuffix(", 09:24"))
-        #expect(GroveEntryMeta.whenText(entry(2, 9), showsDay: false, now: now, calendar: calendar) == "09:24")
+        func when(_ entry: TranscriptEntry, showsDay: Bool = true, in locale: String) -> String {
+            // The space before AM and PM is a narrow one that never breaks.
+            GroveEntryMeta.whenText(entry, showsDay: showsDay, now: now, calendar: calendar, locale: Locale(identifier: locale))
+                .replacingOccurrences(of: "\u{202F}", with: " ")
+        }
+        #expect(when(entry(7, 10), in: "en_GB") == "10:24")
+        #expect(when(entry(6, 17), in: "en_GB") == "Yesterday, 17:24")
+        #expect(when(entry(2, 9), in: "en_GB").hasSuffix(", 09:24"))
+        #expect(when(entry(2, 9), showsDay: false, in: "en_GB") == "09:24")
+        #expect(when(entry(7, 10), in: "en_US") == "10:24 AM")
+        #expect(when(entry(6, 17), in: "en_US") == "Yesterday, 5:24 PM")
+        #expect(when(entry(2, 9), in: "en_US") == "Oct 2, 9:24 AM")
+        #expect(when(entry(2, 9), showsDay: false, in: "en_US") == "9:24 AM")
     }
 
     @Test("Long dictations are capped at 12 lines, short ones are not")
@@ -220,8 +266,7 @@ struct GroveHistoryRenderingTests {
             ]
         }
         var start = ContentView.InitialState(historyEntryID: WindowSampleData.latestID)
-        start.fixResult = FixWordResult(entryID: WindowSampleData.latestID, original: "Dana", replacement: "Danna",
-                                        appliedToFuture: true, appName: "Mail")
+        start.fixResult = FixWordResult(entryID: WindowSampleData.latestID, fixCount: 1, appliedToFuture: true)
         try await Harness.write(ContentView(initialTab: .history, initialState: start), controller: controller, variant: .light,
                                 name: "history-fixed-light")
         await controller.teardownAndWait()

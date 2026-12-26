@@ -110,16 +110,15 @@ struct SettingsCoverageTransitionTests {
         let (host, session) = host(controller)
         defer { host.close() }
         await host.settle { host.node(named: "Hands-free key") != nil }
-        try await host.choose(menuItem: "F13") { $0.accessibilityLabel() == "Hands-free key" }
+        try await host.choose(menuItem: "F13", in: "Hands-free key")
         #expect(await host.settle { host.node(named: "Hands-free key")?.value == "F13" })
         #expect(!isClean(host))
         #expect(session.draft.preferences.hotkeys.handsFreeGlobalKeyCode != controller.preferences.hotkeys.handsFreeGlobalKeyCode)
         try await host.press("Discard")
         #expect(await host.settle { host.node(named: "Hands-free key")?.value == "F18" })
 
-        let paste = try #require(host.views(NSPopUpButton.self).first { $0.accessibilityLabel() == "Paste last dictation" })
-        let choice = try #require(paste.itemTitles.first { $0 != "None" && !$0.isEmpty }, "no shortcut offered: \(paste.itemTitles)")
-        try await host.choose(menuItem: choice) { $0.accessibilityLabel() == "Paste last dictation" }
+        let choice = try #require(PasteLastShortcutChoices.candidates.first?.displayName)
+        try await host.choose(menuItem: choice, in: "Paste last dictation")
         #expect(await host.settle { host.node(named: "Paste last dictation")?.value == choice })
         #expect(!isClean(host))
     }
@@ -135,7 +134,7 @@ struct SettingsCoverageTransitionTests {
         #expect(reason() != nil, "the registration problem is not shown: \(host.names().suffix(14))")
         #expect(host.node(where: { $0.text.contains("isn\u{2019}t working as the hands-free key") }) == nil)
 
-        try await host.choose(menuItem: "F19") { $0.accessibilityLabel() == "Hands-free key" }
+        try await host.choose(menuItem: "F19", in: "Hands-free key")
         #expect(await host.settle { session.draft.preferences.hotkeys.handsFreeGlobalKeyCode != controller.preferences.hotkeys.handsFreeGlobalKeyCode })
         await host.settle()
         #expect(reason() != nil, "the reason went away after an unsaved choice")
@@ -195,12 +194,12 @@ struct SettingsCoverageTransitionTests {
         #expect(message() == nil)
 
         AppIdentity.chooser = { .noIdentifier }
-        try await host.choose(menuItem: "Choose an App…") { $0.accessibilityLabel() == "Apps" }
+        try await host.choose(menuItem: "Choose an App…", in: "Apps")
         #expect(await host.settle { message() == "That app has no identifier Steno can use." }, "\(String(describing: message()))")
         #expect(host.node(named: "Apps")?.value == "All Apps")
 
         AppIdentity.chooser = { .app(Self.listedApp) }
-        try await host.choose(menuItem: "Choose an App…") { $0.accessibilityLabel() == "Apps" }
+        try await host.choose(menuItem: "Choose an App…", in: "Apps")
         #expect(await host.settle { host.node(named: "Apps")?.value == Self.listedApp })
         #expect(message() == nil)
     }

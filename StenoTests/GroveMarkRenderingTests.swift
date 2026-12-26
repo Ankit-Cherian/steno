@@ -189,7 +189,7 @@ struct GroveMarkRenderingTests {
     func places() async throws {
         for variant in [GroveRenderHarness.Variant.light, .dark, .contrast] {
             let data = try await GroveRenderHarness.render(
-                Places().groveTheme(accentStyle: .dodger), controller: nil, variant: variant,
+                Places().groveTheme(color: .forest), controller: nil, variant: variant,
                 size: CGSize(width: 520, height: 330),
                 prepare: { for level: Float in [0.3, 0.7, 0.9, 0.6, 0.8, 0.5, 0.75] { Self.voice.send(level) } })
             let name = "places-\(variant.rawValue)"

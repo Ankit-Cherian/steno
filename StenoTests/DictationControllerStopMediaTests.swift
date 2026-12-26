@@ -169,3 +169,101 @@ final class SlowPauseMediaDriver: MediaInterruptionDriving {
         return MediaCommandDispatchResult(acceptedApplicationBundleIdentifiers: applications)
     }
 }
+
+@MainActor
+@Suite("Quitting while a media Pause is unanswered", .serialized)
+struct QuitDuringMediaPauseTests {
+    @Test("Quitting after a confirmed Option release, while the media Pause is unanswered, still resumes that app")
+    func quitDuringUnansweredPauseResumes() async throws {
+        let events = MediaReleaseEventLog()
+        let acknowledgement = ShortcutGate()
+        let driver = SlowPauseMediaDriver(events: events, pauseAcknowledgement: acknowledgement)
+        let service = MacMediaInterruptionService(
+            driver: driver,
+            verificationDelays: MacMediaInterruptionService.defaultVerificationDelays,
+            resumeVerificationDelays: productionResumeDelays,
+            sleep: { try? await Task.sleep(nanoseconds: $0) },
+            systemSupportsMediaPausing: true
+        )
+        let controller = makeTestDictationController(
+            hotkey: ConfirmingHotkey(),
+            mediaInterruption: ObservedMediaService(inner: service, events: events),
+            coordinator: MediaReleaseCoordinator(events: events)
+        )
+        controller.pressToTalkStart()
+        controller.pressToTalkConfirmed()
+        let paused = await events.waitForCount("media.command.pause", 1)
+        controller.pressToTalkStop()
+        let transcribing = await events.waitForCount("transcription.start", 1)
+
+        // The player answers 100 ms into the quit.
+        let answer = Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            await acknowledgement.open()
+        }
+        await controller.teardownAndWait()
+        await answer.value
+        try #require(paused && transcribing, "\(events.names())")
+
+        #expect(driver.commands.filter { $0 == .pause }.count == 1)
+        #expect(driver.commands.filter { $0 == .play }.count == 1, "\(events.names())")
+    }
+
+    @Test("Quitting never plays an app that was not seen to stop, and does not wait for it past the limit")
+    func quitNeverPlaysAnUnconfirmedPause() async throws {
+        let events = MediaReleaseEventLog()
+        let driver = IgnoredPauseMediaDriver(events: events)
+        let service = MacMediaInterruptionService(
+            driver: driver,
+            verificationDelays: MacMediaInterruptionService.defaultVerificationDelays,
+            resumeVerificationDelays: productionResumeDelays,
+            sleep: { try? await Task.sleep(nanoseconds: $0) },
+            systemSupportsMediaPausing: true
+        )
+        let controller = makeTestDictationController(
+            hotkey: ConfirmingHotkey(),
+            mediaInterruption: ObservedMediaService(inner: service, events: events),
+            coordinator: MediaReleaseCoordinator(events: events)
+        )
+        controller.pressToTalkStart()
+        controller.pressToTalkConfirmed()
+        let paused = await events.waitForCount("media.command.pause", 1)
+        controller.pressToTalkStop()
+        let started = ContinuousClock.now
+        await controller.teardownAndWait()
+        try #require(paused)
+        #expect(driver.commands.allSatisfy { $0 == .pause })
+        #expect(ContinuousClock.now - started < .seconds(6))
+    }
+}
+
+/// Accepts every Pause and keeps playing, as an app that ignores the command does.
+@MainActor
+private final class IgnoredPauseMediaDriver: MediaInterruptionDriving {
+    private let events: MediaReleaseEventLog
+    private(set) var commands: [SemanticMediaCommand] = []
+
+    init(events: MediaReleaseEventLog) { self.events = events }
+
+    func snapshot() async -> MediaInterruptionSnapshot {
+        productionSnapshot([podcastsOutput], pausedApplications: [])
+    }
+
+    func sendPause(to destination: MediaPauseDestination) async -> MediaCommandDispatchResult {
+        send(.pause, to: destination.applicationBundleIdentifiers)
+    }
+
+    func sendPause(to destination: VerifiedMediaResumeDestination) async -> MediaCommandDispatchResult {
+        send(.pause, to: destination.applicationBundleIdentifiers)
+    }
+
+    func sendPlay(to destination: VerifiedMediaResumeDestination) async -> MediaCommandDispatchResult {
+        send(.play, to: destination.applicationBundleIdentifiers)
+    }
+
+    private func send(_ command: SemanticMediaCommand, to applications: [String]) -> MediaCommandDispatchResult {
+        commands.append(command)
+        events.append(command == .pause ? "media.command.pause" : "media.command.play")
+        return MediaCommandDispatchResult(acceptedApplicationBundleIdentifiers: applications)
+    }
+}

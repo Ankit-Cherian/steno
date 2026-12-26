@@ -243,45 +243,44 @@ struct GroveBreakUIFollowUpRenderingTests {
 
     static let islandCases: [GroveBreakUIRenderingTests.IslandCase] = {
         typealias Case = GroveBreakUIRenderingTests.IslandCase
-        let hour = OverlayState.listening(handsFree: true, elapsedSeconds: 3_599)
+        let long = OverlayState.listening(handsFree: true, elapsedSeconds: 1_799)
         return [
-            Case(name: "listening-last-second", state: hour),
-            Case(name: "transcribing-after-an-hour", state: hour, after: .transcribing),
-            Case(name: "inserted-long-app-typed", state: hour, after: .result(.inserted(appName: longApp, method: .typed), showsWords: false)),
-            Case(name: "inserted-long-app-card", state: hour, after: .result(.inserted(appName: longApp, method: .accessibility), showsWords: true),
+            Case(name: "listening-last-second", state: long),
+            Case(name: "transcribing-after-half-an-hour", state: long, after: .transcribing),
+            Case(name: "inserted-long-app-typed", state: long, after: .result(.inserted(appName: longApp, method: .typed), showsWords: false)),
+            Case(name: "inserted-long-app-card", state: long, after: .result(.inserted(appName: longApp, method: .accessibility), showsWords: true),
                  words: WindowSampleData.longEmail),
-            Case(name: "copied-app-changed", state: hour, after: .result(.copied(.appChanged), showsWords: true), words: WindowSampleData.unbreakableToken),
-            Case(name: "copied-secure-field", state: hour, after: .result(.copied(.secureField), showsWords: true), words: "سأتصل بك بعد الاجتماع"),
-            Case(name: "not-pasted", state: hour, after: .result(.notPasted, showsWords: true), words: WindowSampleData.zwjEmoji),
-            Case(name: "couldnt-insert", state: hour, after: .result(.failed(savedInHistory: true), showsWords: true), words: WindowSampleData.longEmail),
-            Case(name: "microphone-disconnected", state: hour, after: .result(.microphoneDisconnected(insertedPartial: true), showsWords: true)),
+            Case(name: "copied-app-changed", state: long, after: .result(.copied(.appChanged), showsWords: true), words: WindowSampleData.unbreakableToken),
+            Case(name: "copied-secure-field", state: long, after: .result(.copied(.secureField), showsWords: true), words: "سأتصل بك بعد الاجتماع"),
+            Case(name: "not-pasted", state: long, after: .result(.notPasted, showsWords: true), words: WindowSampleData.zwjEmoji),
+            Case(name: "couldnt-insert", state: long, after: .result(.failed(savedInHistory: true), showsWords: true), words: WindowSampleData.longEmail),
+            Case(name: "microphone-disconnected", state: long, after: .result(.microphoneDisconnected(insertedPartial: true), showsWords: true)),
             Case(name: "microphone-off", state: .listening(handsFree: false, elapsedSeconds: 0), after: .result(.microphoneAccessOff, showsWords: true)),
             Case(name: "shortcuts-unavailable", state: .listening(handsFree: false, elapsedSeconds: 0), after: .result(.shortcutsUnavailable, showsWords: true)),
             Case(name: "speech-model-missing", state: .listening(handsFree: false, elapsedSeconds: 0), after: .result(.speechModelMissing, showsWords: true)),
-            Case(name: "couldnt-transcribe", state: hour, after: .result(.transcriptionFailed, showsWords: true)),
-            Case(name: "failure-message", state: hour, after: .failure(message: "The audio device “Shure MV7+ Podcast Microphone (USB Audio Device)” stopped responding.")),
-            Case(name: "microphone-stopped-no-speech", state: hour, after: .failure(message: DictationController.microphoneStoppedWithoutSpeech)),
-            Case(name: "discarded-undo", state: hour, after: .discarded(undoUntil: Date().addingTimeInterval(60))),
-            Case(name: "still-finishing", state: hour, after: .busy(.stillFinishing)),
+            Case(name: "couldnt-transcribe", state: long, after: .result(.transcriptionFailed(recordingKept: true), showsWords: true)),
+            Case(name: "failure-message", state: long, after: .failure(message: "The audio device “Shure MV7+ Podcast Microphone (USB Audio Device)” stopped responding.")),
+            Case(name: "microphone-stopped-no-speech", state: long, after: .failure(message: DictationController.microphoneStoppedWithoutSpeech)),
+            Case(name: "discarded-undo", state: long, after: .discarded(undoUntil: Date().addingTimeInterval(60))),
+            Case(name: "still-finishing", state: long, after: .busy(.stillFinishing)),
             Case(name: "not-ready", state: .listening(handsFree: false, elapsedSeconds: 0), after: .busy(.modelLoading)),
         ]
     }()
 
-    @Test("The glass island's states with an hour on the clock, long apps and words, at both text sizes, inside the screen")
+    @Test("The glass island's states with half an hour on the clock, long apps and words, at both text sizes, inside the screen")
     func island() throws {
-        let looks: [(String, Bool, Bool, CGFloat, OverlayDisplayDescriptor, Bool)] = [
-            ("notch-light", false, false, 13, GroveOverlayRenderingTests.display, true),
-            ("capsule-dark", true, false, 13, GroveOverlayRenderingTests.display, false),
-            ("capsule-contrast", false, true, 13, GroveOverlayRenderingTests.display, false),
-            ("capsule-large-text-small", false, false, 20, GroveBreakUIRenderingTests.smallDisplay, false),
-            ("notch-large-text", true, false, 20, GroveOverlayRenderingTests.display, true),
+        let looks: [(String, Bool, Bool, CGFloat, OverlayDisplayDescriptor)] = [
+            ("light", false, false, 13, OverlayRenderingTests.display),
+            ("dark", true, false, 13, OverlayRenderingTests.display),
+            ("contrast", false, true, 13, OverlayRenderingTests.display),
+            ("large-text-small", false, false, 20, GroveBreakUIRenderingTests.smallDisplay),
+            ("large-text", true, false, 20, OverlayRenderingTests.display),
         ]
-        for (look, dark, contrast, bodySize, display, notch) in looks {
+        for (look, dark, contrast, bodySize, display) in looks {
             for item in Self.islandCases {
                 let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
                 presenter.hostedEvidencePrepareOffscreen()
-                presenter.hostedEvidenceSetPlacement(notch ? .notch(display: display, notch: display.notch!) : .capsule(display: display))
-                presenter.appearance = .grove
+                presenter.hostedEvidenceSetDisplay(display)
                 presenter.updateAppearance(NSAppearance(named: dark ? .darkAqua : .aqua))
                 presenter.setHostedAccessibilityPreferences(.init(reduceMotion: true, reduceTransparency: false,
                                                                   increaseContrast: contrast, preferredBodyPointSize: bodySize))
@@ -289,17 +288,18 @@ struct GroveBreakUIFollowUpRenderingTests {
                 presenter.setStopAction {}
                 presenter.onCopyResult = {}
                 presenter.onUndoDiscard = {}
+                presenter.onTryAgain = {}
                 presenter.onOpenSettings = { _ in }
                 presenter.show(state: item.state, insertedWords: nil)
                 if let after = item.after { presenter.show(state: after, insertedWords: item.words) }
                 let label = "\(item.name)/\(look)"
-                let layout = presenter.hostedEvidenceGroveLayout()
-                let island = try #require(presenter.hostedEvidenceCapsuleFrame(), "\(label)")
-                #expect(island.minX >= 0 && island.maxX <= layout.panelSize.width, "\(label): \(island) in \(layout.panelSize)")
-                #expect(display.frame.contains(layout.panelFrame), "\(label): \(layout.panelFrame)")
+                let layout = presenter.hostedEvidenceLayout()
+                let pieces = layout.frames.values.reduce(layout.pool) { $0.union($1) }
+                #expect(CGRect(origin: .zero, size: layout.panelSize).contains(pieces), "\(label): \(pieces) in \(layout.panelSize)")
                 let backdrop = dark ? NSColor(white: 0.12, alpha: 1) : NSColor(white: 0.9, alpha: 1)
                 let data = try #require(presenter.hostedEvidenceRenderCurrentPNG(backdrop: backdrop, scale: 2))
                 try data.write(to: GroveBreakUIRenderingTests.directory("island-states").appendingPathComponent("\(item.name)-\(look).png"))
+                expectPiecesOnScreen(presenter, display, label)
                 presenter.hide()
             }
         }

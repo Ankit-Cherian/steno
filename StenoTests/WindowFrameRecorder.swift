@@ -101,6 +101,13 @@ final class WindowFrameRecorder: @unchecked Sendable {
         return Recording(start: startTime, frames: frames, marks: marks)
     }
 
+    /// How many pictures were taken after `time`.
+    func pictures(after time: CFTimeInterval) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return frames.count { $0.time > time }
+    }
+
     /// Whether a mark containing any of `texts` has been added. Safe from any thread.
     func hasMark(containing texts: [String]) -> Bool {
         lock.lock()
@@ -164,7 +171,7 @@ final class WindowFrameRecorder: @unchecked Sendable {
     /// Whether the window server is drawing windows of this process and handing their pixels
     /// back: false while the displays sleep, when a capture comes back blank after a second.
     @MainActor
-    static let canCaptureWindows: Bool = {
+    static let canCaptureWindows: Bool = { @MainActor in
         guard createImage != nil else { return false }
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -176,13 +183,16 @@ final class WindowFrameRecorder: @unchecked Sendable {
         panel.orderFrontRegardless()
         defer { panel.orderOut(nil) }
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-        let started = CACurrentMediaTime()
-        guard let image = capture(CGWindowID(panel.windowNumber)).image,
-              let pixel = NSBitmapImageRep(cgImage: image).colorAt(x: image.width / 2, y: image.height / 2)?.usingColorSpace(.sRGB)
-        else { return false }
-        // Red, give or take the display's colour space; a sleeping display gives transparent black.
-        return CACurrentMediaTime() - started < 0.5 && pixel.redComponent > 0.7 && pixel.greenComponent < 0.5
-            && pixel.blueComponent < 0.5
+        // The first picture of a process can be slow on a busy Mac. One that sleeps is slow every time.
+        return (0..<5).contains { _ in
+            let started = CACurrentMediaTime()
+            guard let image = capture(CGWindowID(panel.windowNumber)).image,
+                  let pixel = NSBitmapImageRep(cgImage: image).colorAt(x: image.width / 2, y: image.height / 2)?.usingColorSpace(.sRGB)
+            else { return false }
+            // Red, give or take the display's colour space; a sleeping display gives transparent black.
+            return CACurrentMediaTime() - started < 0.5 && pixel.redComponent > 0.7 && pixel.greenComponent < 0.5
+                && pixel.blueComponent < 0.5
+        }
     }()
 }
 
@@ -377,6 +387,26 @@ extension WindowFrameRecorder.Frame {
 }
 
 extension WindowFrameRecorder.Frame {
+    /// The on-screen alpha of the pixel at `point` (window points, origin at the top left): the
+    /// window's alpha times the picture's.
+    func alpha(at point: CGPoint) -> Double {
+        guard isOnscreen, alpha > 0, let image else { return 0 }
+        let scale = bounds.width > 0 ? CGFloat(image.width) / bounds.width : 1
+        let x = Int(point.x * scale), y = Int(point.y * scale)
+        guard x >= 0, y >= 0, x < image.width, y < image.height, let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1))
+        else { return 0 }
+        var rgba = [UInt8](repeating: 0, count: 4)
+        let drawn = rgba.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        return drawn ? alpha * Double(rgba[3]) / 255 : 0
+    }
+
     /// How opaque the window's most opaque pixel is on screen: the window's alpha times the
     /// largest alpha in its picture. A window can stay opaque while its content fades.
     var opacity: Double {

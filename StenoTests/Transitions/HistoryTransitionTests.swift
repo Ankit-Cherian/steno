@@ -131,7 +131,7 @@ struct HistoryTransitionTests {
         #expect(legend() == nil, "Before cleanup stayed open for another dictation")
     }
 
-    @Test("Typing a search filters the list as each letter lands, and clearing it brings every dictation back")
+    @Test("Search previews a match and returns to the chosen dictation until another row is picked")
     func searchFiltersLiveAndClears() async throws {
         let entries = [F.entry(WindowSampleData.latestText), F.entry(WindowSampleData.groceries, minutesAgo: 2),
                        F.entry(WindowSampleData.booking, minutesAgo: 4)]
@@ -139,11 +139,12 @@ struct HistoryTransitionTests {
         let query = SearchBox()
         let host = TransitionHost(controller: controller) {
             GroveRenderHarness.window(.history, controller: controller) {
-                SearchingHistory(box: query, selected: entries[0].id)
+                SearchingHistory(box: query, selected: entries[2].id)
             }
         }
         defer { host.close() }
-        await host.settle { rowNames(host).count == 3 }
+        let booking = GroveFlowText.displayText(WindowSampleData.booking)
+        try #require(await host.settle { rowNames(host).count == 3 && readerText(host) == booking })
 
         try await host.type("tom", into: "Search dictations")
         #expect(query.text == "tom")
@@ -152,16 +153,28 @@ struct HistoryTransitionTests {
         #expect(host.node { $0.text.contains("1 dictation matches") } != nil)
         // The reader follows: the dictation it showed is no longer listed.
         #expect(await host.settle { readerText(host) == GroveFlowText.displayText(WindowSampleData.groceries) })
+        #expect(host.node(identifier: "history.row.\(entries[1].id.uuidString)")?.isSelected == true)
         #expect(host.transcriptViews().first?.signature?.marks.highlights.isEmpty == false, "the match is not marked")
+
+        try await host.press("Clear search")
+        #expect(await host.settle { readerText(host) == booking })
 
         try await host.type("xyz", into: "Search dictations")
         #expect(await host.settle { rowNames(host).isEmpty })
-        #expect(host.node(named: "Clear Search") != nil)
+        #expect(host.nodes().filter { $0.name.lowercased() == "clear search" }.count == 1)
+        #expect(host.transcriptViews().isEmpty)
 
         try await host.press("Clear search")
         #expect(query.text.isEmpty)
         #expect(await host.settle { rowNames(host).count == 3 }, "rows: \(rowNames(host))")
         #expect(host.transcriptViews().first?.signature?.marks.highlights.isEmpty == true, "an old match is still marked")
+        #expect(readerText(host) == booking)
+        #expect(host.node(identifier: "history.row.\(entries[2].id.uuidString)")?.isSelected == true)
+
+        try await host.type("tom", into: "Search dictations")
+        try await host.pressRow(containing: "Pick up tomatoes", in: "Dictations")
+        try await host.press("Clear search")
+        #expect(await host.settle { readerText(host) == GroveFlowText.displayText(WindowSampleData.groceries) })
     }
 
     @Test("The filter menu narrows the list, shows its name, and All brings everything back")
@@ -174,15 +187,16 @@ struct HistoryTransitionTests {
         defer { host.close() }
         await host.settle { rowNames(host).count == 3 }
 
-        try await host.choose(menuItem: HistoryFilter.notInserted.menuTitle)
+        try await host.choose(menuItem: HistoryFilter.needsReview.menuTitle)
         #expect(await host.settle { rowNames(host).count == 1 }, "rows: \(rowNames(host))")
         #expect(rowNames(host).first?.hasPrefix("Book a table") == true)
         #expect(await host.settle { readerText(host) == GroveFlowText.displayText(failed.cleanText) })
-        #expect(host.node(identifier: "history.filter")?.value == HistoryFilter.notInserted.menuTitle)
+        #expect(host.node(identifier: "history.filter")?.value == HistoryFilter.needsReview.menuTitle)
 
         try await host.choose(menuItem: HistoryFilter.all.menuTitle)
         #expect(await host.settle { rowNames(host).count == 3 }, "rows: \(rowNames(host))")
         #expect(await host.settle { host.node(identifier: "history.filter") == nil }, "the filter's name stayed after All")
+        #expect(readerText(host) == GroveFlowText.displayText(inserted.cleanText))
     }
 
     // MARK: Actions that change History
@@ -256,33 +270,32 @@ struct HistoryTransitionTests {
     @Test("Fixing “the” from the list for future dictations asks about the common word, and confirming fixes it")
     func commonWordFromTheList() async throws {
         let first = F.entry("Send the plan to the team today.")
-        let session = try await WindowDictation.make(entries: [first, F.entry("Please send the report to Kubernetes before lunch.", minutesAgo: 2)])
-        defer { Task { await session.close() } }
-        let feedback = GroveFeedback()
-        feedback.announce = { _ in }
-        let host = host(session.controller, feedback: feedback, selected: first.id)
-        defer { host.close() }
-        let isWordMenu: (NSPopUpButton) -> Bool = { $0.window != nil && !($0.window is TransitionWindow) }
-        let field = { host.views(NSTextField.self).first { $0.placeholderString == "Correct spelling" && $0.window != nil } }
-        await host.settle { readerText(host) != nil }
-        host.window.makeKey()
-        await host.keyPress(14, characters: "e", modifiers: .command)
-        #expect(await host.settle { host.node(named: "Choose from a List…") != nil }, "⌘E did not show the hint: \(host.names())")
-        try await host.press("Choose from a List…")
-        #expect(await host.settle { host.views(NSPopUpButton.self).contains(where: isWordMenu) }, "no list of words")
-        try await host.choose(menuItem: "the (1st)", in: isWordMenu)
-        #expect(await host.settle { field()?.stringValue == "the" }, "the field says \(field()?.stringValue ?? "nothing")")
-        // Typing first makes the field the one being edited, so it can be emptied.
-        try await host.type("a", into: "Correct spelling")
-        try await host.clearField()
-        try await host.type("a", into: "Correct spelling")
-        try await host.press("This and future dictations")
-        await host.keyPress(36, characters: "\r")
-        #expect(await host.settle { feedback.dialog != nil }, "no question about the common word")
-        #expect(feedback.dialog?.title == "\u{201C}the\u{201D} is a common word. Fix it in this and future dictations?")
-        feedback.resolveDialog(confirmed: true)
-        #expect(await host.settle { readerText(host)?.contains("Send a plan") == true }, "after confirming, the reader says \(readerText(host) ?? "nothing")")
-        #expect(session.controller.preferences.lexiconEntries.contains(LexiconEntry(term: "the", preferred: "a", scope: .global)))
+        try await withDictation(entries: [first, F.entry("Please send the report to Kubernetes before lunch.", minutesAgo: 2)]) { session, _ in
+            let feedback = GroveFeedback()
+            feedback.announce = { _ in }
+            let host = host(session.controller, feedback: feedback, selected: first.id)
+            defer { host.close() }
+            let field = { host.views(NSTextField.self).first { $0.placeholderString == "Correct spelling" && $0.window != nil } }
+            await host.settle { readerText(host) != nil }
+            host.window.makeKey()
+            await host.keyPress(14, characters: "e", modifiers: .command)
+            #expect(await host.settle { host.node(named: "Choose from a List…") != nil }, "⌘E did not show the hint: \(host.names())")
+            try await host.press("Choose from a List…")
+            #expect(await host.settle { !host.menus(named: "Word").isEmpty }, "no list of words")
+            try await host.choose(menuItem: "the (1st)", in: "Word")
+            #expect(await host.settle { field()?.stringValue == "the" }, "the field says \(field()?.stringValue ?? "nothing")")
+            // Typing first makes the field the one being edited, so it can be emptied.
+            try await host.type("a", into: "Correct spelling")
+            try await host.clearField()
+            try await host.type("a", into: "Correct spelling")
+            try await host.press("This and future dictations")
+            await host.keyPress(36, characters: "\r")
+            #expect(await host.settle { feedback.dialog != nil }, "no question about the common word")
+            #expect(feedback.dialog?.title == "\u{201C}the\u{201D} is a common word. Fix it in this and future dictations?")
+            feedback.resolveDialog(confirmed: true)
+            #expect(await host.settle { readerText(host)?.contains("Send a plan") == true }, "after confirming, the reader says \(readerText(host) ?? "nothing")")
+            #expect(session.controller.preferences.lexiconEntries.contains(LexiconEntry(term: "the", preferred: "a", scope: .global)))
+        }
     }
 }
 

@@ -1,43 +1,64 @@
 import AppKit
 import Foundation
+import Testing
 @testable import Steno
 @testable import StenoKit
 
-/// A real controller with its own History and an offscreen overlay, whose speech runtime can be
-/// absent (`coordinator: nil`, as right after launch or during a runtime rebuild).
+/// Real window controls with temporary History, an offscreen overlay and no system clipboard.
 @MainActor
-struct WindowWithOptionalRuntime {
+struct WindowDictation {
     let controller: DictationController
     let hotkey: TransitionHotkey
     let history: HistoryStore
+    let clipboard: MemoryClipboardService
     let overlay: WaveformOverlayPresenter
     let directory: URL
+}
 
-    static func make(coordinator: (any DictationSessionCoordinating)?, entries: [TranscriptEntry] = []) async throws -> WindowWithOptionalRuntime {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("StenoWindowOptionalRuntime-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+/// The scripted coordinator and the window must use the same History.
+@MainActor
+struct WindowTestHistory {
+    let directory: URL
+    let store: HistoryStore
+
+    init() {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("StenoWindowDictation-\(UUID().uuidString)")
+        store = HistoryStore(storageURL: directory.appendingPathComponent("history.json"))
+    }
+
+    func withWindow(
+        coordinator: (any DictationSessionCoordinating)?,
+        entries: [TranscriptEntry] = [],
+        _ test: (WindowDictation) async throws -> Void
+    ) async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer {
+            do { try FileManager.default.removeItem(at: directory) }
+            catch { Issue.record("Failed to remove temporary History: \(error)") }
+        }
+        for entry in entries.reversed() { try await store.append(entry: entry) }
         let clipboard = MemoryClipboardService()
-        let history = HistoryStore(storageURL: directory.appendingPathComponent("history.json"))
-        for entry in entries.reversed() { try await history.append(entry: entry) }
         let overlay = WaveformOverlayPresenter(observeAccessibilityChanges: false)
         overlay.hostedEvidencePrepareOffscreen()
         let hotkey = TransitionHotkey()
         let permissions = PermissionStatusSnapshot(microphone: .granted, accessibility: .granted, inputMonitoring: .granted)
         let controller = makeTestDictationController(
-            hotkey: hotkey, overlay: overlay, coordinator: coordinator, historyStore: history,
-            legacyHistoryURL: directory.appendingPathComponent("legacy.json"), clipboardService: clipboard,
+            hotkey: hotkey, overlay: overlay, coordinator: coordinator, historyStore: store,
+            testDirectory: directory, clipboardService: clipboard,
             permissionStatusReader: { permissions })
         controller.microphoneAccessProvider = { permissions.microphone }
         controller.microphonePermissionStatus = permissions.microphone
         controller.accessibilityPermissionStatus = permissions.accessibility
         controller.inputMonitoringPermissionStatus = permissions.inputMonitoring
         await controller.refreshHistory()
-        return WindowWithOptionalRuntime(controller: controller, hotkey: hotkey, history: history, overlay: overlay, directory: directory)
-    }
-
-    func close() async {
+        let window = WindowDictation(controller: controller, hotkey: hotkey, history: store,
+                                     clipboard: clipboard, overlay: overlay, directory: directory)
+        do {
+            try await test(window)
+        } catch {
+            await controller.teardownAndWait()
+            throw error
+        }
         await controller.teardownAndWait()
-        overlay.hide()
-        try? FileManager.default.removeItem(at: directory)
     }
 }

@@ -34,10 +34,10 @@ struct GroveRulesTests {
     @Test("Chips say why a dictation was copied")
     func chips() {
         #expect(GroveRules.chips(for: entry(9, 0)).isEmpty)
-        #expect(GroveRules.chips(for: entry(9, 0, status: .failed)).map(\.text) == ["Not inserted · Saved in History"])
+        #expect(GroveRules.chips(for: entry(9, 0, status: .failed)).map(\.text) == ["Not inserted"])
         #expect(GroveRules.chips(for: entry(9, 0, status: .copiedOnly)).map(\.text) == ["Copied"])
-        #expect(GroveRules.copyReasonText("appChanged") == "App changed")
-        #expect(GroveRules.copyReasonText("secureField") == "Password field")
+        #expect(CopyReason.appChanged.detail == "App changed")
+        #expect(CopyReason.secureField.detail == "Password field")
     }
 }
 

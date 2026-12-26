@@ -73,7 +73,8 @@ struct WorstCaseTransitionTests {
 
     @Test("The arrow keys walk 1,000 dictations without losing the selection, and the reader keeps up")
     func walkAThousand() async throws {
-        let entries = Self.entries
+        // In the order the list shows them.
+        let entries = Self.entries.newestFirst()
         let host = history(F.sampleController(entries), query: SearchBox())
         defer { host.close() }
         await host.settle { host.transcriptViews().first != nil }

@@ -69,7 +69,7 @@ struct MediaSettingsAvailabilityTests {
         for supported in [true, false] {
             for appearance in [ColorScheme.light, .dark] {
                 let storage = PreferencesBox(AppPreferences.default)
-                let view = GroveSettingsContent(accent: storage.value.appearance.accent) {
+                let view = GroveSettingsContent(color: storage.value.appearance.color) {
                     MediaSettingsSection(
                         preferences: storage.binding,
                         isMediaPausingSupported: supported

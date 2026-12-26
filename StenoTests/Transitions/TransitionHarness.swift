@@ -47,7 +47,7 @@ final class TransitionHost {
     init<Content: View>(size: CGSize = GroveRenderHarness.windowSize, controller: DictationController?,
                         knobs: TransitionKnobs = TransitionKnobs(), @ViewBuilder content: () -> Content) {
         AppFontRegistry.registerIfNeeded()
-        Self.enableAccessibilityTree()
+        PerfTourDriver.enableAccessibility()
         self.knobs = knobs
         self.controller = controller
         knobs.size = size
@@ -116,14 +116,6 @@ final class TransitionHost {
     }
 
     // MARK: Accessibility
-
-    /// SwiftUI builds its accessibility tree only once an assistive client has asked for it.
-    /// This sets the attributes such a client sets on the app, so the tree is there to walk.
-    static func enableAccessibilityTree() {
-        for name in ["AXEnhancedUserInterface", "AXManualAccessibility"] {
-            NSApp.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: name))
-        }
-    }
 
     /// One element of the window's accessibility tree, as VoiceOver reads it. SwiftUI's own
     /// elements answer the NSAccessibility methods without declaring the protocol, so they are
@@ -218,30 +210,50 @@ final class TransitionHost {
         }
     }
 
-    /// Runs `body` with Full Keyboard Access on, as AppKit sees it, then puts the setting back
-    /// before anything else runs: AppKit controls take the first responder only with it on.
-    /// `body` must not suspend.
-    static func withFullKeyboardAccess(_ body: () -> Void) {
-        let method = class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.isFullKeyboardAccessEnabled))!
-        let on: @convention(block) (AnyObject) -> Bool = { _ in true }
-        let original = method_setImplementation(method, imp_implementationWithBlock(on))
-        defer { method_setImplementation(method, original) }
+    /// Offscreen windows cannot become the user's key window. Supply the missing AppKit
+    /// state for one synchronous event in the test process, then restore it before yielding.
+    private func withApplicationGetter(_ selector: Selector, _ implementation: IMP, perform body: () -> Void) {
+        let method = class_getInstanceMethod(NSApplication.self, selector)!
+        let original = method_setImplementation(method, implementation)
+        defer {
+            method_setImplementation(method, original)
+            imp_removeBlock(implementation)
+        }
         body()
     }
 
-    /// Moves the keyboard focus to `node`, as Tab does with Full Keyboard Access on. A SwiftUI
-    /// control takes it from VoiceOver's focus; an AppKit control that does not, a SwiftUI menu's
-    /// button among them, is made the first responder, which is what Tab does to it.
-    func moveKeyboardFocus(to node: Node) {
-        Self.withFullKeyboardAccess { node.focus() }
-        guard window.firstResponder === window else { return }
+    var keyViews: [NSView] {
+        views(NSView.self).filter { $0.window === window && NSStringFromClass(Swift.type(of: $0)).contains("KeyViewProxy") }
+    }
+
+    /// SwiftUI still builds a key view for a button when system keyboard navigation is off,
+    /// but in that mode its accessibility element refuses a request to take focus.
+    func keyView(for node: Node) -> NSView? {
         let target = node.screenFrame
-        let control = views(NSControl.self).first { view in
-            guard view.window === window else { return false }
+        return keyViews.first { view in
             let frame = window.convertToScreen(view.convert(view.bounds, to: nil))
-            return frame.intersection(target).width * frame.intersection(target).height > 0.5 * frame.width * frame.height
+            return abs(frame.midX - target.midX) < 1 && abs(frame.midY - target.midY) < 1
         }
-        if let control { Self.withFullKeyboardAccess { _ = window.makeFirstResponder(control) } }
+    }
+
+    func moveKeyboardFocus(to node: Node) {
+        window.recalculateKeyViewLoop()
+        if !node.isFocusTarget, let view = keyView(for: node) {
+            #expect(window.makeFirstResponder(view))
+            return
+        }
+        let on: @convention(block) (AnyObject) -> Bool = { _ in true }
+        withApplicationGetter(#selector(getter: NSApplication.isFullKeyboardAccessEnabled), imp_implementationWithBlock(on)) {
+            node.focus()
+            guard window.firstResponder === window else { return }
+            let target = node.screenFrame
+            let control = views(NSControl.self).first { view in
+                guard view.window === window else { return false }
+                let frame = window.convertToScreen(view.convert(view.bounds, to: nil))
+                return frame.intersection(target).width * frame.intersection(target).height > 0.5 * frame.width * frame.height
+            }
+            if let control { _ = window.makeFirstResponder(control) }
+        }
     }
 
     /// The share of the drawing around `node`, 5 pt either side, that changes when the keyboard
@@ -353,37 +365,50 @@ final class TransitionHost {
         (quill.layer?.sublayers?.first?.sublayers?.first as? CAGradientLayer)?.colors as? [CGColor] ?? []
     }
 
-    /// The dictation text views, longest text first.
+    /// The dictation text views on screen, longest text first. A lazy list keeps the view of a row
+    /// that changed, hidden, to use again.
     func transcriptViews() -> [TranscriptNSTextView] {
-        views(TranscriptNSTextView.self).sorted { ($0.textStorage?.length ?? 0) > ($1.textStorage?.length ?? 0) }
+        views(TranscriptNSTextView.self).filter { !$0.isHiddenOrHasHiddenAncestor }.sorted { ($0.textStorage?.length ?? 0) > ($1.textStorage?.length ?? 0) }
     }
 
-    /// Picks `title` from the pull-down menu whose button is found by `matching`, as choosing
-    /// the item with the mouse does, without running the menu's modal tracking. SwiftUI fills
-    /// a menu as it opens, so each candidate is asked to fill itself first.
-    func choose(menuItem title: String, in matching: (NSPopUpButton) -> Bool = { _ in true },
+    func menus(named name: String) -> [Node] {
+        nodes(named: name).filter { $0.role == "AXPopUpButton" || $0.role == "AXMenuButton" }
+    }
+
+    /// A SwiftUI picker can expose only an accessibility button. Open it the same way
+    /// VoiceOver does, then select an enabled item from the menu AppKit actually presented.
+    func choose(menuItem title: String, in name: String = "History options",
                 sourceLocation: SourceLocation = #_sourceLocation) async throws {
-        for button in views(NSPopUpButton.self).filter(matching) {
-            guard let menu = button.menu else { continue }
-            // A SwiftUI menu builds its items when the cell says it is about to show them.
-            let willShow = NSSelectorFromString("popUpButtonCell:willShowMenu:")
-            if let cell = button.cell, let delegate = cell.value(forKey: "delegate") as? NSObject, delegate.responds(to: willShow) {
-                delegate.perform(willShow, with: cell, with: menu)
-            }
-            menu.delegate?.menuNeedsUpdate?(menu)
-            menu.delegate?.menuWillOpen?(menu)
-            menu.update()
-            let index = menu.indexOfItem(withTitle: title)
-            guard index >= 0 else {
-                menu.delegate?.menuDidClose?(menu)
-                continue
-            }
-            menu.performActionForItem(at: index)
-            menu.delegate?.menuDidClose?(menu)
-            await settle()
-            return
+        let button = try #require(menus(named: name).first, "No menu named “\(name)”", sourceLocation: sourceLocation)
+        let selection = MenuSelection()
+        let center = NotificationCenter.default
+        center.addObserver(selection, selector: #selector(MenuSelection.open(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
+        center.addObserver(selection, selector: #selector(MenuSelection.close(_:)), name: NSMenu.didEndTrackingNotification, object: nil)
+        defer { center.removeObserver(selection) }
+        // AppKit menu cells can return false while opening. Watch the menu itself.
+        _ = button.press()
+        try #require(await settle { selection.closed }, "“\(name)” did not open and close", sourceLocation: sourceLocation)
+        let menu = try #require(selection.menu, sourceLocation: sourceLocation)
+        let index = try #require(menu.items.firstIndex { $0.title == title && $0.isEnabled },
+                                 "No enabled “\(title)” in “\(name)”: \(menu.items.map(\.title))", sourceLocation: sourceLocation)
+        menu.performActionForItem(at: index)
+        await settle()
+    }
+
+    @MainActor
+    private final class MenuSelection: NSObject {
+        var menu: NSMenu?
+        var closed = false
+
+        @objc func open(_ notification: Notification) {
+            guard let opened = notification.object as? NSMenu, opened !== NSApp.mainMenu else { return }
+            menu = opened
+            opened.perform(#selector(NSMenu.cancelTrackingWithoutAnimation), with: nil, afterDelay: 0, inModes: [.eventTracking])
         }
-        Issue.record("No menu with “\(title)”", sourceLocation: sourceLocation)
+
+        @objc func close(_ notification: Notification) {
+            if let menu, notification.object as? NSMenu === menu { closed = true }
+        }
     }
 
     /// Selects `label` in the segmented control that holds it.
@@ -450,7 +475,12 @@ final class TransitionHost {
         guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
                                            windowNumber: target.windowNumber, context: nil, characters: characters,
                                            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode) else { return }
-        if !target.performKeyEquivalent(with: event) { target.sendEvent(event) }
+        if !target.performKeyEquivalent(with: event) {
+            let keyWindow: @convention(block) (AnyObject) -> NSWindow? = { _ in target }
+            withApplicationGetter(#selector(getter: NSApplication.keyWindow), imp_implementationWithBlock(keyWindow)) {
+                target.sendEvent(event)
+            }
+        }
         await settle()
     }
 
@@ -614,6 +644,18 @@ enum TransitionFixtures {
                                     rawText: raw ?? text, cleanText: text, durationMS: 12_000, audioURL: nil, insertionStatus: status)
         entry.originalCleanText = original
         return entry
+    }
+
+    /// Today's `entries` for a test that adds a newer one. Before noon they move closer together,
+    /// so all of them are earlier than now. From noon on nothing moves.
+    static func beforeNow(_ entries: [TranscriptEntry]) -> [TranscriptEntry] {
+        let now = Date(), midnight = Calendar.current.startOfDay(for: now)
+        let scale = min(1, now.timeIntervalSince(midnight) / (12 * 60 * 60))
+        return entries.map { entry in
+            var moved = entry
+            moved.createdAt = midnight.addingTimeInterval(entry.createdAt.timeIntervalSince(midnight) * scale)
+            return moved
+        }
     }
 
     /// The isolated sample controller of the render tests, with `entries` as its History.

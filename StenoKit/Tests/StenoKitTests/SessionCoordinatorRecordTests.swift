@@ -137,7 +137,7 @@ struct SessionCoordinatorRecordTests {
         #expect(record.cleanupChanges == [CleanupChangeRecord(kind: "replaced", before: "um", after: "Um")])
         #expect(record.schemaVersion == 1)
         #expect(record.attemptID == sessionID)
-        #expect(record.outcome == "inserted")
+        #expect(record.outcome == "sent")
         #expect(record.copyReason == nil)
         // Stop to insertion finished covers transcription and insertion.
         #expect((record.endToEndMS ?? 0) >= 100)
@@ -149,9 +149,29 @@ struct SessionCoordinatorRecordTests {
         #expect(entry.fixes == nil)
     }
 
+    @Test("After Undo, the time to the text does not count the wait before Undo")
+    func undoneDictationTime() async throws {
+        let accessibility = FakeAccessibilityClient()
+        let service = makeProductionInsertionService(
+            clipboard: FakePasteboard(), keys: FakeKeyPoster(), activator: FakeApplicationActivator(), accessibility: accessibility
+        )
+        let harness = try makeProductionCoordinator(
+            recognizedText: "meet at noon", insertionService: service, accessibility: accessibility
+        )
+        let session = try await harness.coordinator.startPressToTalk(appContext: productionPathContext, options: SessionStartOptions())
+        try await harness.coordinator.endPressToTalkCapture(sessionID: session)
+        try await Task.sleep(for: .milliseconds(1_500))
+        await harness.coordinator.restoreDiscardedRecording(sessionID: session)
+        let started = ContinuousClock.now
+        _ = try await harness.coordinator.completePressToTalk(sessionID: session)
+        let took = ContinuousClock.now - started
+        let saved = try #require(await harness.historyStore.recent(limit: 1).first?.record?.endToEndMS)
+        #expect(Duration.milliseconds(saved) <= took + .milliseconds(5), "\(saved) ms, though it took \(took)")
+    }
+
     @Test("A copied dictation and a pasted one are told apart")
     func copiedAndPastedMethods() {
-        #expect(DictationRecord.outcomeName(for: InsertResult(status: .inserted, method: .direct, insertedText: "x")) == "inserted")
+        #expect(DictationRecord.outcomeName(for: InsertResult(status: .inserted, method: .direct, insertedText: "x")) == "sent")
         #expect(DictationRecord.outcomeName(for: InsertResult(status: .inserted, method: .clipboardPaste, insertedText: "x")) == "pasted")
         #expect(DictationRecord.outcomeName(for: InsertResult(status: .copiedOnly, method: .clipboardPaste, insertedText: "x", pasteAttempted: true)) == "pasted")
         #expect(DictationRecord.outcomeName(for: InsertResult(status: .copiedOnly, method: .clipboardPaste, insertedText: "x")) == "copied")

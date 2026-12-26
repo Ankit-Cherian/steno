@@ -1,6 +1,7 @@
 #if os(macOS)
 import CoreAudio
 import Foundation
+import os
 import Testing
 @testable import StenoKit
 
@@ -110,6 +111,28 @@ func recorderStoppingOnItsOwnKeepsAudio() async throws {
     #expect(interruption.deviceName == "USB Desk Mic")
     #expect(interruption.message.contains("microphone “USB Desk Mic” stopped"))
     #expect(await fixture.service.takeCaptureInterruption(sessionID: sessionID) == nil)
+}
+
+@MainActor
+@Test("An encoding error partway keeps the words already recorded; one with nothing recorded is an error", arguments: [true, false])
+func encodingErrorKeepsWhatWasRecorded(hasAudio: Bool) async throws {
+    let fixture = CaptureServiceFixture(deviceName: "USB Desk Mic")
+    let sessionID = SessionID()
+    try await fixture.service.beginCapture(sessionID: sessionID)
+    let recorder = try #require(fixture.recorders.last)
+    recorder.pcmByteCount = hasAudio ? 16_000 * 2 : 0
+    fixture.uptime += 1
+    fixture.service.recorderEncodingFailed(recorder, details: "Disk full")
+
+    guard hasAudio else {
+        await #expect(throws: MacAudioCaptureError.self) { try await fixture.service.endCapture(sessionID: sessionID) }
+        #expect(!FileManager.default.fileExists(atPath: recorder.url.path))
+        return
+    }
+    let url = try await fixture.service.endCapture(sessionID: sessionID)
+    defer { try? FileManager.default.removeItem(at: url) }
+    #expect(try Data(contentsOf: url).count == 44 + 16_000 * 2)
+    #expect(await fixture.service.takeCaptureInterruption(sessionID: sessionID)?.reason == .recorderStopped)
 }
 
 @MainActor
@@ -401,6 +424,113 @@ func finishedRecordingReportsChosenMicrophone() async throws {
     #expect(await fixture.service.takeInputDeviceName(sessionID: fallback) == "MacBook Pro Microphone")
 }
 
+// MARK: - A microphone macOS is slow to turn on
+
+/// Blocks the thread that turns the microphone on, as macOS does while it checks permission.
+private final class SlowMicrophone: Sendable {
+    private let answer = DispatchSemaphore(value: 0)
+    private let state = OSAllocatedUnfairLock(initialState: (asked: false, answeredInTime: false))
+
+    var wasAsked: Bool { state.withLock { $0.asked } }
+    var answeredInTime: Bool { state.withLock { $0.answeredInTime } }
+
+    func waitForAnswer() {
+        state.withLock { $0.asked = true }
+        // Reached only by a start that holds the main thread, which then can't answer. Other tests
+        // can keep the main thread busy for seconds, so a short limit would blame the start for them.
+        let inTime = answer.wait(timeout: .now() + 60) == .success
+        state.withLock { $0.answeredInTime = inTime }
+    }
+
+    func turnOn() { answer.signal() }
+}
+
+@MainActor
+private func microphoneEventually(_ condition: () async -> Bool) async -> Bool {
+    for _ in 0..<1_500 {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(2))
+    }
+    return false
+}
+
+@MainActor
+@Suite("A microphone macOS is slow to turn on")
+struct SlowMicrophoneTests {
+    @Test("The main thread keeps running while the microphone turns on, and the recording then works",
+          arguments: [nil, "usb"] as [String?])
+    func mainThreadKeepsRunning(chosen: String?) async throws {
+        let fixture = CaptureServiceFixture(deviceName: nil)
+        let microphone = SlowMicrophone()
+        fixture.macOS = microphone
+        fixture.connectedDevices = ["usb": 7]
+        fixture.service.preferredInputDeviceID = chosen
+        let sessionID = SessionID()
+        let begin = Task { try await fixture.service.beginCapture(sessionID: sessionID) }
+        try #require(await microphoneEventually { microphone.wasAsked })
+        // This runs on the main thread, while the start is still blocked.
+        #expect(await fixture.service.canonicalCaptureURL(sessionID: sessionID) == nil)
+        microphone.turnOn()
+        try await begin.value
+        #expect(microphone.answeredInTime, "the start held the main thread until it gave up")
+        #expect(await fixture.service.canonicalCaptureURL(sessionID: sessionID) != nil)
+        await fixture.service.cancelCapture(sessionID: sessionID)
+    }
+
+    @Test("A start that is given up refuses new ones, opens no second recorder, and cleans up when macOS answers",
+          arguments: [false, true])
+    func stuckStart(byQuitting: Bool) async throws {
+        let fixture = CaptureServiceFixture(deviceName: nil)
+        let microphone = SlowMicrophone()
+        fixture.macOS = microphone
+        fixture.connectedDevices = ["usb": 7]
+        fixture.service.preferredInputDeviceID = "usb"
+        let begin = Task { try await fixture.service.beginCapture(sessionID: SessionID()) }
+        try #require(await microphoneEventually { microphone.wasAsked })
+        if byQuitting { fixture.service.stopWaitingForMicrophone() } else { fixture.limitIsOver.withLock { $0 = true } }
+        await #expect(throws: MacAudioCaptureError.microphoneNotResponding) { try await begin.value }
+        await #expect(throws: MacAudioCaptureError.microphoneNotResponding) {
+            try await fixture.service.beginCapture(sessionID: SessionID())
+        }
+        #expect(fixture.recorders.count == 1)
+
+        microphone.turnOn()
+        let stuck = try #require(fixture.recorders.first)
+        fixture.macOS = nil
+        fixture.limitIsOver.withLock { $0 = false }
+        let sessionID = SessionID()
+        #expect(await microphoneEventually { (try? await fixture.service.beginCapture(sessionID: sessionID)) != nil })
+        #expect(!stuck.isRecording, "the late microphone stayed on")
+        #expect(!FileManager.default.fileExists(atPath: stuck.url.path))
+        await fixture.service.cancelCapture(sessionID: sessionID)
+    }
+
+    @Test("A microphone that stops while it is turning on is a failed start; a chosen one falls back to the system input")
+    func stopsWhileTurningOn() async throws {
+        let fixture = CaptureServiceFixture(deviceName: nil)
+        fixture.stopsWhileTurningOn = true
+        await #expect(throws: MacAudioCaptureError.failedToStartRecording) {
+            try await fixture.service.beginCapture(sessionID: SessionID())
+        }
+
+        let microphone = SlowMicrophone()
+        fixture.stopsWhileTurningOn = false
+        fixture.macOS = microphone
+        fixture.connectedDevices = ["usb": 7]
+        fixture.failingDevices = [7]
+        fixture.service.preferredInputDeviceID = "usb"
+        let sessionID = SessionID()
+        let begin = Task { try await fixture.service.beginCapture(sessionID: sessionID) }
+        try #require(await microphoneEventually { microphone.wasAsked })
+        fixture.macOS = nil
+        microphone.turnOn()
+        try await begin.value
+        #expect(fixture.recorderDevices == [nil, 7, nil])
+        #expect(fixture.service.lastInputSelection == .missing(id: "usb"))
+        await fixture.service.cancelCapture(sessionID: sessionID)
+    }
+}
+
 @MainActor
 private final class CaptureServiceFixture {
     let directory: URL
@@ -416,6 +546,11 @@ private final class CaptureServiceFixture {
     var deviceNames: [AudioDeviceID: String] = [:]
     var systemInputFails = false
     var onRecord: (@MainActor () -> Bool)?
+    /// Held by the next recorders, for a microphone macOS is slow to turn on.
+    var macOS: SlowMicrophone?
+    var stopsWhileTurningOn = false
+    /// True once the 10 seconds a start may take are over.
+    let limitIsOver = OSAllocatedUnfairLock(initialState: false)
     let meter = InputLevelMeter(schedulesTimer: false)
     private(set) var service: MacAudioCaptureService!
 
@@ -429,6 +564,8 @@ private final class CaptureServiceFixture {
                 let recorder = FakeCaptureRecorder(url: url)
                 recorder.failsToRecord = deviceID.map { self.failingDevices.contains($0) } ?? self.systemInputFails
                 recorder.onRecord = self.onRecord
+                recorder.macOS = self.macOS
+                recorder.stopsWhileTurningOn = self.stopsWhileTurningOn
                 self.recorders.append(recorder)
                 self.recorderDevices.append(deviceID)
                 return recorder
@@ -436,7 +573,10 @@ private final class CaptureServiceFixture {
             resolveInputDevice: { [unowned self] uid in self.connectedDevices[uid] },
             inputDeviceName: { [unowned self] deviceID in deviceID.flatMap { self.deviceNames[$0] } ?? deviceName },
             uptime: { [unowned self] in self.uptime },
-            inputLevelMeter: meter
+            inputLevelMeter: meter,
+            openingLimit: { [limitIsOver] in
+                while !limitIsOver.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(2)) }
+            }
         )
     }
 
@@ -458,6 +598,9 @@ private final class FakeCaptureRecorder: CaptureRecorder {
     var averagePower: Float = -160
     private(set) var meterUpdates = 0
     private(set) var isRecording = false
+    /// Holds the microphone back until the test lets it turn on.
+    var macOS: SlowMicrophone?
+    var stopsWhileTurningOn = false
 
     init(url: URL) {
         self.url = url
@@ -467,12 +610,16 @@ private final class FakeCaptureRecorder: CaptureRecorder {
         FileManager.default.createFile(atPath: url.path, contents: Self.wav(pcmByteCount: 0, declaredDataBytes: 0))
     }
 
-    func record() -> Bool {
-        guard !failsToRecord else { return false }
-        meterRunningAtRecord = onRecord?()
-        isRecording = true
-        return true
+    func startOperation() -> @Sendable () -> Bool {
+        if !failsToRecord { meterRunningAtRecord = onRecord?() }
+        let fails = failsToRecord, macOS = macOS
+        return {
+            macOS?.waitForAnswer()
+            return !fails
+        }
     }
+
+    func started() { isRecording = !stopsWhileTurningOn }
 
     func updateMeters() {
         meterUpdates += 1

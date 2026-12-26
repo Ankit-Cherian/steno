@@ -312,10 +312,7 @@ func editorLookupRunsAfterCaptureStarts() async throws {
         insertionService: InsertionService(transports: [
             ClosureInsertionTransport(method: .direct) { _, _ in events.append("inserted") }
         ]),
-        historyStore: HistoryStore(
-            storageURL: URL(fileURLWithPath: NSTemporaryDirectory())
-                .appendingPathComponent("guard-order-\(UUID().uuidString).json")
-        ),
+        historyStore: CoordinatorHistory(),
         lexiconService: PersonalLexiconService(),
         styleProfileService: StyleProfileService(),
         editorTargetCapture: { target in

@@ -268,8 +268,8 @@ private actor UsageEventCounter: UsageAnalyticsRecording {
 
 @Test("SessionCoordinator marks localSuccess when primary cleanup succeeds")
 func sessionCoordinatorLocalSuccessOutcome() async throws {
-    let audioURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("audio-\(UUID().uuidString).wav")
-    try Data().write(to: audioURL)
+    let (directory, audioURL, history) = try sessionFiles()
+    defer { try? FileManager.default.removeItem(at: directory) }
 
     let capture = StubAudioCaptureService(queuedAudioURLs: [audioURL])
     let transcription = StaticTranscriptionEngine { _, _ in
@@ -287,11 +287,6 @@ func sessionCoordinatorLocalSuccessOutcome() async throws {
             }
         ]
     )
-
-    let historyURL = URL(fileURLWithPath: NSTemporaryDirectory())
-        .appendingPathComponent("history-tests", isDirectory: true)
-        .appendingPathComponent("history-\(UUID().uuidString).json")
-    let history = HistoryStore(storageURL: historyURL)
 
     let coordinator = SessionCoordinator(
         captureService: capture,
@@ -317,8 +312,8 @@ func sessionCoordinatorLocalSuccessOutcome() async throws {
 
 @Test("SessionCoordinator falls back locally when primary cleanup fails")
 func sessionCoordinatorLocalFallbackOnPrimaryFailure() async throws {
-    let audioURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("audio-\(UUID().uuidString).wav")
-    try Data().write(to: audioURL)
+    let (directory, audioURL, history) = try sessionFiles()
+    defer { try? FileManager.default.removeItem(at: directory) }
 
     let capture = StubAudioCaptureService(queuedAudioURLs: [audioURL])
     let transcription = StaticTranscriptionEngine { _, _ in
@@ -333,11 +328,6 @@ func sessionCoordinatorLocalFallbackOnPrimaryFailure() async throws {
             }
         ]
     )
-
-    let historyURL = URL(fileURLWithPath: NSTemporaryDirectory())
-        .appendingPathComponent("history-tests", isDirectory: true)
-        .appendingPathComponent("history-\(UUID().uuidString).json")
-    let history = HistoryStore(storageURL: historyURL)
 
     let lexicon = PersonalLexiconService()
     await lexicon.upsert(term: "stenoh", preferred: "Steno", scope: .global)
@@ -382,8 +372,8 @@ func sessionCoordinatorLocalFallbackOnPrimaryFailure() async throws {
 
 @Test("SessionCoordinator keeps slash commands raw for IDE passthrough profile")
 func sessionCoordinatorCommandPassthroughStaysLocalOnly() async throws {
-    let audioURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("audio-\(UUID().uuidString).wav")
-    try Data().write(to: audioURL)
+    let (directory, audioURL, history) = try sessionFiles()
+    defer { try? FileManager.default.removeItem(at: directory) }
 
     let capture = StubAudioCaptureService(queuedAudioURLs: [audioURL])
     let transcription = StaticTranscriptionEngine { _, _ in
@@ -406,11 +396,6 @@ func sessionCoordinatorCommandPassthroughStaysLocalOnly() async throws {
         fillerPolicy: .minimal,
         commandPolicy: .passthrough
     )
-
-    let historyURL = URL(fileURLWithPath: NSTemporaryDirectory())
-        .appendingPathComponent("history-tests", isDirectory: true)
-        .appendingPathComponent("history-\(UUID().uuidString).json")
-    let history = HistoryStore(storageURL: historyURL)
 
     let coordinator = SessionCoordinator(
         captureService: capture,
@@ -435,19 +420,12 @@ func sessionCoordinatorCommandPassthroughStaysLocalOnly() async throws {
 
 @Test("SessionCoordinator hands-free state uses explicit setter")
 func sessionCoordinatorExplicitHandsFreeSetter() async throws {
-    let audioURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("audio-\(UUID().uuidString).wav")
-    try Data().write(to: audioURL)
-
     let coordinator = SessionCoordinator(
-        captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
+        captureService: StubAudioCaptureService(),
         transcriptionEngine: StaticTranscriptionEngine { _, _ in RawTranscript(text: "test") },
         cleanupEngine: RuleBasedCleanupEngine(),
         insertionService: InsertionService(transports: []),
-        historyStore: HistoryStore(
-            storageURL: URL(fileURLWithPath: NSTemporaryDirectory())
-                .appendingPathComponent("history-tests", isDirectory: true)
-                .appendingPathComponent("history-\(UUID().uuidString).json")
-        ),
+        historyStore: CoordinatorHistory(),
         lexiconService: PersonalLexiconService(),
         styleProfileService: StyleProfileService()
     )
@@ -461,8 +439,8 @@ func sessionCoordinatorExplicitHandsFreeSetter() async throws {
 
 @Test("SessionCoordinator forwards app context and hot terms to the transcription engine")
 func sessionCoordinatorForwardsTranscriptionContext() async throws {
-    let audioURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("audio-\(UUID().uuidString).wav")
-    try Data().write(to: audioURL)
+    let (directory, audioURL, history) = try sessionFiles()
+    defer { try? FileManager.default.removeItem(at: directory) }
 
     let capture = StubAudioCaptureService(queuedAudioURLs: [audioURL])
     let recorder = TranscriptionRequestRecorder()
@@ -470,11 +448,6 @@ func sessionCoordinatorForwardsTranscriptionContext() async throws {
         await recorder.record(request)
         return RawTranscript(text: "ping terso")
     }
-
-    let historyURL = URL(fileURLWithPath: NSTemporaryDirectory())
-        .appendingPathComponent("history-tests", isDirectory: true)
-        .appendingPathComponent("history-\(UUID().uuidString).json")
-    let history = HistoryStore(storageURL: historyURL)
 
     let lexicon = PersonalLexiconService()
     await lexicon.upsert(
@@ -509,8 +482,8 @@ func sessionCoordinatorForwardsTranscriptionContext() async throws {
 
 @Test("SessionCoordinator cancel stops capture without creating history or insertion")
 func sessionCoordinatorCancelSkipsHistoryAndInsertion() async throws {
-    let audioURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("audio-\(UUID().uuidString).wav")
-    try Data().write(to: audioURL)
+    let (directory, audioURL, history) = try sessionFiles()
+    defer { try? FileManager.default.removeItem(at: directory) }
 
     let capture = StubAudioCaptureService(queuedAudioURLs: [audioURL])
     let recorder = InsertRecorder()
@@ -521,11 +494,6 @@ func sessionCoordinatorCancelSkipsHistoryAndInsertion() async throws {
             }
         ]
     )
-
-    let historyURL = URL(fileURLWithPath: NSTemporaryDirectory())
-        .appendingPathComponent("history-tests", isDirectory: true)
-        .appendingPathComponent("history-\(UUID().uuidString).json")
-    let history = HistoryStore(storageURL: historyURL)
 
     let coordinator = SessionCoordinator(
         captureService: capture,
@@ -547,9 +515,8 @@ func sessionCoordinatorCancelSkipsHistoryAndInsertion() async throws {
 
 @Test("SessionCoordinator can end capture before completing transcription")
 func sessionCoordinatorSplitCaptureEndAndCompletion() async throws {
-    let audioURL = URL(fileURLWithPath: NSTemporaryDirectory())
-        .appendingPathComponent("audio-\(UUID().uuidString).wav")
-    try Data().write(to: audioURL)
+    let (directory, audioURL, history) = try sessionFiles()
+    defer { try? FileManager.default.removeItem(at: directory) }
     let recorder = InsertRecorder()
     let coordinator = SessionCoordinator(
         captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
@@ -564,11 +531,7 @@ func sessionCoordinatorSplitCaptureEndAndCompletion() async throws {
                 }
             ]
         ),
-        historyStore: HistoryStore(
-            storageURL: URL(fileURLWithPath: NSTemporaryDirectory())
-                .appendingPathComponent("history-tests", isDirectory: true)
-                .appendingPathComponent("history-\(UUID().uuidString).json")
-        ),
+        historyStore: history,
         lexiconService: PersonalLexiconService(),
         styleProfileService: StyleProfileService()
     )
@@ -587,9 +550,8 @@ func sessionCoordinatorSplitCaptureEndAndCompletion() async throws {
 
 @Test("Cancel during capture end deletes audio and prevents completion")
 func sessionCoordinatorCancelDuringCaptureEndPreventsCompletion() async throws {
-    let audioURL = URL(fileURLWithPath: NSTemporaryDirectory())
-        .appendingPathComponent("audio-\(UUID().uuidString).wav")
-    try Data().write(to: audioURL)
+    let (directory, audioURL, history) = try sessionFiles()
+    defer { try? FileManager.default.removeItem(at: directory) }
     let capture = BlockingEndCaptureService(audioURL: audioURL)
     let coordinator = SessionCoordinator(
         captureService: capture,
@@ -598,11 +560,7 @@ func sessionCoordinatorCancelDuringCaptureEndPreventsCompletion() async throws {
         },
         cleanupEngine: RuleBasedCleanupEngine(),
         insertionService: InsertionService(transports: []),
-        historyStore: HistoryStore(
-            storageURL: URL(fileURLWithPath: NSTemporaryDirectory())
-                .appendingPathComponent("history-tests", isDirectory: true)
-                .appendingPathComponent("history-\(UUID().uuidString).json")
-        ),
+        historyStore: history,
         lexiconService: PersonalLexiconService(),
         styleProfileService: StyleProfileService()
     )
@@ -636,15 +594,10 @@ func sessionCoordinatorCancelDuringCaptureEndPreventsCompletion() async throws {
 
 @Test("Cancellation after capture close cannot insert, persist, or leak temporary audio")
 func sessionCoordinatorCancellationAfterCaptureCloseHasNoSideEffects() async throws {
-    let audioURL = URL(fileURLWithPath: NSTemporaryDirectory())
-        .appendingPathComponent("audio-\(UUID().uuidString).wav")
-    try Data().write(to: audioURL)
+    let (directory, audioURL, history) = try sessionFiles()
+    defer { try? FileManager.default.removeItem(at: directory) }
     let gate = CancellationIgnoringTranscriptionGate()
     let insertionRecorder = InsertRecorder()
-    let historyURL = URL(fileURLWithPath: NSTemporaryDirectory())
-        .appendingPathComponent("history-tests", isDirectory: true)
-        .appendingPathComponent("history-\(UUID().uuidString).json")
-    let history = HistoryStore(storageURL: historyURL)
     let coordinator = SessionCoordinator(
         captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
         transcriptionEngine: StaticTranscriptionEngine { _, _ in
@@ -690,20 +643,15 @@ func sessionCoordinatorCancellationAfterCaptureCloseHasNoSideEffects() async thr
 
 @Test("SessionCoordinator unloads and shuts down retained transcription resources")
 func sessionCoordinatorReleasesTranscriptionResources() async throws {
-    let audioURL = URL(fileURLWithPath: NSTemporaryDirectory())
-        .appendingPathComponent("audio-\(UUID().uuidString).wav")
-    try Data().write(to: audioURL)
+    let (directory, audioURL, history) = try sessionFiles()
+    defer { try? FileManager.default.removeItem(at: directory) }
     let engine = LifecycleTrackingTranscriptionEngine()
     let coordinator = SessionCoordinator(
         captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
         transcriptionEngine: engine,
         cleanupEngine: RuleBasedCleanupEngine(),
         insertionService: InsertionService(transports: []),
-        historyStore: HistoryStore(
-            storageURL: URL(fileURLWithPath: NSTemporaryDirectory())
-                .appendingPathComponent("history-tests", isDirectory: true)
-                .appendingPathComponent("history-\(UUID().uuidString).json")
-        ),
+        historyStore: history,
         lexiconService: PersonalLexiconService(),
         styleProfileService: StyleProfileService()
     )
@@ -728,10 +676,7 @@ func sessionCoordinatorRejectsCaptureThatFinishesDuringRuntimeUnload() async thr
         transcriptionEngine: engine,
         cleanupEngine: RuleBasedCleanupEngine(),
         insertionService: InsertionService(transports: []),
-        historyStore: HistoryStore(
-            storageURL: FileManager.default.temporaryDirectory
-                .appendingPathComponent("history-\(UUID().uuidString).json")
-        ),
+        historyStore: CoordinatorHistory(),
         lexiconService: PersonalLexiconService(),
         styleProfileService: StyleProfileService()
     )
@@ -764,10 +709,7 @@ func sessionCoordinatorConcurrentShutdownCallersAwaitCompletion() async throws {
         transcriptionEngine: engine,
         cleanupEngine: RuleBasedCleanupEngine(),
         insertionService: InsertionService(transports: []),
-        historyStore: HistoryStore(
-            storageURL: FileManager.default.temporaryDirectory
-                .appendingPathComponent("history-\(UUID().uuidString).json")
-        ),
+        historyStore: CoordinatorHistory(),
         lexiconService: PersonalLexiconService(),
         styleProfileService: StyleProfileService()
     )
@@ -795,16 +737,11 @@ func sessionCoordinatorConcurrentShutdownCallersAwaitCompletion() async throws {
 
 @Test("Cancellation during insertion cannot fall through, persist, or record usage")
 func sessionCoordinatorCancellationDuringInsertionHasNoLaterSideEffects() async throws {
-    let audioURL = FileManager.default.temporaryDirectory
-        .appendingPathComponent("audio-\(UUID().uuidString).wav")
-    try Data().write(to: audioURL)
+    let (directory, audioURL, history) = try sessionFiles()
+    defer { try? FileManager.default.removeItem(at: directory) }
     let insertionState = GatedInsertionState()
     let fallbackRecorder = InsertRecorder()
     let usageCounter = UsageEventCounter()
-    let history = HistoryStore(
-        storageURL: FileManager.default.temporaryDirectory
-            .appendingPathComponent("history-\(UUID().uuidString).json")
-    )
     let coordinator = SessionCoordinator(
         captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
         transcriptionEngine: StaticTranscriptionEngine { _, _ in
@@ -853,14 +790,9 @@ func sessionCoordinatorCancellationDuringInsertionHasNoLaterSideEffects() async 
 
 @Test("Cancellation after insertion commit completes and persists exactly once")
 func sessionCoordinatorCancellationAfterInsertionCommitCompletes() async throws {
-    let audioURL = FileManager.default.temporaryDirectory
-        .appendingPathComponent("audio-\(UUID().uuidString).wav")
-    try Data().write(to: audioURL)
+    let (directory, audioURL, history) = try sessionFiles()
+    defer { try? FileManager.default.removeItem(at: directory) }
     let insertionState = CommittedInsertionState()
-    let history = HistoryStore(
-        storageURL: FileManager.default.temporaryDirectory
-            .appendingPathComponent("history-\(UUID().uuidString).json")
-    )
     let coordinator = SessionCoordinator(
         captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
         transcriptionEngine: StaticTranscriptionEngine { _, _ in

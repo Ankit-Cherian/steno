@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import StenoKit
 
@@ -94,13 +95,26 @@ func recordingStateMachineIgnoresInvalidCancel() {
     #expect(machine.state == .idle)
 }
 
-@Test("Recording length is capped at an hour with a one-minute warning")
+@Test("Recording length is capped at 30 minutes with a one-minute warning")
 func recordingDurationLimitWarnsThenStops() {
     let limit = RecordingDurationLimit.standard
     #expect(limit.action(forElapsed: 0) == .none)
-    #expect(limit.action(forElapsed: 58 * 60 + 59) == .none)
-    #expect(limit.action(forElapsed: 59 * 60) == .warn(remainingSeconds: 60))
-    #expect(limit.action(forElapsed: 59 * 60 + 30.5) == .warn(remainingSeconds: 30))
-    #expect(limit.action(forElapsed: 60 * 60) == .stop)
+    #expect(limit.action(forElapsed: 28 * 60 + 59) == .none)
+    #expect(limit.action(forElapsed: 29 * 60) == .warn(remainingSeconds: 60))
+    #expect(limit.action(forElapsed: 29 * 60 + 30.5) == .warn(remainingSeconds: 30))
+    #expect(limit.action(forElapsed: 30 * 60) == .stop)
     #expect(limit.action(forElapsed: 3 * 60 * 60) == .stop)
+}
+
+@Test("The stop is at 30 minutes exactly; only a late check moves it, to one minute after that check")
+func recordingStopTime() {
+    let limit = RecordingDurationLimit.standard
+    let minute: TimeInterval = 60
+    // Checks run once a second, so the first one past 29 minutes is always a little late.
+    for late in [0, 0.02, 1, 2] { #expect(limit.stopTime(warnedAt: 29 * minute + late) == 30 * minute) }
+    // A stall that ends before the limit runs past it by less than a minute.
+    #expect(limit.stopTime(warnedAt: 29 * minute + 30) == 30 * minute + 30)
+    #expect(limit.stopTime(warnedAt: 30 * minute) == 31 * minute)
+    // A stall that ends after the limit: one minute from the first check, and no more.
+    #expect(limit.stopTime(warnedAt: 35 * minute) == 36 * minute)
 }

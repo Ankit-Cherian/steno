@@ -24,8 +24,8 @@ struct DictationControllerInputLevelTests {
         defer { controller.teardown() }
         var forwarded: [Float] = []
         controller.inputLevelObserver = { forwarded.append($0) }
-        var decibels: Float = -20
-        meter.start { decibels }
+        let decibels = TestInput<Float>(-20)
+        meter.start { decibels.value }
 
         // Before any dictation, nothing is forwarded.
         meter.tick(now: 1)
@@ -39,7 +39,7 @@ struct DictationControllerInputLevelTests {
         controller.cancelActiveRecording()
         #expect(forwarded.last == 0)
         let count = forwarded.count
-        decibels = -5
+        decibels.value = -5
         meter.tick(now: 3)
         meter.tick(now: 4)
         #expect(forwarded.count == count)
@@ -92,8 +92,8 @@ struct DictationControllerInputLevelTests {
         controller.undoDiscardWindow = .seconds(30)
         var forwarded: [Float] = []
         controller.inputLevelObserver = { forwarded.append($0) }
-        var decibels: Float = -20
-        meter.start { decibels }
+        let decibels = TestInput<Float>(-20)
+        meter.start { decibels.value }
 
         controller.toggleHandsFree()
         // A discard is held for Undo only once the start, including its media check, has finished.
@@ -105,7 +105,7 @@ struct DictationControllerInputLevelTests {
         #expect(controller.canUndoDiscard)
         #expect(forwarded.last == 0)
         let count = forwarded.count
-        decibels = -5
+        decibels.value = -5
         meter.tick(now: 2)
         meter.tick(now: 3)
         #expect(forwarded.count == count)
@@ -236,13 +236,13 @@ struct DictationControllerInputLevelTests {
 
     @Test("Settings sees the inputs, the saved choice, and a disconnected choice")
     func microphoneChoiceState() async {
-        var connected = [
+        let connected = TestInput([
             AudioInputDevice(id: "builtin", name: "MacBook Pro Microphone", isDefault: true),
             AudioInputDevice(id: "usb", name: "USB Desk Mic", isDefault: false),
-        ]
+        ])
         let controller = makeTestDictationController(
             hotkey: StatusReportingHotkeyService(),
-            audioInputDevices: { connected }
+            audioInputDevices: { connected.value }
         )
         defer { controller.teardown() }
         let microphone = controller.microphone
@@ -260,7 +260,7 @@ struct DictationControllerInputLevelTests {
         #expect(!microphone.isSelectedDeviceMissing)
 
         // Unplugged while idle.
-        connected.removeLast()
+        connected.value.removeLast()
         microphone.refreshDevices()
         #expect(microphone.isSelectedDeviceMissing)
         #expect(microphone.selection == .missing(id: "usb"))

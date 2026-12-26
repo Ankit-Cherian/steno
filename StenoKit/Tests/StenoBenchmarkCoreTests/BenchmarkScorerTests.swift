@@ -47,7 +47,7 @@ func percentileHelperNearestRank() {
 }
 
 @Test("Pipeline run computes cleaned improvements and lexicon/filler summaries")
-func pipelineRunComputesExpectedSummaries() async {
+func pipelineRunComputesExpectedSummaries() async throws {
     let manifest = BenchmarkManifest(
         benchmarkName: "Fixture Benchmark",
         samples: [
@@ -60,6 +60,15 @@ func pipelineRunComputesExpectedSummaries() async {
         ]
     )
 
+    let samples = [
+        RawEngineSampleResult(
+            id: "sample-1", dataset: "fixture", audioPath: "audio.wav", referenceText: "Steno testing",
+            hypothesisText: "um stenoh testing", languageHint: "en", status: .success, errorMessage: nil,
+            elapsedMS: 100, audioDurationMS: 200, rtf: 0.5,
+            metrics: BenchmarkScorer.score(reference: "Steno testing", hypothesis: "um stenoh testing",
+                                            normalizer: TextNormalizer(policy: manifest.scoring.normalization))
+        )
+    ]
     let rawOutput = RawEngineOutput(
         benchmarkName: "Fixture Benchmark",
         manifestSchemaVersion: manifest.schemaVersion,
@@ -68,36 +77,9 @@ func pipelineRunComputesExpectedSummaries() async {
             whisperCLIPath: "/tmp/whisper-cli",
             modelPath: "/tmp/model.bin"
         ),
-        summary: .init(
-            totalSamples: 1,
-            succeeded: 1,
-            failed: 0,
-            failureRate: 0,
-            wer: 1,
-            cer: 1,
-            meanLatencyMS: 100,
-            p50LatencyMS: 100,
-            p90LatencyMS: 100,
-            p99LatencyMS: 100,
-            meanRTF: 0.5
-        ),
-        datasetBreakdown: [:],
-        samples: [
-            .init(
-                id: "sample-1",
-                dataset: "fixture",
-                audioPath: "audio.wav",
-                referenceText: "Steno testing",
-                hypothesisText: "um stenoh testing",
-                languageHint: "en",
-                status: .success,
-                errorMessage: nil,
-                elapsedMS: 100,
-                audioDurationMS: 200,
-                rtf: 0.5,
-                metrics: nil
-            )
-        ]
+        summary: BenchmarkRunner.aggregateRaw(samples),
+        datasetBreakdown: BenchmarkRunner.aggregateRawByDataset(samples),
+        samples: samples
     )
 
     let profile = StyleProfile(
@@ -109,17 +91,70 @@ func pipelineRunComputesExpectedSummaries() async {
     )
     let lexicon = PersonalLexicon(entries: [.init(term: "stenoh", preferred: "Steno", scope: .global)])
 
-    let output = await BenchmarkRunner.runPipeline(
-        manifest: manifest,
-        rawOutput: rawOutput,
-        configuration: .init(profile: profile, lexicon: lexicon)
-    )
-
+    func run(_ raw: RawEngineOutput) async -> PipelineOutput {
+        await BenchmarkRunner.runPipeline(
+            manifest: manifest, rawOutput: raw, configuration: .init(profile: profile, lexicon: lexicon)
+        )
+    }
+    let output = await run(rawOutput)
     #expect(output.summary.scoredSamples == 1)
     #expect(output.summary.improved == 1)
     #expect(output.summary.regressed == 0)
     #expect(output.summary.lexicon.totalAppliedEdits == 1)
     #expect(output.summary.fillerImpact.samplesWithFillerRemovals == 0)
+    try BenchmarkValidation.validateReportInputs(manifest: manifest, raw: rawOutput, pipeline: output)
+    var other = rawOutput
+    other.samples[0].hypothesisText = "another run"
+    #expect(throws: PipelineValidationError.self) {
+        try BenchmarkValidation.validateReportInputs(manifest: manifest, raw: other, pipeline: output)
+    }
+
+    var cached = rawOutput
+    cached.samples[0].metrics = output.samples[0].cleanedMetrics
+    let rescored = await run(cached)
+    #expect(rescored.summary.rawWER == output.summary.rawWER)
+    #expect(rescored.summary.improved == 1)
+
+    var duplicate = rawOutput
+    duplicate.samples += rawOutput.samples
+    var mismatched = rawOutput
+    mismatched.samples[0].audioPath = "other.wav"
+    var wrongTruth = rawOutput
+    wrongTruth.samples[0].referenceText = "An unrelated reference"
+    for invalid in [duplicate, mismatched, wrongTruth] {
+        let result = await run(invalid)
+        #expect(result.summary.scoredSamples == 0)
+        #expect(result.samples.first?.outcome == .unscored)
+        #expect(result.summary.termRecallAccuracy == nil)
+        #expect(result.summary.unintendedRewriteRate == nil)
+    }
+}
+
+@Test("One lost phrase counts once, and tests without a target never score 100 percent")
+func pipelineChecksIntendedWords() {
+    let normalizer = TextNormalizer(policy: .init())
+    let reference = "I like this"
+    let before = BenchmarkScorer.score(reference: reference, hypothesis: reference, normalizer: normalizer)
+    func score(_ label: BenchmarkIntentLabel, phrases: [String], cleaned: String) -> PipelineAggregate {
+        let sample = BenchmarkSample(id: "one", dataset: "test", audioPath: "one.wav",
+                                     referenceText: reference, intentLabels: [label], preservedPhrases: phrases)
+        let after = BenchmarkScorer.score(reference: reference, hypothesis: cleaned, normalizer: normalizer)
+        let delta = PipelineSampleDelta(raw: before, cleaned: after)
+        let row = PipelineSampleResult(
+            id: sample.id, dataset: sample.dataset, referenceText: reference, rawText: reference, cleanedText: cleaned,
+            status: .success, errorMessage: nil, edits: [], removedFillers: [], rawMetrics: before, cleanedMetrics: after,
+            delta: delta, outcome: delta.outcome
+        )
+        return BenchmarkRunner.aggregatePipeline(sampleResults: [row], normalizer: normalizer,
+                                                 lexicon: .init(entries: []), manifest: .init(samples: [sample]))
+    }
+    let dropped = score(.literal, phrases: ["like"], cleaned: "I this")
+    #expect(dropped.unintendedRewriteRate == 1)
+    #expect(dropped.literalRepairPhrasePreservationRate == 0)
+    #expect(score(.literal, phrases: [], cleaned: "").literalRepairPhrasePreservationRate == nil)
+    #expect(score(.termRecall, phrases: [], cleaned: "").termRecallAccuracy == nil)
+    #expect(score(.fillerMeaningBearing, phrases: ["like"], cleaned: reference).unintendedRewriteRate == 0)
+    #expect(score(.noSpeech, phrases: [], cleaned: "").noSpeechFalseInsertRate == nil)
 }
 
 @Test("Pipeline run computes term recovery repair resolution and rewrite metrics")
@@ -733,6 +768,30 @@ func releaseSignoffPipelineMeasuresCoordinatorLatency() async throws {
     #expect(observation.timingBreakdownMS?.transcriptionMS != nil)
 }
 
+@Test("Interrupted benchmark replays remove temporary data and keep the input")
+func interruptedBenchmarkReplay() async throws {
+    struct Interrupted: Error {}
+    let files = FileManager.default
+    let source = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let content = Data("fixture".utf8)
+    try content.write(to: source, options: .withoutOverwriting)
+    defer { try? files.removeItem(at: source) }
+
+    var root: URL?
+    do {
+        try await BenchmarkReplay.run(source: source) { replay in
+            let copy = try await replay.endCapture(sessionID: UUID())
+            root = copy.deletingLastPathComponent().deletingLastPathComponent()
+            #expect(try Data(contentsOf: copy) == content)
+            throw Interrupted()
+        }
+        Issue.record("Expected the interruption to propagate")
+    } catch is Interrupted {}
+    let directory = try #require(root)
+    #expect(!files.fileExists(atPath: directory.path))
+    #expect(try Data(contentsOf: source) == content)
+}
+
 @Test("Release signoff pipeline computes literal command no-speech punctuation and multi-iteration latency metrics")
 func releaseSignoffPipelineComputesExtendedMetrics() async throws {
     let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -984,4 +1043,17 @@ func releaseSignoffPipelineComputesExtendedMetrics() async throws {
     let noSpeechSample = try #require(output.samples.first(where: { $0.id == "nospeech" }))
     #expect(noSpeechSample.coordinatorObservations.count == 3)
     #expect(noSpeechSample.coordinatorObservations.allSatisfy { $0.insertResult?.status == .noSpeech })
+
+    var incomplete = output.samples
+    let command = try #require(incomplete.firstIndex { $0.id == commandSample.id })
+    incomplete[command].coordinatorObservations[1] = .init(
+        iteration: 2, latencyMS: nil, status: .failed, insertResult: nil, errorMessage: "Interrupted"
+    )
+    let summary = BenchmarkRunner.aggregatePipeline(
+        sampleResults: incomplete, normalizer: .init(policy: manifest.scoring.normalization),
+        lexicon: .init(entries: []), manifest: manifest
+    )
+    #expect(summary.commandPassthroughCoverageRate == 0)
+    #expect(summary.commandPassthroughAccuracy == nil)
+    #expect(summary.p90LatencyMS == nil)
 }

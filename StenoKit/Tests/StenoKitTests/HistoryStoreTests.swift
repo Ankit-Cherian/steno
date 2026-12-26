@@ -4,11 +4,9 @@ import Testing
 
 @Test("HistoryStore supports append and search")
 func historyStoreRecoveryFlow() async throws {
-    let tempURL = URL(fileURLWithPath: NSTemporaryDirectory())
-        .appendingPathComponent("history-tests", isDirectory: true)
-        .appendingPathComponent("history-\(UUID().uuidString).json")
-
-    let store = HistoryStore(storageURL: tempURL)
+    let directory = try TestDirectory.create()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = HistoryStore(storageURL: directory.appendingPathComponent("history.json"))
 
     let first = TranscriptEntry(
         appBundleID: "com.apple.Notes",

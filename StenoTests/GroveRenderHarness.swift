@@ -62,7 +62,7 @@ enum GroveRenderHarness {
     /// cannot be told about.
     static func window<Page: View>(_ tab: StenoTab, controller: DictationController, feedback: GroveFeedback = GroveFeedback(),
                                    @ViewBuilder page: () -> Page) -> some View {
-        GroveWindowContent(accent: controller.preferences.appearance.accent, feedback: feedback) {
+        GroveWindowContent(color: controller.preferences.appearance.color, feedback: feedback) {
             VStack(spacing: 0) {
                 InlineWindowChrome(tab: .constant(tab), inputs: status(of: controller))
                 page()

@@ -146,11 +146,24 @@ struct WordFixTests {
 
         let none = try await fixture.store.undoLastWordFix(entryID: entry.id)
         #expect(none.cleanText == "a b a")
-        #expect(none.fixes == nil)
-        #expect(await fixture.stored(entry.id) == entry)
+        #expect(none.fixes == [])
+        var back = entry
+        back.fixes = []
+        #expect(await fixture.stored(entry.id) == back)
 
         await #expect(throws: WordFixError.nothingToUndo) {
             try await fixture.store.undoLastWordFix(entryID: entry.id)
+        }
+    }
+
+    @Test("Undo refuses an outdated replacement embedded in another word or an empty spelling")
+    func staleLocation() {
+        for (replacement, position) in [("Ann", 0), ("", 0), ("Ann", -1), ("Ann", Int.max)] {
+            var entry = Self.entry("Annette met Ann.")
+            entry.fixes = [WordFix(original: "Anne", replacement: replacement, occurrence: 0,
+                                   appliesToFuture: false, date: Date(), location: position)]
+            #expect(throws: WordFixError.fixNoLongerApplies) { try entry.undoingLastWordFix() }
+            #expect(entry.liveCleanText == entry.cleanText)
         }
     }
 
@@ -169,7 +182,7 @@ struct WordFixTests {
         let restored = try #require(try await fixture.store.restoreOriginalCleanText(entryID: entry.id))
         #expect(restored.cleanText == "open stenoh now")
         #expect(restored.originalCleanText == nil)
-        #expect(restored.fixes == nil)
+        #expect(restored.fixes == [])
     }
 
     @Test("Running cleanup again after a fix keeps the live text, not the fixed text, as the original")
