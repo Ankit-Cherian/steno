@@ -13,7 +13,7 @@ import QuartzCore
 /// - `writing`: the barbs settle to rest and the nib draws its line, left to right, in a calm loop.
 /// - `written`: the line completes once, then everything holds.
 /// - Reduce Motion: the barbs never move. Listening fades the barbs with the level, at most every
-///   `NibLayer.reducedMotionInterval`; writing dims the quill; the result fades it to full.
+///   `BrandMark.Motion.reducedInterval`; writing dims the quill; the result fades it to full.
 @MainActor
 public final class BrandMarkView: NSView {
     public enum Motion: Equatable, Sendable {
@@ -46,7 +46,13 @@ public final class BrandMarkView: NSView {
     public var reduceMotion = false {
         didSet {
             guard reduceMotion != oldValue else { return }
-            if motion == .listening { play(.listening, animated: false) }
+            switch motion {
+            case .still: break
+            case .listening: play(.listening, animated: false)
+            case .writing: play(.writing, animated: movesWriting && !reduceMotion)
+            // The result has already been reached; only its motion ends.
+            case .written: if reduceMotion { play(.written, animated: false) }
+            }
         }
     }
     /// The backing scale the cut is chosen for; the window's, once there is one.
@@ -57,6 +63,8 @@ public final class BrandMarkView: NSView {
 
     private var history = [Float](repeating: 0, count: BrandMark.Motion.travel + 1)
     private var phase: CGFloat = 0
+    /// Whether the last writing was asked to move, so that turning Reduce Motion off brings it back.
+    private var movesWriting = false
     private var lastReducedWrite: CFTimeInterval?
     /// The outer lengths now shown, or nil at rest.
     public private(set) var lengths: [CGFloat]?
@@ -212,11 +220,13 @@ public final class BrandMarkView: NSView {
             container.opacity = 1
             if reduceMotion {
                 settleBarbs(animated: false)
-                barbFill.opacity = NibLayer.reducedMotionOpacityRange.lowerBound
+                barbFill.opacity = BrandMark.Motion.reducedOpacity.lowerBound
             } else {
                 writeLengths(animated: animated)
             }
         case .writing:
+            // Under Reduce Motion it is shown still, whatever was asked for.
+            movesWriting = animated || (movesWriting && previous == .writing)
             settleBarbs(animated: animated && !reduceMotion)
             if reduceMotion {
                 line.strokeEnd = 0
@@ -238,7 +248,7 @@ public final class BrandMarkView: NSView {
                 let fade = CABasicAnimation(keyPath: "opacity")
                 fade.fromValue = previous == .writing ? Self.dimmedOpacity : 0
                 fade.toValue = Float(1)
-                fade.duration = GroveMotion.reducedMotionFade
+                fade.duration = InkMotion.reducedFade
                 fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 fade.fillMode = .backwards
                 container.add(fade, forKey: Self.fadeKey)
@@ -310,9 +320,9 @@ public final class BrandMarkView: NSView {
         let clamped = max(0, min(1, level.isFinite ? level : 0))
         if reduceMotion {
             let now = clock()
-            if let last = lastReducedWrite, now - last < NibLayer.reducedMotionInterval { return }
+            if let last = lastReducedWrite, now - last < BrandMark.Motion.reducedInterval { return }
             lastReducedWrite = now
-            let range = NibLayer.reducedMotionOpacityRange
+            let range = BrandMark.Motion.reducedOpacity
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             barbFill.opacity = range.lowerBound + (range.upperBound - range.lowerBound)
