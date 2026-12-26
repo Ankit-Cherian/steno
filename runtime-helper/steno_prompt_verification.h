@@ -242,6 +242,37 @@ inline bool replacement_supported(
             || other_word_total_support(scores) >= kMinimumReplacementSupport);
 }
 
+// The prompt-free decode can stop early too, and then it says nothing about how
+// often a word was spoken. A window it can't judge stays when the audio supports
+// its prompt words and the rest of its text, unless it says a phrase with a
+// prompt word twice in a row, as a fabricated repetition does. Found with 54
+// words of ordinary speech that say "app" three times: they support 6.2 nats per
+// word, and the prompt-free decode of the same audio wrote two words.
+inline bool stands_without_prompt_free(
+    const SupportScores & scores,
+    const std::vector<std::string> & prompt_free_words
+) {
+    if (prompt_free_words.size() * 2 >= scores.words.size()) {
+        return false;
+    }
+    // Phrases of up to eight words said twice in a row, with a prompt word.
+    for (size_t phrase = 1; phrase <= 8; ++phrase) {
+        for (size_t start = 0; start + 2 * phrase <= scores.words.size(); ++start) {
+            const auto first = scores.words.begin() + static_cast<std::ptrdiff_t>(start);
+            const auto second = first + static_cast<std::ptrdiff_t>(phrase);
+            if (std::equal(first, second, second)
+                && std::any_of(scores.suspect_words.begin(), scores.suspect_words.end(), [&](const WordSupport & word) {
+                       return std::find(first, second, word.word) != second;
+                   })) {
+                return false;
+            }
+        }
+    }
+    return suspect_words_supported(scores)
+        && other_words_supported(scores)
+        && other_word_total_support(scores) >= kMinimumReplacementSupport;
+}
+
 // A rejected final window may be retried once against a vocabulary-only
 // prompt, which keeps configured spellings available without offering label
 // text to copy. Previews have no second tier.

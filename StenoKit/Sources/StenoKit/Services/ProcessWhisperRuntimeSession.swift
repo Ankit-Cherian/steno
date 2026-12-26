@@ -163,7 +163,7 @@ enum WhisperRuntimeWatchdog {
         return max(minimum, .milliseconds(durationAwareMilliseconds))
     }
 
-    private static func pcmWaveDurationSeconds(at audioURL: URL) -> Double? {
+    static func pcmWaveDurationSeconds(at audioURL: URL) -> Double? {
         guard let handle = try? FileHandle(forReadingFrom: audioURL) else { return nil }
         defer { try? handle.close() }
         guard let header = try? handle.read(upToCount: 1_048_576),
@@ -2014,7 +2014,9 @@ private extension FileHandle {
         var data = Data()
         data.reserveCapacity(count)
         while data.count < count {
-            let chunk = try read(upToCount: count - data.count) ?? Data()
+            // One loop reads every reply for as long as the helper lives, so nothing else would free
+            // each read's buffer until the helper quit.
+            let chunk = try autoreleasepool { try read(upToCount: count - data.count) } ?? Data()
             guard !chunk.isEmpty else {
                 throw RetainedWhisperRuntimeError.helperUnavailable
             }

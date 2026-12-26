@@ -149,6 +149,9 @@ void expect_unsupported_suspect(const Fixture & fixture, const std::string & tex
         fixture.name + ": window rejected, " + why);
     require(!steno::replacement_supported(scores, fixture.prompt_free_words),
         fixture.name + ": not acceptable as a replacement either, " + why);
+    // Not even when the prompt-free decode wrote nothing.
+    require(!steno::stands_without_prompt_free(scores, {}),
+        fixture.name + ": a missing prompt-free decode doesn't let it through, " + why);
 }
 
 // The prompted window is rejected because its repetition is not corroborated.
@@ -164,6 +167,8 @@ void expect_uncorroborated_repetition(const Fixture & fixture, const std::string
         fixture.name + ": prompt-free decode does not corroborate the repetition, " + why);
     require(!steno::prompted_window_supported(scores, fixture.prompt_free_words),
         fixture.name + ": window rejected, " + why);
+    require(!steno::stands_without_prompt_free(scores, {}),
+        fixture.name + ": a missing prompt-free decode doesn't let it through, " + why);
 }
 
 // A candidate replacement carries no acoustic support.
@@ -199,6 +204,9 @@ void expect_window_rejected(const Fixture & fixture, const std::string & text, c
         fixture.name + ": window rejected, " + why);
     require(!steno::replacement_supported(scores, fixture.prompt_free_words),
         fixture.name + ": not acceptable as a replacement either, " + why);
+    // Not even when the prompt-free decode wrote nothing.
+    require(!steno::stands_without_prompt_free(scores, {}),
+        fixture.name + ": a missing prompt-free decode doesn't let it through, " + why);
 }
 
 // Fabricated label runs of every length and spelling are rejected. When the
@@ -408,6 +416,7 @@ int main(int argc, char ** argv) {
         Fixture silence = load_fixture(context, silent, directory, "silence");
         test_fabricated_runs(silence, false);
         expect_unsupported_replacement(silence, "Thank you.", "silence fabrication");
+        expect_unsupported_replacement(silence, "Thanks for watching! Please subscribe, like and comment!", "closing line");
         release(silence);
     }
 

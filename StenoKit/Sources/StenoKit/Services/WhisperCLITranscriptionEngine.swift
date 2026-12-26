@@ -92,9 +92,11 @@ public struct WhisperCLITranscriptionEngine: TranscriptionEngine, Sendable {
             "-f", audioURL.path,
             "-of", outputBase.path,
             "-otxt",
-            "-ojf",
-            "-nt"
+            "-ojf"
         ]
+        if !Self.needsTimestamps(audioURL: audioURL) {
+            args.append("-nt")
+        }
 
         if let firstHint = request.languageHints.first,
            let languageCode = normalizeLanguage(from: firstHint) {
@@ -143,6 +145,18 @@ public struct WhisperCLITranscriptionEngine: TranscriptionEngine, Sendable {
         }
 
         return try parsePlainTranscript(at: txtURL)
+    }
+
+    /// Whisper decodes 30 seconds at a time. Without timestamps it moves on a
+    /// whole window even when it stopped writing early, and those words are
+    /// lost. With them it resumes where the text stopped. A recording that fits
+    /// one window, give or take the 0.1 seconds Whisper ignores, has nothing to
+    /// resume. The retained helper follows the same rule.
+    static func needsTimestamps(audioURL: URL) -> Bool {
+        guard let seconds = WhisperRuntimeWatchdog.pcmWaveDurationSeconds(at: audioURL) else {
+            return false
+        }
+        return seconds > 30.1
     }
 
     private static let outputFilePrefix = "steno-out-"

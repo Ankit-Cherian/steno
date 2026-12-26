@@ -7,15 +7,19 @@
 
 #include <iostream>
 #include <utility>
+#include <vector>
 
 struct whisper_vad_segments {
     int count;
+    std::vector<std::pair<float, float>> times = {{0, 100}};
 };
 
 namespace {
 enum class ProbeMode { Speech, Silence, PartialError, StaleError, WorkerError, Warning, Exception };
 ProbeMode probe_mode = ProbeMode::Speech;
 int freed_contexts = 0;
+std::vector<std::pair<float, float>> speech = {{0, 100}};
+std::vector<std::pair<float, float>> with_short_speech = speech;
 
 void require(bool condition, const char * message) {
     if (!condition) {
@@ -44,15 +48,24 @@ extern "C" whisper_vad_segments * whisper_vad_segments_from_samples(
         observe_backend_log(GGML_LOG_LEVEL_WARN, "diagnostic warning", nullptr);
     }
     return new whisper_vad_segments{
-        probe_mode == ProbeMode::Silence || probe_mode == ProbeMode::StaleError ? 0 : 1
+        probe_mode == ProbeMode::Silence || probe_mode == ProbeMode::StaleError ? 0 : static_cast<int>(speech.size()),
+        speech
     };
+}
+
+extern "C" whisper_vad_segments * whisper_vad_segments_from_probs(whisper_vad_context *, whisper_vad_params) {
+    return new whisper_vad_segments{static_cast<int>(with_short_speech.size()), with_short_speech};
 }
 
 extern "C" int whisper_vad_segments_n_segments(whisper_vad_segments * segments) {
     return segments->count;
 }
-extern "C" float whisper_vad_segments_get_segment_t0(whisper_vad_segments *, int) { return 0; }
-extern "C" float whisper_vad_segments_get_segment_t1(whisper_vad_segments *, int) { return 100; }
+extern "C" float whisper_vad_segments_get_segment_t0(whisper_vad_segments * segments, int index) {
+    return segments->times[index].first;
+}
+extern "C" float whisper_vad_segments_get_segment_t1(whisper_vad_segments * segments, int index) {
+    return segments->times[index].second;
+}
 extern "C" void whisper_vad_free_segments(whisper_vad_segments * segments) { delete segments; }
 extern "C" void whisper_vad_free(whisper_vad_context *) { ++freed_contexts; }
 
@@ -97,6 +110,27 @@ int main() {
     probe_mode = ProbeMode::Silence;
     require(prepare_vad_audio(context, parameters, input, prepared), "healthy silence should succeed");
     require(!prepared.speech_detected && prepared.samples.empty(), "healthy silence remains gated");
+    with_short_speech = {{10, 30}};
+    require(prepare_vad_audio(context, parameters, input, prepared) && !prepared.speech_detected,
+        "a short sound alone is still not speech");
+
+    probe_mode = ProbeMode::Speech;
+    const std::vector<float> longer(48000, 0.125f);
+    const auto opening = [&](std::vector<std::pair<float, float>> shorter) {
+        with_short_speech = std::move(shorter);
+        require(prepare_vad_audio(context, parameters, longer, prepared), "speech should succeed");
+        return std::make_pair(prepared.time_mapping.front().original_time, prepared.samples.size());
+    };
+    speech = {{80, 180}, {220, 280}};
+    const auto unchanged = opening(speech);
+    require(unchanged.first == 80, "speech without a short opening is unchanged");
+    require(opening({{36, 56}, {80, 180}, {220, 280}}).first == 36, "a short opening 300 ms before speech is kept");
+    require(opening({{35, 55}, {80, 180}, {220, 280}}) == unchanged, "a short sound further away is dropped");
+    require(opening({{50, 180}, {220, 280}}).first == 50, "a short opening joined to the speech is kept");
+    require(opening({{5, 25}, {40, 60}, {80, 180}, {220, 280}}).first == 40, "only the nearest short opening is kept");
+    require(opening({{80, 180}, {190, 205}, {220, 280}}) == unchanged, "short sounds after the speech starts are dropped");
+    speech = {{0, 100}};
+    with_short_speech = speech;
 
     RequestConfiguration request;
     request.vad_model_path = "fixture-vad";

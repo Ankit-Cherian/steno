@@ -439,6 +439,7 @@ public actor RetainedWhisperTranscriptionEngine: LiveTranscriptionEngine {
         liveLifecyclePhase = .finishing
 
         do {
+            stepObserver(.helperRequested)
             let data = try await runtime.finishStream(
                 id: requestedSession.sessionID,
                 generation: requestedSession.runtimeGeneration,
@@ -449,6 +450,7 @@ public actor RetainedWhisperTranscriptionEngine: LiveTranscriptionEngine {
                     configuration: streamConfiguration(for: request, configuration: configuration)
                 )
             )
+            stepObserver(.helperReplied)
             try Task.checkCancellation()
             guard liveSessionIdentity == requestedSession,
                   liveLifecyclePhase == .finishing,
@@ -460,6 +462,7 @@ public actor RetainedWhisperTranscriptionEngine: LiveTranscriptionEngine {
                 throw RetainedWhisperRuntimeError.invalidResponse
             }
 
+            stepObserver(.artifactsStripped)
             liveSessionIdentity = nil
             liveRuntimeSession = nil
             liveLifecyclePhase = nil

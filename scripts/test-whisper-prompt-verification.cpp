@@ -173,6 +173,27 @@ void test_genuine_repetition_stands() {
     require(!steno::prompted_window_supported(weak_single, words_of(" Can you imagine?")), "a weak single word without agreement rejects");
 }
 
+// The prompt-free decode can stop after a few words of a long window. Then it
+// can't say how often a prompt word was spoken, and speech must not be dropped.
+void test_unfinished_prompt_free_decode() {
+    const auto scored = [](const std::string & text, double support) {
+        return single_token_scores(text, std::vector<double>(steno::words(text).size(), support));
+    };
+    const std::string speech =
+        " The terms for the site changed, so please read the terms before you send the terms to the client.";
+    const steno::SupportScores spoken = scored(speech, 6.2);
+    require(!steno::prompted_window_supported(spoken, words_of(" Thank you.")), "two words can't corroborate three");
+    require(steno::stands_without_prompt_free(spoken, words_of(" Thank you.")), "supported speech stands");
+    require(steno::stands_without_prompt_free(spoken, {}), "supported speech stands when nothing else was heard");
+    require(!steno::stands_without_prompt_free(spoken, words_of(speech)), "a finished prompt-free decode decides");
+    require(!steno::stands_without_prompt_free(scored(speech, 0.4), {}), "text the audio doesn't support never stands");
+    require(!steno::stands_without_prompt_free(scored(" Send the terms. Terms. Terms. Terms. Thank you all.", 6.2), {}),
+        "a prompt word back to back is a run, not speech");
+    require(!steno::stands_without_prompt_free(scored(" Terms in here. Terms in here. Thank you all.", 6.2), {}),
+        "a phrase with a prompt word said twice in a row is a run too");
+    require(!steno::stands_without_prompt_free(scored(" Terms.", 6.2), {}), "a prompt word alone has no other text to support it");
+}
+
 // Names and configured vocabulary are judged by their own first occurrence,
 // not by a worst word or by the label word.
 void test_vocabulary_and_names() {
@@ -289,6 +310,7 @@ int main() {
     test_fabrication_rejects_regardless_of_length();
     test_supported_first_occurrence_with_uncorroborated_run();
     test_genuine_repetition_stands();
+    test_unfinished_prompt_free_decode();
     test_vocabulary_and_names();
     test_replacement();
     test_retry_and_preview();

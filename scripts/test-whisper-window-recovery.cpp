@@ -182,6 +182,124 @@ void test_echoed_prompt_is_rejected() {
         "recovered speech that does not echo the previous window still replaces it");
 }
 
+// The shape of a real case: the window's audio starts at "Name tags", and its
+// text started two sentences later.
+const std::string kSkippedOpening =
+    " The kids really enjoyed it, and you were very patient with all their questions. Hi. For the piano "
+    "delivery. Please use the door on the left side.";
+const std::string kHeardOpening =
+    " Name tags are in the blue box under the front desk. Hi, just a quick note to say thanks for";
+const std::string kWholeWindow =
+    " Name tags are in the blue box under the front desk. Hi, just a quick note to say thanks for "
+    "the ride yesterday. The kids really enjoyed it, and you were very patient with all their questions. "
+    "Hi. For the piano delivery, please use the door on the left side.";
+const std::string kWindowBefore =
+    " Ellen wants to move the workshop from the library into the main hall. And the caterer needs "
+    "a final count by Monday, October 5th.";
+
+void test_skipped_opening() {
+    require(steno::skips_opening(words(kHeardOpening), words(kSkippedOpening), words(kWindowBefore)),
+        "a window that starts two sentences late skipped its opening");
+    require(!steno::skips_opening(words(kHeardOpening), words(kWholeWindow), words(kWindowBefore)),
+        "a window that starts where the audio does is whole");
+    require(classify(kSkippedOpening, kWindowBefore, 16.3) == WindowDefect::None,
+        "no rule about the text alone finds a skipped opening");
+    require(!steno::skips_opening(words(" Name"), words(kWholeWindow), {}), "one word heard proves nothing");
+    require(!steno::skips_opening(words(" Thanks."), words(kSkippedOpening), {}), "a decode that stops early proves nothing");
+    require(!steno::skips_opening(words(kHeardOpening), {}, {}), "a window without words isn't judged");
+    // When the new decode ends too early, only the opening is put in front of
+    // the window's own words.
+    const steno::Opening opening = steno::locate_opening(words(kWholeWindow), words(kSkippedOpening));
+    require(opening.found && words(kWholeWindow)[opening.heard_at] == words(kSkippedOpening)[opening.window_at],
+        "the shared words are found in both texts");
+    require(steno::repeated_start(words(" by Monday, October 5th. Name tags"), words(kWindowBefore)) == 4,
+        "the end of the window before is not written twice");
+    require(steno::repeated_start(words(kWholeWindow), words(kWindowBefore)) == 0, "new speech repeats nothing");
+    require(steno::repeated_start(words(" 5th floor"), words(kWindowBefore)) == 0, "one shared word is chance");
+    // A window's text can belong to later audio. Then nothing is shared, and
+    // the new words go in front only when two decodes heard them.
+    const std::string later = " The driver will call first, so keep your phone close on Friday morning.";
+    require(steno::comes_before(words(kHeardOpening), words(later), words(kHeardOpening + " the ride")),
+        "speech two decodes agree on goes before text from later audio");
+    require(!steno::comes_before(words(kHeardOpening), words(later), {}), "one decode is not enough");
+    require(!steno::comes_before(words(kHeardOpening), words(later), words(" The city is in the middle of the city now.")),
+        "two decodes that disagree are guesses");
+    require(!steno::comes_before(words(kHeardOpening), words(kWholeWindow), words(kHeardOpening)),
+        "words the window has are not put in front of it again");
+    // The two decodes may spell the first words differently.
+    require(!steno::skips_opening(words(" Johanna on October 9th at 3 p.m."), words(" Joanna, on October 9th at 3 p.m."), {}),
+        "a name spelled another way is the same opening");
+    require(!steno::skips_opening(words(" My number is 212-555-0143. Call me after six."),
+                words(" My number's 2-1-2-5-5-5-0-1-4-3. Call me after six. Thanks, Nina."), {}),
+        "a number spelled digit by digit is the same opening");
+    require(!steno::skips_opening(words(" is bringing the folding chairs, and she's already found 40 of them"),
+                words(" Marianne's bringing the folding chairs, and she's already found 40 of them for Sunday."), {}),
+        "small differences at the start are not a skipped opening");
+    require(!steno::skips_opening(words(" Well, so on October 9th"), words(" On October 9th"), {}),
+        "two filler words are not a skipped opening");
+    // The window before already holds these words, so putting them back would
+    // write them twice.
+    require(!steno::skips_opening(words(" by Monday, October 5th. The kids really enjoyed it"), words(kSkippedOpening),
+                words(kWindowBefore)),
+        "speech the window before holds is not missing");
+
+    const auto replaces = [](const std::string & now, const std::string & following = "") {
+        return steno::opening_restored(words(kSkippedOpening), words(now), words(kWindowBefore), words(following));
+    };
+    require(replaces(kWholeWindow), "text with the opening and everything else replaces the window");
+    require(!replaces(kHeardOpening), "text that loses what the window holds never replaces it");
+    require(!replaces(kSkippedOpening), "the same text never replaces the window");
+    require(!replaces(kSkippedOpening + " Thank you for watching this one."), "words added after the end are not the opening");
+    require(!replaces(kWholeWindow + kWholeWindow), "text that says everything twice never replaces the window");
+    // A window that skips past its own audio holds words of the window after.
+    require(replaces(kHeardOpening + " the ride yesterday.", kSkippedOpening + " The driver will call first."),
+        "text replaces the window when the window after holds the rest");
+    require(!replaces(kHeardOpening + " the ride yesterday.", " The driver will call first."),
+        "text never replaces the window when the rest is nowhere");
+    require(!replaces(kWholeWindow, kWholeWindow), "text the window after already holds never replaces the window");
+}
+
+// One new decode is enough when it proves that nothing was skipped.
+void test_false_alarm() {
+    const auto stops = [](const std::string & heard, const std::string & window, const std::string & decoded) {
+        return steno::is_false_alarm(words(heard), words(window), words(decoded));
+    };
+    const std::string number = " 1124. Setup opens at 7 a.m. on the 12th, so plan to get there early."
+        " I told Marcus this morning that nobody minds the delay, and they only want to hear how it is going.";
+    const std::string spelled = " 1-1-2-4, setup opens at 7am on the 12th. So plan to get there early."
+        " I told Marcus this morning that nobody minds the delay, and they only want to hear how it is going.";
+    require(stops(" 1 1 2 4. Setup opens at", number, spelled), "false alarm, stop: a number spelled another way");
+    require(stops(" the U.S. and U.S. and U.S. and U.S. and U", " Review for budget review. We have ten weeks left.",
+                " for budget review, we have ten weeks left."),
+        "false alarm, stop: the first words heard were one phrase over and over");
+    require(stops(" The kids really enjoyed it, and you were very patient", kWholeWindow, kWholeWindow),
+        "false alarm, stop: the first words heard were later ones");
+
+    require(!stops(kHeardOpening, kSkippedOpening, kSkippedOpening), "new decode skipped it too, keep trying");
+    require(!stops(kHeardOpening, kSkippedOpening, kWholeWindow), "a decode with the missing opening is no false alarm");
+    require(!stops(kHeardOpening + " the ride yesterday", kSkippedOpening, " Hello there. " + kSkippedOpening),
+        "words shared later on are not the window's opening");
+    require(!stops(" 1 1 2 4. Setup opens at", number, " 1-1-2-4, setup opens at"), "a short decode proves nothing");
+    require(!stops(" 1 1 2 4. Setup opens at", number, ""), "nor does an empty one");
+    require(!stops(" Please call Anna today, okay okay okay okay okay okay okay okay okay okay okay okay", number, spelled),
+        "words before a repeated one may be missing speech");
+    require(!stops("", number, spelled), "nothing heard proves nothing");
+}
+
+// Without spaces a whole sentence is one word, so these checks must not run.
+void test_languages_without_spaces() {
+    require(steno::runs_words_together(" 今天的会议改到下午三点。"), "Chinese has no spaces");
+    require(steno::runs_words_together(" 会議は三時からです。"), "Japanese has no spaces");
+    require(steno::runs_words_together("カメラ"), "nor has kana alone");
+    require(steno::runs_words_together(" การประชุมเริ่มบ่ายสามโมง"), "nor has Thai");
+    require(steno::runs_words_together(" send it to 李"), "one character is enough");
+    require(!steno::runs_words_together(" The meeting is at 3."), "English has spaces");
+    require(!steno::runs_words_together(" Réunion à Noël, señor. Größe: 5 €"), "so do accented languages");
+    require(!steno::runs_words_together(" Встреча в три часа."), "so does Russian");
+    require(!steno::runs_words_together(" 회의는 세 시에 시작합니다."), "so does Korean");
+    require(!steno::runs_words_together("\xE4\xBB"), "a cut-off character is not read past the end");
+}
+
 void test_pieces() {
     const size_t rate = 16000;
     std::vector<float> audio(30 * rate, 0.5f);
@@ -225,6 +343,9 @@ int main() {
     test_classification();
     test_replacement();
     test_echoed_prompt_is_rejected();
+    test_skipped_opening();
+    test_false_alarm();
+    test_languages_without_spaces();
     test_pieces();
     if (failures != 0) {
         std::cerr << failures << " window-recovery check(s) failed\n";

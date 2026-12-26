@@ -9,7 +9,12 @@ enum WhisperTranscriptDecoder {
             }
 
             struct Token: Decodable {
+                var text: String?
                 var p: Double?
+
+                /// `[_BEG_]` or `[_TT_150]`, which whisper-cli lists among the
+                /// words. They say nothing about how well the words were heard.
+                var isTimestamp: Bool { text == "[_BEG_]" || text?.hasPrefix("[_TT_") == true }
             }
 
             var offsets: Offsets?
@@ -32,10 +37,7 @@ enum WhisperTranscriptDecoder {
         for item in output.transcription {
             let segmentText = WhisperCLITranscriptionEngine.stripArtifacts(item.text)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let confidences = item.tokens?.compactMap(\.p) ?? []
-            let segmentConfidence = confidences.isEmpty
-                ? nil
-                : confidences.reduce(0, +) / Double(confidences.count)
+            let confidences = item.tokens?.filter { !$0.isTimestamp }.compactMap(\.p) ?? []
             tokenConfidences.append(contentsOf: confidences)
 
             let startMS = item.offsets?.from ?? 0
@@ -48,7 +50,7 @@ enum WhisperTranscriptDecoder {
                         startMS: startMS,
                         endMS: endMS,
                         text: segmentText,
-                        confidence: segmentConfidence
+                        confidence: RawTranscript.meanConfidence(confidences)
                     )
                 )
             }
@@ -58,14 +60,11 @@ enum WhisperTranscriptDecoder {
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let durationMS = segments.map(\.endMS).max() ?? 0
-        let avgConfidence = tokenConfidences.isEmpty
-            ? nil
-            : tokenConfidences.reduce(0, +) / Double(tokenConfidences.count)
 
         return RawTranscript(
             text: text,
             segments: segments,
-            avgConfidence: avgConfidence,
+            avgConfidence: RawTranscript.meanConfidence(tokenConfidences),
             durationMS: durationMS
         )
     }
