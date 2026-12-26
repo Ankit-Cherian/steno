@@ -516,7 +516,7 @@ struct DayLineTransitionTests {
         let line = try await line(host)
         line.pointerMoved(to: point(index, on: line))
         #expect(await host.settle { card(host) != nil })
-        let check = { @MainActor (when: String) in
+        let check: @MainActor (String) async throws -> Void = { when in
             await host.pump(.milliseconds(150))
             let shown = try #require(self.card(host)), window = host.window.frame, frame = shown.screenFrame
             #expect(window.contains(frame), "\(when): the card is \(frame) in \(window)")

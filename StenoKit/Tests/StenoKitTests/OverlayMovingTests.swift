@@ -242,7 +242,10 @@ struct OverlayMovingTests {
         say(9, 1, on: presenter)
         let grab = CGPoint(x: pool(presenter).midX, y: pool(presenter).midY)
         drag(presenter, by: delta, letGo: false)
-        for (index, change) in [{ self.say(300, 2, on: presenter) }, { presenter.show(state: .transcribing) }, { presenter.show(state: Self.problem) }].enumerated() {
+        let changes: [() -> Void] = [
+            { say(300, 2, on: presenter) }, { presenter.show(state: .transcribing) }, { presenter.show(state: Self.problem) },
+        ]
+        for (index, change) in changes.enumerated() {
             change()
             expectOnScreen(presenter, OverlayTestDisplays.external, "change \(index)")
             let before = pool(presenter)
