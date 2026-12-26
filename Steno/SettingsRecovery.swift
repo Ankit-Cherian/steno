@@ -6,13 +6,11 @@ struct ErrorRecoveryTarget: Equatable {
     let section: SettingsSection
 }
 
-/// Chooses the Settings page that "Review settings" opens for the problems
-/// shown on the Dictate tab.
+/// Chooses the page that can resolve the problem in the main window.
 enum SettingsRecovery {
     struct Context {
         var microphone: PermissionDiagnostics.AccessStatus
         var accessibility: PermissionDiagnostics.AccessStatus
-        var inputMonitoring: PermissionDiagnostics.AccessStatus
         var lastError: String
         var lastErrorTarget: ErrorRecoveryTarget?
         var hotkeyMessage: String
@@ -31,11 +29,7 @@ enum SettingsRecovery {
             }
             return target.section
         }
-        let shortcutPermissionsMissing = context.accessibility != .granted || context.inputMonitoring != .granted
-        if !context.hotkeyMessage.isEmpty {
-            return shortcutPermissionsMissing ? .permissions : .recording
-        }
-        // Inserting text needs Accessibility; without it that is the fix.
-        return context.accessibility != .granted ? .permissions : .recording
+        // Check Again retries registration here even when access already appears granted.
+        return context.accessibility != .granted || !context.hotkeyMessage.isEmpty ? .permissions : .recording
     }
 }

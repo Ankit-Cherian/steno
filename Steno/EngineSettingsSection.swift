@@ -107,7 +107,7 @@ struct EngineSettingsSection: View {
         if controller.activeModelDownloadID == option.modelID {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Downloading")
-                    .font(.system(size: 12))
+                    .groveFont(12)
                     .foregroundStyle(theme.ink2)
                 ProgressView()
                     .progressViewStyle(.linear)
@@ -385,7 +385,7 @@ struct EngineSettingsSection: View {
                 .foregroundStyle(setupCheckColor(stage.outcome))
                 .accessibilityHidden(true)
             Text(stage.title)
-                .font(.system(size: 12, weight: .medium))
+                .groveFont(12, .medium)
                 .foregroundStyle(theme.ink)
             Text(stage.detail)
                 .settingsFont(.caption)
@@ -441,7 +441,7 @@ private struct ModelBadge: View {
     /// No chips on rows: status is a coloured word.
     var body: some View {
         Text(text)
-            .font(.system(size: 12, weight: isAccent ? .medium : .regular))
+            .groveFont(12, isAccent ? .medium : .regular)
             .foregroundStyle(isAccent ? theme.accent : theme.ink3)
     }
 }

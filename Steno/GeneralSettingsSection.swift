@@ -50,7 +50,7 @@ struct GeneralSettingsSection: View {
                 Link("Release notes", destination: Self.releaseNotesURL)
                     .foregroundStyle(theme.accent)
             }
-            .font(.system(size: 12))
+            .groveFont(12)
             .foregroundStyle(theme.ink3)
             .padding(.top, 18)
         }
@@ -85,11 +85,11 @@ struct GeneralSettingsSection: View {
     }
 }
 
-/// "Steno 1.1 (5)" from the bundle.
+/// "Steno 1.2.0 (6)" from the bundle.
 enum SettingsSidebarVersion {
     static var line: String {
         let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "1.1"
+        let version = info?["CFBundleShortVersionString"] as? String ?? "1.2"
         let build = info?["CFBundleVersion"] as? String
         return build.map { "Steno \(version) (\($0))" } ?? "Steno \(version)"
     }

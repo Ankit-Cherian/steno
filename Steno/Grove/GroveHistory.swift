@@ -11,15 +11,23 @@ struct GroveHistoryView: View {
     @Binding var searchQuery: String
     @Binding var focusRequest: HistoryFocusRequest?
     @State private var selectedFilter: HistoryFilter
-    @State private var selectedEntryID: UUID?
+    /// Search can show a different row without changing the user's choice.
+    @State private var chosenEntryID: UUID?
     /// The last filtered list, reused while the dictations, the search and the filter are the
     /// same. The body asks for it several times per redraw.
     @State private var filterMemo = GroveHistoryFilterMemo()
     /// What was said around the open dictation, kept while the dictations and the selection are
     /// the same: it searches all of them.
     @State private var aroundMemo = GroveAroundThenMemo()
-    @State private var picksWord = false
+    /// The dictation whose next clicked word opens Fix a Word.
+    @State private var pickingEntryID: UUID?
     @State private var whatHappenedRequest = 0
+    /// Where the open dictation is in the list, so deleting it opens the one that takes its place.
+    @State private var openPlace = GroveOpenPlace()
+    /// The day drawn, so midnight renames the day titles.
+    @State private var day: Date
+    /// The time now. Replaceable in tests.
+    private let clock: () -> Date
     @StateObject private var listKeys = GroveKeyFocus()
     @FocusState private var searchFocused: Bool
     private let initialFix: FixWordState?
@@ -33,11 +41,14 @@ struct GroveHistoryView: View {
         initialFilter: HistoryFilter = .all,
         initialFix: FixWordState? = nil,
         initialFixResult: FixWordResult? = nil,
-        initialBeforeCleanupExpanded: Bool = false
+        initialBeforeCleanupExpanded: Bool = false,
+        clock: @escaping () -> Date = { Date() }
     ) {
+        self.clock = clock
+        _day = State(initialValue: CurrentDay.start(of: clock()))
         _searchQuery = searchQuery
         _focusRequest = focusRequest
-        _selectedEntryID = State(initialValue: initialSelectedEntryID)
+        _chosenEntryID = State(initialValue: initialSelectedEntryID)
         _selectedFilter = State(initialValue: initialFilter)
         self.initialFix = initialFix
         self.initialFixResult = initialFixResult
@@ -50,40 +61,47 @@ struct GroveHistoryView: View {
                 .frame(width: GroveMetrics.historyListWidth)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .background(theme.panelBackground())
-            GroveHistoryReader(
-                entry: selectedEntry, empty: readerEmpty, query: searchQuery,
-                around: aroundThen, picksWord: $picksWord, whatHappenedRequest: whatHappenedRequest,
-                initialFix: initialFix, initialFixResult: initialFixResult,
-                initialBeforeCleanupExpanded: initialBeforeCleanupExpanded,
-                onCopy: copy, onFixWord: beginFixWord, onRerun: cleanUpAgain,
-                onRestore: { controller.restoreOriginalCleanup(for: $0) },
-                onDelete: confirmDelete, onWhatHappened: showWhatHappened,
-                onSelect: { select($0, focusList: $1) })
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .background(theme.panelBackground())
+            Group {
+                if let selectedEntry {
+                    GroveHistoryReader(
+                        entry: selectedEntry, query: searchQuery,
+                        around: aroundThen, picksWord: picksWord, whatHappenedRequest: whatHappenedRequest,
+                        initialFix: initialFix, initialFixResult: initialFixResult,
+                        initialBeforeCleanupExpanded: initialBeforeCleanupExpanded,
+                        onCopy: copy, onFixWord: beginFixWord, onRerun: cleanUpAgain,
+                        onRestore: { controller.restoreOriginalCleanup(for: $0) },
+                        onDelete: confirmDelete, onWhatHappened: showWhatHappened,
+                        onSelect: { select($0, focusList: $1) })
+                } else {
+                    emptyHistory
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(theme.panelBackground())
         }
         .groveColumn(theme, fillsHeight: true)
+        .followsCurrentDay($day, clock: clock)
         .dictationCommands(commandActions)
         .onAppear {
             restorePlace()
             applyFocusRequest()
             reconcileSelection()
         }
-        .onChange(of: listRevision) { _ in reconcileSelection() }
         .onChange(of: focusRequest) { _ in applyFocusRequest() }
-        .onChange(of: selectedEntryID) { id in
-            picksWord = false
-            places?.historyEntryID = id
+        .onChange(of: selectedEntry?.id) { id in
+            if pickingEntryID != id { pickingEntryID = nil }
+            reconcileSelection()
         }
+        .onChange(of: chosenEntryID) { places?.historyEntryID = $0 }
         .onChange(of: selectedFilter) { places?.historyFilter = $0 }
     }
 
     /// Comes back to the dictation and filter shown when History was last left, unless this
     /// view was opened on a dictation of its own.
     private func restorePlace() {
-        guard let places, selectedEntryID == nil else { return }
+        guard let places, chosenEntryID == nil else { return }
         if let filter = places.historyFilter { selectedFilter = filter }
-        selectedEntryID = places.historyEntryID
+        chosenEntryID = places.historyEntryID
     }
 
     /// ⌘F focuses the search, ⌘E starts Fix a Word, ⌘I shows How it was written. The keys can
@@ -93,23 +111,21 @@ struct GroveHistoryView: View {
         return DictationCommandActions(
             search: { searchFocused = true },
             fixWord: entry.flatMap { entry in
-                entry.hasWords && WordFixers.current(for: controller).isAvailable ? { selectedEntry.map(beginFixWord) } : nil
+                entry.hasWords ? { selectedEntry.map(beginFixWord) } : nil
             },
             howItWasWritten: entry.map { _ in { selectedEntry.map(showWhatHappened) } })
     }
 
     // MARK: List
 
-    /// The search field, then the dictations by day, or a line that says why there are none.
+    /// Keep the search field in place even when the list is empty.
     private var listPanel: some View {
         VStack(alignment: .leading, spacing: 0) {
             GroveSearchField(text: $searchQuery, filter: $selectedFilter, focus: $searchFocused,
                              onDeleteAll: confirmDeleteAll)
                 .padding(.bottom, 14)
-            if controller.recentEntries.isEmpty {
-                firstRun
-            } else if filteredEntries.isEmpty {
-                noMatches
+            if filteredEntries.isEmpty {
+                Spacer(minLength: 0)
             } else {
                 list
             }
@@ -121,11 +137,11 @@ struct GroveHistoryView: View {
 
     private var list: some View {
         GroveHistoryRows(
-            items: filterMemo.items(controller.recentEntries, query: searchQuery, filter: selectedFilter),
+            items: filterMemo.items(controller.recentEntries, query: searchQuery, filter: selectedFilter, day: day),
             countLine: trimmedQuery.isEmpty ? nil
                 : filteredEntries.count == 1 ? "1 dictation matches “\(trimmedQuery)”"
-                : "\(filteredEntries.count) dictations match “\(trimmedQuery)”",
-            selectedEntryID: selectedEntryID, showsFocus: listKeys.isFocused,
+                : "\(filteredEntries.count.formatted()) dictations match “\(trimmedQuery)”",
+            selectedEntryID: selectedEntry?.id, showsFocus: listKeys.isFocused,
             onSelect: { select($0, focusList: true) }, menu: { menu(for: $0) })
             .equatable()
             .background(GroveKeyHandling(
@@ -137,49 +153,38 @@ struct GroveHistoryView: View {
             .accessibilityLabel("Dictations")
     }
 
-    private var firstRun: some View {
+    private var emptyHistory: some View {
         VStack(alignment: .leading, spacing: 4) {
-            GroveQuill(colors: .quiet(theme))
-                .frame(width: 24, height: 24)
-                .padding(.bottom, 6)
-                .accessibilityHidden(true)
-            Text("No dictations yet")
-                .groveFont(13, .semibold)
-                .foregroundStyle(theme.inkColor)
-            Text("Each finished dictation is saved here, on this Mac. History keeps the latest 1,000.")
-                .groveFont(13)
-                .foregroundStyle(theme.ink3Color)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private var noMatches: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if trimmedQuery.isEmpty {
-                Text("No dictations in “\(selectedFilter.menuTitle)”")
-                    .groveFont(13, .semibold)
-                    .foregroundStyle(theme.inkColor)
-                Button("Show All") { selectedFilter = .all }
-                    .buttonStyle(.groveText)
-                    .padding(.leading, -8)
-            } else {
-                Text("No dictations match “\(trimmedQuery)”")
-                    .groveFont(13, .semibold)
-                    .foregroundStyle(theme.inkColor)
-                Text("Check the spelling or try another word.")
+            if controller.recentEntries.isEmpty {
+                GroveQuill(colors: .quiet(theme))
+                    .frame(width: 24, height: 24)
+                    .padding(.bottom, 6)
+                    .accessibilityHidden(true)
+                Text("No dictations yet")
+                Text("History keeps your last 1,000 dictations on this Mac.")
                     .groveFont(13)
                     .foregroundStyle(theme.ink3Color)
-                Button("Clear Search") { searchQuery = "" }
-                    .buttonStyle(.groveText)
-                    .padding(.leading, -8)
+            } else if trimmedQuery.isEmpty {
+                Text("No dictations in “\(selectedFilter.menuTitle)”")
+            } else {
+                Text("No dictations match")
+                Text("Try another word or clear the search.")
+                    .groveFont(13)
+                    .foregroundStyle(theme.ink3Color)
             }
-            Spacer(minLength: 0)
+            if selectedFilter != .all {
+                Button("Show All") {
+                    selectedFilter = .all
+                    searchQuery = ""
+                }
+                .buttonStyle(.groveText)
+                .padding(.leading, -8)
+            }
         }
-        .padding(.horizontal, 10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .groveFont(15, .semibold)
+        .foregroundStyle(theme.inkColor)
+        .grovePanelInset()
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
@@ -187,7 +192,7 @@ struct GroveHistoryView: View {
         if entry.hasWords {
             Button("Copy") { copy(entry) }
         }
-        if entry.hasWords, WordFixers.current(for: controller).isAvailable {
+        if entry.hasWords {
             Button("Fix a Word…") { beginFixWord(entry) }
         }
         Button("How It Was Written") { showWhatHappened(entry) }
@@ -206,19 +211,17 @@ struct GroveHistoryView: View {
             searchQuery = ""
             selectedFilter = .all
         }
-        selectedEntryID = entry.id
+        chosenEntryID = entry.id
         if focusList { listKeys.request() }
     }
 
     private func move(_ direction: GroveMove) {
         let entries = filteredEntries
-        guard let index = entries.firstIndex(where: { $0.id == selectedEntryID }) else {
-            selectedEntryID = entries.first?.id
-            return
-        }
+        guard !entries.isEmpty else { return }
+        let index = entries.firstIndex(where: { $0.id == chosenEntryID }) ?? 0
         switch direction {
-        case .up: selectedEntryID = entries[max(0, index - 1)].id
-        case .down: selectedEntryID = entries[min(entries.count - 1, index + 1)].id
+        case .up: chosenEntryID = entries[max(0, index - 1)].id
+        case .down: chosenEntryID = entries[min(entries.count - 1, index + 1)].id
         default: break
         }
     }
@@ -236,24 +239,32 @@ struct GroveHistoryView: View {
     }
 
     private func beginFixWord(_ entry: TranscriptEntry) {
-        guard entry.hasWords, WordFixers.current(for: controller).isAvailable else { return }
-        selectedEntryID = entry.id
-        picksWord = true
+        guard entry.hasWords else { return }
+        chosenEntryID = entry.id
+        pickingEntryID = entry.id
+    }
+
+    /// Belongs to one dictation, so starting it on a row that is not open yet survives opening it.
+    private var picksWord: Binding<Bool> {
+        Binding(get: { pickingEntryID != nil && pickingEntryID == selectedEntry?.id },
+                set: { pickingEntryID = $0 ? selectedEntry?.id : nil })
     }
 
     private func showWhatHappened(_ entry: TranscriptEntry) {
-        selectedEntryID = entry.id
+        chosenEntryID = entry.id
         whatHappenedRequest += 1
     }
 
     private func confirmDelete(_ entry: TranscriptEntry) {
         guard let feedback else { return }
+        // The dialog's buttons go away with the keyboard, so the list takes it back.
         feedback.confirm(title: HistoryRules.deleteOneTitle, message: HistoryRules.deleteOneMessage,
-                         confirmTitle: HistoryRules.deleteOneButton) {
+                         confirmTitle: HistoryRules.deleteOneButton, onConfirm: {
+            listKeys.request()
             controller.deleteEntry(entry) { deleted in
                 if deleted { feedback.post("Dictation deleted", systemImage: "trash") }
             }
-        }
+        }, onCancel: { listKeys.request() })
     }
 
     private func confirmDeleteAll() {
@@ -271,14 +282,16 @@ struct GroveHistoryView: View {
         guard let request = focusRequest else { return }
         searchQuery = ""
         selectedFilter = .all
-        selectedEntryID = request.entryID
+        // While History opens, going from the older filter back to All is not seen as a change.
+        places?.historyFilter = .all
+        chosenEntryID = request.entryID
         if request.showsWhatHappened { whatHappenedRequest += 1 }
         focusRequest = nil
     }
 
     private func reconcileSelection() {
-        if !filteredEntries.contains(where: { $0.id == selectedEntryID }) {
-            selectedEntryID = filteredEntries.first?.id
+        if !controller.recentEntries.contains(where: { $0.id == chosenEntryID }) {
+            chosenEntryID = selectedEntry?.id
         }
     }
 
@@ -290,27 +303,32 @@ struct GroveHistoryView: View {
         filterMemo.entries(controller.recentEntries, query: searchQuery, filter: selectedFilter)
     }
 
-    /// Changes when the filtered list is rebuilt, which is when the selection may need to move.
-    private var listRevision: Int {
-        _ = filteredEntries
-        return filterMemo.revision
-    }
-
-    /// Why the reader has no dictation to show.
-    private var readerEmpty: GroveHistoryReader.Empty {
-        if controller.recentEntries.isEmpty { return .noDictations }
-        guard filteredEntries.isEmpty else { return .noSelection }
-        return trimmedQuery.isEmpty ? .noneInFilter(selectedFilter.menuTitle) : .noMatches
-    }
-
     private var selectedEntry: TranscriptEntry? {
-        filteredEntries.first { $0.id == selectedEntryID }
+        let entries = filteredEntries
+        if let index = entries.firstIndex(where: { $0.id == chosenEntryID }) {
+            openPlace.id = chosenEntryID
+            openPlace.index = index
+            return entries[index]
+        }
+        // Hidden by a search or a filter, the open dictation gives way to the first one listed.
+        // Deleted, it gives way to the one that moved into its place.
+        guard !entries.isEmpty, let index = openPlace.index, openPlace.id == chosenEntryID,
+              !controller.recentEntries.contains(where: { $0.id == chosenEntryID }) else { return entries.first }
+        return entries[min(index, entries.count - 1)]
     }
 
     private var aroundThen: [TranscriptEntry] {
         guard let selectedEntry else { return [] }
         return aroundMemo.around(selectedEntry, in: controller.recentEntries)
     }
+}
+
+/// The open dictation's position in the list when it was last drawn. A class, so noting it
+/// redraws nothing.
+@MainActor
+private final class GroveOpenPlace {
+    var id: UUID?
+    var index: Int?
 }
 
 /// History's list: the dictations by day, the selected one marked. It compares the list it was
@@ -358,16 +376,19 @@ private struct GroveHistoryRows<Menu: View>: View, @preconcurrency Equatable {
                                 onSelect(entry)
                             }
                             .equatable()
-                            .id(entry.id)
                             .contextMenu { menu(entry) }
                             .accessibilityIdentifier("history.row.\(entry.id.uuidString)")
                             .padding(.bottom, endsDay ? 14 : 0)
                         }
                     }
                 }
+                // The focused row's ring is drawn 2 pt outside the row, where the list would cut it.
+                .padding(2)
             }
+            .padding(-2)
             .onChange(of: selectedEntryID) { id in
-                if let id { withAnimation(nil) { scroll.scrollTo(id) } }
+                // By the list's own id, which it can look up. Any other id it finds by building rows to ask them.
+                if let id { withAnimation(nil) { scroll.scrollTo(GroveHistoryListItem.ID.row(id)) } }
             }
         }
     }
@@ -376,8 +397,7 @@ private struct GroveHistoryRows<Menu: View>: View, @preconcurrency Equatable {
 /// The reader: where a dictation went and when, the words large, four text actions, how it was
 /// written, what was said around it, and the words before cleanup. It sits on the window's ground.
 struct GroveHistoryReader: View {
-    let entry: TranscriptEntry?
-    var empty: Empty = .noSelection
+    let entry: TranscriptEntry
     let query: String
     let around: [TranscriptEntry]
     @Binding var picksWord: Bool
@@ -400,6 +420,7 @@ struct GroveHistoryReader: View {
     /// The lines the words take without the limit.
     @State private var wrappedLines = 0
     @State private var didApplyInitialState = false
+    @State private var rerunDiff = CleanupDiffMemo()
 
     private static let whatHappenedID = "history.whatHappened"
 
@@ -407,14 +428,12 @@ struct GroveHistoryReader: View {
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if let entry {
-                        content(entry)
-                    } else {
-                        placeholder(title: empty.title, message: empty.message)
-                    }
+                    content(entry)
                 }
                 .grovePanelInset()
                 .frame(maxWidth: .infinity, alignment: .topLeading)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Selected dictation")
             }
             .onChange(of: whatHappenedRequest) { _ in
                 withAnimation(nil) { scroll.scrollTo(Self.whatHappenedID, anchor: .center) }
@@ -425,45 +444,10 @@ struct GroveHistoryReader: View {
             didApplyInitialState = true
             beforeCleanupExpanded = initialBeforeCleanupExpanded
         }
-        .onChange(of: entry?.id) { _ in
+        .onChange(of: entry.id) { _ in
             beforeCleanupExpanded = false
             showsAllWords = false
         }
-    }
-
-    /// Why there is no dictation to read: none yet, none that match, or none chosen.
-    enum Empty: Equatable {
-        case noDictations
-        case noMatches
-        /// No dictation in the named filter.
-        case noneInFilter(String)
-        case noSelection
-
-        var title: String {
-            switch self {
-            case .noDictations: "Nothing here yet"
-            case .noMatches: "No dictations match"
-            case .noneInFilter: "No dictations to show"
-            case .noSelection: "Select a dictation"
-            }
-        }
-
-        var message: String {
-            switch self {
-            case .noDictations: "Your dictations appear here as you make them."
-            case .noMatches: "Try another word, or clear the search."
-            case .noneInFilter(let filter): "None are in “\(filter)”."
-            case .noSelection: "Read it, copy it, or see how it was written."
-            }
-        }
-    }
-
-    private func placeholder(title: String, message: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).groveFont(15, .semibold).foregroundStyle(theme.inkColor)
-            Text(message).groveFont(13).foregroundStyle(theme.ink3Color)
-        }
-        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -494,7 +478,8 @@ struct GroveHistoryReader: View {
             }
             .padding(.bottom, 24)
         }
-        BeforeCleanupView(before: entry.rawText, after: entry.cleanText, isExpanded: $beforeCleanupExpanded)
+        BeforeCleanupView(before: entry.rawText, after: entry.cleanText,
+                          concealsCopy: entry.concealedCopy == true, isExpanded: $beforeCleanupExpanded)
     }
 
     /// The dictation at the hero sizes: 22 pt to 140 characters, 17 pt to 500, then 15 pt capped
@@ -505,7 +490,7 @@ struct GroveHistoryReader: View {
         let capped = GroveHero.lineLimit(for: text).map { wrappedLines > $0 } ?? false
         if !entry.hasWords {
             Text(entry.insertionStatus == .noSpeech ? "No speech detected" : "No text")
-                .font(.system(size: 22))
+                .groveFont(22)
                 .foregroundStyle(theme.ink3Color)
                 .padding(.bottom, 12)
         } else {
@@ -540,7 +525,7 @@ struct GroveHistoryReader: View {
                     .buttonStyle(.groveText)
                     .accessibilityIdentifier("history.copy")
             }
-            if entry.hasWords, WordFixers.current(for: controller).isAvailable {
+            if entry.hasWords {
                 Button("Fix a Word") { onFixWord(entry) }
                     .buttonStyle(.groveText)
             }
@@ -553,20 +538,17 @@ struct GroveHistoryReader: View {
         }
     }
 
-    /// What to say beside the words when it did not end as a normal insert, or when cleanup ran
-    /// again. Plain sentences with their action as a text button.
     @ViewBuilder
     private func notes(_ entry: TranscriptEntry) -> some View {
-        if entry.insertionStatus == .failed {
-            (Text("Not inserted.").fontWeight(.medium).foregroundColor(theme.cautionColor)
-                + Text(" Copy it from here and paste it where you need it.").foregroundColor(theme.ink2Color))
+        if let advice = entry.delivery.recoveryAdvice {
+            Text(advice)
                 .groveFont(13)
+                .foregroundStyle(theme.ink2Color)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 10)
-                .accessibilityElement(children: .combine)
         }
         if let original = entry.originalCleanText {
-            let changes = CleanupDiff.changeCount(before: original, after: entry.cleanText)
+            let changes = rerunDiff.segments(before: original, after: entry.cleanText).filter { $0.kind != .same }.count
             HStack(spacing: 6) {
                 Text("Cleanup ran again with your current settings: \(changes == 1 ? "1 change" : "\(changes) changes").")
                     .groveFont(13)
@@ -582,8 +564,7 @@ struct GroveHistoryReader: View {
 
     @ViewBuilder
     private func howItWasWritten(_ entry: TranscriptEntry) -> some View {
-        if let record = DictationRecordBridge.record(for: entry),
-           let model = GroveHowItWasWritten.Model.make(entry: entry, record: record, appName: AppNames.name(for: entry)) {
+        if let model = WhatHappenedSummary(entry: entry, appName: AppNames.name(for: entry)) {
             GroveHowItWasWritten(model: model)
         } else {
             GroveHowItWasWrittenUnavailable()
@@ -592,7 +573,7 @@ struct GroveHistoryReader: View {
 
     private func actions(for entry: TranscriptEntry) -> [TranscriptAccessibilityAction] {
         var actions = [TranscriptAccessibilityAction(name: "Copy") { onCopy(entry) }]
-        if WordFixers.current(for: controller).isAvailable {
+        if entry.hasWords {
             actions.append(TranscriptAccessibilityAction(name: "Fix a Word", perform: { onFixWord(entry) }, startsFixWord: true))
         }
         actions.append(TranscriptAccessibilityAction(name: "How It Was Written") { onWhatHappened(entry) })
@@ -633,8 +614,6 @@ final class GroveHistoryFilterMemo {
     private var value: [TranscriptEntry] = []
     private var itemsDay: Date?
     private var listItems: [GroveHistoryListItem]?
-    /// Counts the times the list was rebuilt, for a cheap "did the list change" check.
-    private(set) var revision = 0
 
     func entries(_ entries: [TranscriptEntry], query: String, filter: HistoryFilter) -> [TranscriptEntry] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -642,21 +621,20 @@ final class GroveHistoryFilterMemo {
         source = entries
         self.query = trimmed
         self.filter = filter
-        value = filter == .all && trimmed.isEmpty ? entries : HistoryRules.entries(entries, matching: trimmed, filter: filter)
+        value = (filter == .all && trimmed.isEmpty ? entries : HistoryRules.entries(entries, matching: trimmed, filter: filter)).newestFirst()
         listItems = nil
-        revision += 1
         return value
     }
 
     /// The filtered list as a flat run of day titles and dictations, so the list can build only
     /// the rows on screen. The titles say "Today" and "Yesterday", so a new day rebuilds it.
-    func items(_ entries: [TranscriptEntry], query: String, filter: HistoryFilter) -> [GroveHistoryListItem] {
+    func items(_ entries: [TranscriptEntry], query: String, filter: HistoryFilter,
+               day: Date = CurrentDay.start(of: Date())) -> [GroveHistoryListItem] {
         let filtered = self.entries(entries, query: query, filter: filter)
-        let day = Calendar.current.startOfDay(for: Date())
         if let listItems, itemsDay == day { return listItems }
         var made: [GroveHistoryListItem] = []
         made.reserveCapacity(filtered.count + 64)
-        for group in HistoryDayGroup.groups(filtered) {
+        for group in HistoryDayGroup.groups(filtered, now: day) {
             made.append(GroveHistoryListItem(id: .header(group.id), kind: .header(group.title)))
             for (index, entry) in group.entries.enumerated() {
                 made.append(GroveHistoryListItem(id: .row(entry.id), kind: .row(entry, endsDay: index == group.entries.count - 1)))

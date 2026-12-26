@@ -105,13 +105,12 @@ struct GroveOnboardingPermissionRow: View {
 
     /// The row's state from what macOS reports. Only the next permission still to allow is
     /// asked for; the ones after it say what they follow. Granted is granted, in any order.
-    static func state(
+    nonisolated static func state(
         status: PermissionDiagnostics.AccessStatus, hasBeenAsked: Bool, isNext: Bool, nextTitle: String
     ) -> State {
-        let presentation = PermissionRow.presentation(for: status, hasBeenAsked: hasBeenAsked)
-        if presentation == .allowed { return .allowed }
+        if status == .granted { return .allowed }
         guard isNext else { return .later(after: nextTitle) }
-        return presentation == .notAllowed ? .openSettings : .allow
+        return status == .denied && hasBeenAsked ? .openSettings : .allow
     }
 
     let symbol: String
@@ -206,15 +205,15 @@ struct GroveOnboardingPermissionRow: View {
 /// The permissions step: the three rows in order, and the speech model only when it is missing.
 struct GrovePermissionsStep: View {
     struct Row: Identifiable {
-        let permission: OnboardingPermission
+        let permission: StenoPermission
         let state: GroveOnboardingPermissionRow.State
-        var id: OnboardingPermission { permission }
+        var id: StenoPermission { permission }
     }
 
     let rows: [Row]
     let speechModelReady: Bool
-    var onAllow: (OnboardingPermission) -> Void = { _ in }
-    var onOpenSettings: (OnboardingPermission) -> Void = { _ in }
+    var onAllow: (StenoPermission) -> Void = { _ in }
+    var onOpenSettings: (StenoPermission) -> Void = { _ in }
     var onOpenSpeechModelSettings: () -> Void = {}
     @Environment(\.groveTheme) private var theme
 
@@ -283,25 +282,6 @@ struct GrovePermissionsStep: View {
     }
 }
 
-extension OnboardingPermission {
-    var symbolName: String {
-        switch self {
-        case .microphone: "mic"
-        case .accessibility: "accessibility"
-        case .inputMonitoring: "keyboard"
-        }
-    }
-
-    /// Why Steno asks, in the quiet design's words. Accessibility says what it is not used for.
-    var reason: String {
-        switch self {
-        case .microphone: "To hear you while you dictate."
-        case .accessibility: "To insert your words where you’re typing. Steno reads nothing else on screen unless you turn on nearby-text continuation."
-        case .inputMonitoring: "To notice the dictation key in any app. It sees that a key was pressed, never which one."
-        }
-    }
-}
-
 // MARK: - First dictation
 
 /// The practice box and the lines around it. The box stays where it is in every phase; the
@@ -309,9 +289,7 @@ extension OnboardingPermission {
 struct GroveOnboardingFirstDictation: View {
     let phase: OnboardingDictationPhase
     let entry: TranscriptEntry?
-    let handsFreeKeyName: String?
-    /// Hold Option is on in Settings › Recording.
-    var optionHold = true
+    let shortcuts: DictationShortcuts
     var onOpenMicrophoneSettings: () -> Void = {}
     @Environment(\.groveTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -339,6 +317,8 @@ struct GroveOnboardingFirstDictation: View {
                 .padding(.bottom, 6)
             subtitle
                 .groveFont(13)
+                .foregroundStyle(theme.ink2Color)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(minHeight: 22, alignment: .topLeading)
                 .padding(.bottom, 14)
             box
@@ -355,83 +335,71 @@ struct GroveOnboardingFirstDictation: View {
     @ViewBuilder
     private var subtitle: some View {
         if isDone {
-            doneSubtitle
-        } else if let start = Self.start(optionHold: optionHold, handsFreeKeyName: handsFreeKeyName) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) {
-                    Text(start.before)
-                    GroveKeycap(start.key)
-                    Text(start.after)
-                }
-                .foregroundStyle(theme.ink2Color)
-                .fixedSize()
-                Text("\(start.before) \(start.key) \(start.after)")
-                    .foregroundStyle(theme.ink2Color)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .accessibilityElement(children: .combine)
-        } else {
-            Text(Self.shortcutsOff)
-                .foregroundStyle(theme.ink2Color)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    /// The practice line around its key: hold Option when that shortcut is on, otherwise press
-    /// the hands-free key. Nil when neither shortcut is on.
-    static func start(optionHold: Bool, handsFreeKeyName: String?) -> (before: String, key: String, after: String)? {
-        if optionHold { return ("Click the box, hold", "⌥ Option", "and say a sentence. Let go when you’re done.") }
-        guard let key = handsFreeKeyName else { return nil }
-        return ("Click the box, press", key, "and say a sentence. Press it again when you’re done.")
-    }
-
-    static let shortcutsOff = "Shortcuts are off. Turn one on in Settings › Recording to try it here."
-
-    /// What VoiceOver says about the empty box.
-    static func waitingLabel(optionHold: Bool, handsFreeKeyName: String?) -> String {
-        if optionHold { return "First dictation. Hold Option and speak." }
-        guard let key = handsFreeKeyName else { return "First dictation. " + shortcutsOff }
-        return "First dictation. Press \(key) and speak."
-    }
-
-    /// After a capture with no speech: holding longer helps only when Option is held.
-    static func noSpeechText(optionHold: Bool) -> String {
-        optionHold
-            ? "No speech detected. Hold ⌥ a moment longer and speak at your normal volume."
-            : "No speech detected. Speak at your normal volume and try again."
-    }
-
-    /// "Heard and written in 1.1 seconds, on this Mac." with the measured time; the number is
-    /// left out when the dictation has none.
-    private var doneSubtitle: some View {
-        Group {
             if let seconds = Self.secondsText(for: entry) {
-                Text("Heard and written in ").foregroundColor(theme.ink2Color)
-                    + Text(seconds).foregroundColor(theme.inkColor).fontWeight(.medium)
-                    + Text(", on this Mac.").foregroundColor(theme.ink2Color)
+                Text("Your words were ready \(seconds) after you stopped.")
             } else {
-                Text("Heard and written on this Mac.").foregroundColor(theme.ink2Color)
+                Text("Transcribed on this Mac.")
+            }
+        } else {
+            switch shortcuts {
+            case .option:
+                practice("Hold", key: "⌥ Option", after: "and say a sentence. Let go when you’re done.")
+            case .handsFree(let key):
+                practice("Press", key: key, after: "and speak. Press it again when you’re done.")
+            case .off:
+                Text("Shortcuts are off. Turn one on in Settings › Recording to try it here.")
+            case .unavailable:
+                Text("Hands-free key unavailable. In Settings › Permissions, choose Check Again.")
+            case .needsInputMonitoring:
+                Text("Allow Input Monitoring for Steno in System Settings › Privacy & Security.")
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// From the request to stop to the text being written, as the dictation's record keeps it.
+    private func practice(_ before: String, key: String, after: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                Text(before)
+                GroveKeycap(key)
+                Text(after)
+            }
+            .fixedSize()
+            Text("\(before) \(key) \(after)")
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(before) \(Keycap.spokenName(for: key)) \(after)")
+    }
+
+    private var noSpeechText: String {
+        if case .option = shortcuts {
+            return "No speech detected. Hold ⌥ a moment longer and speak at your normal volume."
+        }
+        return "No speech detected. Speak at your normal volume and try again."
+    }
+
+    /// Time from the stop request to the delivery attempt.
     static func secondsText(for entry: TranscriptEntry?) -> String? {
-        guard let milliseconds = entry?.record?.endToEndMS, milliseconds > 0 else { return nil }
-        let seconds = Double(milliseconds) / 1000
-        return seconds < 10 ? String(format: "%.1f seconds", seconds) : "\(Int(seconds.rounded())) seconds"
+        guard let ms = entry?.record?.endToEndMS, ms > 0 else { return nil }
+        if ms < 100 { return "under 0.1 seconds" }
+        let tenths = (Double(ms) / 100).rounded()
+        if tenths == 10 { return "1 second" }
+        if tenths < 100 { return String(format: "%.1f seconds", tenths / 10) }
+        return "\(Int((Double(ms) / 1_000).rounded())) seconds"
     }
 
     private var noteUnderBox: String {
         switch phase {
         case .listening(handsFree: true):
-            let key = handsFreeKeyName ?? "the hands-free key"
+            let key: String = switch shortcuts {
+            case .handsFree(let name): name
+            case .option(.some(let name)): name
+            default: "the hands-free key"
+            }
             return "Listening. Press \(key) again when you’re done."
         case .done:
-            return "Use the same key in any app. Every dictation is saved in History."
+            return "Use the same key to dictate in other apps. Review your words in History."
         default:
-            return "While you speak, Steno shows a small island at the top of your screen."
+            return "While you speak, Steno shows a small overlay at the top of your screen."
         }
     }
 
@@ -459,11 +427,13 @@ struct GroveOnboardingFirstDictation: View {
         switch phase {
         case .done:
             let text = entry?.cleanText ?? ""
-            Text(text)
-                .groveFont(15)
-                .lineSpacing(3)
-                .foregroundStyle(theme.inkColor)
-                .groveTextDirection(rightToLeft: GrovePreviewText.isRightToLeft(text))
+            ScrollView {
+                Text(text)
+                    .groveFont(15)
+                    .lineSpacing(3)
+                    .foregroundStyle(theme.inkColor)
+                    .groveTextDirection(rightToLeft: GrovePreviewText.isRightToLeft(text))
+            }
         case .listening:
             HStack(spacing: 8) {
                 Circle().fill(theme.accentColor).frame(width: 7, height: 7)
@@ -473,7 +443,7 @@ struct GroveOnboardingFirstDictation: View {
         case .transcribing:
             Text("Transcribing…").groveFont(15).foregroundStyle(theme.ink2Color)
         case .noSpeech:
-            Label(Self.noSpeechText(optionHold: optionHold), systemImage: "mic")
+            Label(noSpeechText, systemImage: "mic")
                 .groveFont(13)
                 .foregroundStyle(theme.ink2Color)
                 .fixedSize(horizontal: false, vertical: true)
@@ -487,12 +457,9 @@ struct GroveOnboardingFirstDictation: View {
                     .groveFocusEffectsOff()
             }
         case .waiting:
-            HStack(spacing: 0) {
-                Rectangle().fill(theme.accentColor).frame(width: 1.5, height: 18).accessibilityHidden(true)
-                Text(" Your words appear here").groveFont(15).foregroundStyle(theme.ink3Color)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Self.waitingLabel(optionHold: optionHold, handsFreeKeyName: handsFreeKeyName))
+            Text("Your words appear here")
+                .groveFont(15)
+                .foregroundStyle(theme.ink3Color)
         }
     }
 }

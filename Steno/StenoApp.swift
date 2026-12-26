@@ -2,7 +2,7 @@ import AppKit
 import StenoKit
 import SwiftUI
 
-@main
+/// Started by `StenoLauncher`, once this copy has its data folder to itself.
 struct StenoApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     /// Holds the controller without observing it: a change of app state redraws the windows'
@@ -97,6 +97,7 @@ struct AppWindowContent: View {
                 await controller.bootstrapIfNeeded()
                 #if DEBUG
                 PerfTour.runIfRequested(controller: controller)
+                PerfLab.runIfRequested(controller: controller)
                 #endif
             }
             #if DEBUG
@@ -107,7 +108,7 @@ struct AppWindowContent: View {
             #endif
         }
         // Outside the Group, so it is made once per window, not again for each page it shows.
-        .background(WindowConfigurator(savesWindowFrame: !controller.isIsolatedPreview).frame(width: 0, height: 0))
+        .background(WindowConfigurator(savesWindowFrame: SettingsRouter.keepsWindowPlaces).frame(width: 0, height: 0))
     }
 }
 
@@ -153,6 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
         #if DEBUG
         OverlayBenchmark.runIfRequested()
+        PerfLab.limitTimeIfRequested()
         #endif
         #if STENO_ACCEPTANCE
         acceptanceSleepTrigger = AcceptanceSleepTrigger()
@@ -163,6 +165,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
+    /// Asks before quitting deletes recordings that have no text yet. Tests answer it themselves,
+    /// and take the reply that would quit the app they run in.
+    var confirmsQuit: @MainActor (_ recordings: Int) -> Bool = KeptRecordingsQuitPrompt.confirms
+    var finishQuitting: @MainActor (NSApplication) -> Void = { $0.reply(toApplicationShouldTerminate: true) }
+    private var isAskingToQuit = false
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let controller else {
             return .terminateNow
@@ -170,12 +178,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !terminationInProgress else {
             return .terminateLater
         }
+        let lost = controller.recordingsLostByQuitting
+        if lost > 0 {
+            // Asked to quit again while the question is up: it is still waiting for its answer.
+            guard !isAskingToQuit else { return .terminateCancel }
+            isAskingToQuit = true
+            defer { isAskingToQuit = false }
+            guard confirmsQuit(lost) else { return .terminateCancel }
+        }
 
         terminationInProgress = true
+        // Steno opened again from here on waits for this copy to finish.
+        StenoLauncher.folderLock?.markClosing()
         Task { @MainActor [weak self] in
             await controller.teardownAndWait()
             self?.controller = nil
-            sender.reply(toApplicationShouldTerminate: true)
+            self?.finishQuitting(sender)
         }
         return .terminateLater
     }
@@ -202,6 +220,7 @@ private struct HostedTestWindowHider: NSViewRepresentable {
             window.alphaValue = 0
             window.ignoresMouseEvents = true
             window.orderOut(nil)
+            DispatchQueue.main.async { window.stopSavingFrame() }
         }
     }
 }

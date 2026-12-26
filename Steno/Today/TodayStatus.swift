@@ -26,28 +26,35 @@ enum TodayStatus: Equatable {
     }
 }
 
-/// The shortcuts the ready line describes.
-struct TodayShortcuts: Equatable {
-    var optionHold: Bool
-    var handsFreeKey: String?
-    /// Shortcuts are on but cannot be heard in other apps until Input Monitoring is allowed.
-    var needsInputMonitoring = false
+/// Only advertise shortcuts that can start a dictation. A failed hands-free
+/// registration leaves Hold Option alone, and never changes the saved key.
+enum DictationShortcuts: Equatable {
+    case option(handsFree: String?)
+    case handsFree(String)
+    case off
+    case needsInputMonitoring
+    case unavailable
 
-    init(optionHold: Bool, handsFreeKey: String?, needsInputMonitoring: Bool = false) {
-        self.optionHold = optionHold
-        self.handsFreeKey = handsFreeKey
-        self.needsInputMonitoring = needsInputMonitoring
-    }
-
-    /// The shortcuts that work in other apps: none while Input Monitoring is denied.
-    init(_ hotkeys: AppPreferences.Hotkeys, inputMonitoring: PermissionDiagnostics.AccessStatus = .granted) {
-        let option = hotkeys.optionPressToTalkEnabled
+    init(_ hotkeys: AppPreferences.Hotkeys, inputMonitoring: PermissionDiagnostics.AccessStatus, handsFreeAvailable: Bool = true) {
         let key = hotkeys.handsFreeGlobalKeyCode.flatMap(HandsFreeKey.displayName(for:))
-        if inputMonitoring == .denied, option || key != nil {
-            self.init(optionHold: false, handsFreeKey: nil, needsInputMonitoring: true)
+        if !hotkeys.optionPressToTalkEnabled && key == nil {
+            self = .off
+        } else if inputMonitoring == .denied {
+            self = .needsInputMonitoring
+        } else if hotkeys.optionPressToTalkEnabled {
+            self = .option(handsFree: handsFreeAvailable ? key : nil)
+        } else if let key, handsFreeAvailable {
+            self = .handsFree(key)
         } else {
-            self.init(optionHold: option, handsFreeKey: key)
+            self = .unavailable
         }
+    }
+}
+
+extension DictationController {
+    var dictationShortcuts: DictationShortcuts {
+        DictationShortcuts(preferences.hotkeys, inputMonitoring: inputMonitoringPermissionStatus,
+                            handsFreeAvailable: hotkeyRegistrationMessage.isEmpty)
     }
 }
 

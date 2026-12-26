@@ -8,11 +8,10 @@ struct SnippetsSettingsSection: View {
     @State private var newScope: Scope = .global
     /// Why the last app chosen for the phrase could not be used, or nil.
     @State private var scopeProblem: String?
-    @Environment(\.quillTheme) private var theme
 
-    private static let triggerWidth: CGFloat = 130
-    private static let scopeWidth: CGFloat = 100
-    private static let actionWidth: CGFloat = 80
+    static let triggerWidth: CGFloat = 130
+    static let scopeWidth: CGFloat = 100
+    static let actionWidth: CGFloat = 80
     static let expansionLineLimit = 6
 
     var body: some View {
@@ -23,9 +22,8 @@ struct SnippetsSettingsSection: View {
             )
             SettingsCard {
                 addRow
-                ForEach(preferences.snippets) { snippet in
-                    snippetRow(snippet)
-                }
+                SnippetRows(snippets: preferences.snippets) { id in preferences.snippets.removeAll { $0.id == id } }
+                    .equatable()
             }
             if let scopeProblem {
                 SettingsCautionLine(text: scopeProblem).padding(.top, 8)
@@ -40,7 +38,7 @@ struct SnippetsSettingsSection: View {
                 .textFieldStyle(.roundedBorder)
                 .frame(width: Self.triggerWidth)
                 .accessibilityLabel("Phrase to say")
-            arrow.padding(.top, 6)
+            SettingsArrow().padding(.top, 6)
             TextField("Steno types…", text: $newExpansion, prompt: Text("Steno types…"), axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...6)
@@ -53,57 +51,6 @@ struct SnippetsSettingsSection: View {
                 .frame(width: Self.actionWidth, alignment: .trailing)
         }
         .settingsRowInset(vertical: 11)
-    }
-
-    private var arrow: some View {
-        Image(systemName: "arrow.right")
-            .font(.system(size: 11.5))
-            .foregroundStyle(theme.ink3)
-            .frame(width: 18)
-            .accessibilityHidden(true)
-    }
-
-    private func snippetRow(_ snippet: Snippet) -> some View {
-        let isBlank = SnippetService.normalizedTrigger(snippet.trigger) == nil
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .top, spacing: 12) {
-                Text("“\(snippet.trigger)”")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(theme.ink)
-                    .frame(width: Self.triggerWidth, alignment: .leading)
-                    .padding(.top, 2)
-                arrow.padding(.top, 4)
-                // A long expansion, such as a letter, stops after a few lines; the whole text is
-                // its tooltip and what VoiceOver reads.
-                Text(snippet.expansion)
-                    .settingsFont(.body)
-                    .lineSpacing(3)
-                    .foregroundStyle(theme.ink2)
-                    .lineLimit(Self.expansionLineLimit)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .help(snippet.expansion)
-                Text(AppIdentity.scopeTitle(snippet.scope))
-                    .settingsFont(.caption)
-                    .foregroundStyle(theme.ink3)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .frame(width: Self.scopeWidth, alignment: .leading)
-                    .padding(.top, 2)
-                    .help(AppIdentity.scopeTitle(snippet.scope))
-                Button("Remove") {
-                    preferences.snippets.removeAll { $0.id == snippet.id }
-                }
-                .settingsButton(.quiet)
-                .accessibilityLabel("Remove “\(snippet.trigger)”")
-                .frame(width: Self.actionWidth, alignment: .trailing)
-            }
-            if isBlank {
-                SettingsCautionLine(text: "Never applies: the phrase is blank.")
-            }
-        }
-        .settingsRowInset(vertical: 11)
-        .accessibilityElement(children: .contain)
     }
 
     private var knownBundleIDs: [String] {
@@ -136,5 +83,62 @@ struct SnippetsSettingsSection: View {
         }
         newTrigger = ""
         newExpansion = ""
+    }
+}
+
+/// The saved shortcuts, redrawn when they change and built as they come on screen.
+private struct SnippetRows: View, @preconcurrency Equatable {
+    let snippets: [Snippet]
+    /// Not compared: it acts on the shortcut it is given.
+    let onRemove: (UUID) -> Void
+    @Environment(\.quillTheme) private var theme
+
+    static func == (a: Self, b: Self) -> Bool { a.snippets.sharesBuffer(with: b.snippets) }
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(snippets) { snippetRow($0) }
+        }
+    }
+
+    private func snippetRow(_ snippet: Snippet) -> some View {
+        let isBlank = SnippetService.normalizedTrigger(snippet.trigger) == nil
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 12) {
+                Text("“\(snippet.trigger)”")
+                    .groveFont(13, .medium)
+                    .foregroundStyle(theme.ink)
+                    .frame(width: SnippetsSettingsSection.triggerWidth, alignment: .leading)
+                    .padding(.top, 2)
+                SettingsArrow().padding(.top, 4)
+                // A long expansion, such as a letter, stops after a few lines; the whole text is
+                // its tooltip and what VoiceOver reads.
+                Text(snippet.expansion)
+                    .settingsFont(.body)
+                    .lineSpacing(3)
+                    .foregroundStyle(theme.ink2)
+                    .lineLimit(SnippetsSettingsSection.expansionLineLimit)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(snippet.expansion)
+                Text(AppIdentity.scopeTitle(snippet.scope))
+                    .settingsFont(.caption)
+                    .foregroundStyle(theme.ink3)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .frame(width: SnippetsSettingsSection.scopeWidth, alignment: .leading)
+                    .padding(.top, 2)
+                    .help(AppIdentity.scopeTitle(snippet.scope))
+                Button("Remove") { onRemove(snippet.id) }
+                    .settingsButton(.quiet)
+                    .accessibilityLabel("Remove “\(snippet.trigger)”")
+                    .frame(width: SnippetsSettingsSection.actionWidth, alignment: .trailing)
+            }
+            if isBlank {
+                SettingsCautionLine(text: "Never applies: the phrase is blank.")
+            }
+        }
+        .settingsRowInset(vertical: 11)
+        .accessibilityElement(children: .contain)
     }
 }

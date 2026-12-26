@@ -1,84 +1,82 @@
+import Foundation
 import StenoKit
-import SwiftUI
 
-/// The rows of What happened, from a dictation's record. Pure, so the wording is testable.
+/// The timed steps the reader actually shows. Older dictations may lack any of them.
 struct WhatHappenedSummary: Equatable {
-    struct Row: Equatable, Identifiable {
-        var step: String
-        var time: String
-        var detail: String
-        var id: String { step }
+    struct Step: Equatable, Identifiable {
+        let name: String
+        let time: String
+        let detail: String
+        var id: String { name }
     }
 
-    var rows: [Row]
-    var summary: String
+    let verb: String
+    let afterRelease: String?
+    let steps: [Step]
 
-    static func make(entry: TranscriptEntry, record: DictationRecord, appName: String,
-                     calendar: Calendar = .current) -> WhatHappenedSummary {
-        var rows: [Row] = []
-        let after = [record.transcriptionMS, record.cleanupMS, record.insertionMS].compactMap { $0 }.reduce(0, +)
-        if let recording = record.recordingMS {
-            let end = entry.createdAt.addingTimeInterval(-Double(after) / 1_000)
-            let start = end.addingTimeInterval(-Double(recording) / 1_000)
-            let span = "\(clock(start, calendar)) to \(clock(end, calendar))"
-            let detail = [record.microphoneName, span].compactMap { $0 }.joined(separator: " · ")
-            rows.append(Row(step: "Recorded", time: seconds(recording), detail: detail))
+    init?(entry: TranscriptEntry, appName: String) {
+        guard let record = entry.record else { return nil }
+        let target = record.appName ?? appName
+        let delivery = entry.delivery
+        let detail: String
+        switch delivery {
+        case .inserted: (verb, detail) = ("Written", "Into \(target)")
+        case .sent: (verb, detail) = (delivery.title, "Into \(target)")
+        case .pasteSent: (verb, detail) = (delivery.title, "To \(target)")
+        case .copied: (verb, detail) = ("Copied", "To the clipboard")
+        case .notPasted: (verb, detail) = ("Transcribed", "Clipboard changed")
+        case .unconfirmed: (verb, detail) = ("Finished", "Check \(target)")
+        case .failed, .noSpeech: (verb, detail) = ("Finished", "")
         }
-        if let transcription = record.transcriptionMS {
-            rows.append(Row(step: "Transcribed", time: seconds(transcription),
-                            detail: record.modelName.map { "\($0) model" } ?? ""))
+        var rows: [Step] = []
+        func add(_ name: String, _ duration: Int?, _ detail: String) {
+            guard let duration, duration >= 0 else { return }
+            rows.append(Step(name: name, time: Self.timeText(duration), detail: detail))
         }
-        if let cleanup = record.cleanupMS {
-            rows.append(Row(step: "Cleaned up", time: seconds(cleanup), detail: cleanupDetail(record)))
-        }
-        if let insertion = record.insertionMS {
-            let target = record.appName ?? appName
-            let (step, detail): (String, String) = switch record.outcome ?? record.insertionMethod {
-            case "pasted": ("Pasted", "into \(target)")
-            case "copied": ("Copied", "to the clipboard")
-            case DictationRecord.notPastedOutcome: ("Not inserted", "Saved in History")
-            case "failed": ("Not inserted", "")
-            default: ("Inserted", "into \(target)")
-            }
-            rows.append(Row(step: step, time: seconds(insertion), detail: detail))
-        }
-        let total = record.endToEndMS ?? [record.recordingMS, record.transcriptionMS, record.cleanupMS, record.insertionMS]
-            .compactMap { $0 }.reduce(0, +)
-        return WhatHappenedSummary(rows: rows, summary: "\(seconds(total)) from start to text. Each step ran on this Mac.")
+        add("Heard", record.recordingMS, record.microphoneName ?? "")
+        add("Transcribed", record.transcriptionMS, record.modelName.map { "\($0) model" } ?? "")
+        add("Cleaned up", record.cleanupMS, Self.cleanupDetail(record))
+        add(delivery.title, record.insertionMS, detail)
+        afterRelease = Self.millisecondsAfterRelease(record).map(Self.timeText)
+        guard !rows.isEmpty || afterRelease != nil else { return nil }
+        steps = rows
     }
 
-    /// "12.0 s", "0.84 s".
-    static func seconds(_ milliseconds: Int) -> String {
-        let value = Double(milliseconds) / 1_000
-        return value >= 10 ? String(format: "%.1f s", value) : String(format: "%.2f s", value).replacingOccurrences(of: ".00 s", with: ".0 s")
+    /// Stop to delivery includes time between steps. Only fall back to a complete set of timings.
+    static func millisecondsAfterRelease(_ record: DictationRecord) -> Int? {
+        if let total = record.endToEndMS, total >= 0 { return total }
+        var sum = 0
+        for part in [record.transcriptionMS, record.cleanupMS, record.insertionMS] {
+            guard let part, part >= 0, part <= Int.max - sum else { return nil }
+            sum += part
+        }
+        return sum
     }
 
-    static func clock(_ date: Date, _ calendar: Calendar) -> String {
-        let parts = calendar.dateComponents([.hour, .minute, .second], from: date)
-        return String(format: "%02d:%02d:%02d", parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
+    static func timeText(_ milliseconds: Int) -> String {
+        if milliseconds < 100 { return "under 0.1 s" }
+        let tenths = (Double(milliseconds) / 100).rounded()
+        if tenths < 600 { return String(format: "%.1f s", tenths / 10) }
+        let total = Int((Double(milliseconds) / 1_000).rounded())
+        let minutes = total / 60, seconds = total % 60
+        return seconds == 0 ? "\(minutes) min" : "\(minutes) min \(seconds) s"
     }
 
-    /// What cleanup did, from the record: "2 changes: removed “um”, added a period", "no changes",
-    /// or "not compared" when the texts were too long to compare.
     static func cleanupDetail(_ record: DictationRecord) -> String {
-        if record.cleanupComparisonSkipped == true { return "not compared" }
-        return cleanupDetail(record.cleanupChanges ?? [], total: record.cleanupChangeCount)
-    }
-
-    /// "2 changes: removed “um”, added a period". `total` is every change made when `changes`
-    /// holds only the first ones.
-    static func cleanupDetail(_ changes: [CleanupChangeRecord], total: Int? = nil) -> String {
-        guard !changes.isEmpty else { return "no changes" }
-        let all = max(changes.count, total ?? 0)
-        let described = changes.prefix(3).map { change -> String in
+        if record.cleanupComparisonSkipped == true { return "Not compared" }
+        let changes = record.cleanupChanges ?? []
+        let count = max(changes.count, record.cleanupChangeCount ?? 0)
+        if count == 0 { return "No changes" }
+        guard count <= 2, count == changes.count else { return count == 1 ? "1 change" : "\(count) changes" }
+        let text = changes.map { change in
             switch change.kind {
-            case "removed": return "removed \(quoted(change.before))"
-            case "added": return "added \(quoted(change.after))"
-            default: return "changed \(quoted(change.before)) to \(quoted(change.after))"
+            case "removed": "removed \(quoted(change.before))"
+            case "added": "added \(quoted(change.after))"
+            case "replaced": "changed \(quoted(change.before)) to \(quoted(change.after))"
+            default: "changed text"
             }
-        }
-        let count = all == 1 ? "1 change" : "\(all) changes"
-        return "\(count): " + described.joined(separator: ", ") + (all > 3 ? ", …" : "")
+        }.joined(separator: ", ")
+        return text.prefix(1).uppercased() + text.dropFirst()
     }
 
     private static func quoted(_ text: String?) -> String {

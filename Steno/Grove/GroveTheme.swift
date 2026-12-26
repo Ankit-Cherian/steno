@@ -1,11 +1,11 @@
 import StenoKit
 import SwiftUI
 
-/// The Grove palette for one scheme and contrast setting.
-///
-/// Grove uses its own accent while the prototype is on: forest green. The saved accent
-/// preference is left alone on disk and is not read here.
+/// The Grove palette for one color, scheme and contrast setting. Everything that follows the
+/// chosen color comes from its `StenoPalette`; the grounds are neutral, and success, caution and
+/// errors look the same in every color.
 struct GroveTheme: Sendable, Equatable {
+    let color: StenoColor
     let scheme: ColorScheme
     let increaseContrast: Bool
 
@@ -15,7 +15,7 @@ struct GroveTheme: Sendable, Equatable {
     let raised: QuillColor
     let well: QuillColor
     let selection: QuillColor
-    // Text
+    // Secondary text stays at 7:1 even on a selected or pressed row.
     let ink: QuillColor
     let ink2: QuillColor
     let ink3: QuillColor
@@ -28,64 +28,60 @@ struct GroveTheme: Sendable, Equatable {
     /// Outline of a raised card.
     let ring: QuillColor
 
-    // Forest glass and what sits on it
+    // The chosen color's glass and what sits on it
     let forestTop: QuillColor
     let forestMid: QuillColor
     let forestBottom: QuillColor
-    let cream = QuillColor(hex: 0xEEF6F0)
+    let cream: QuillColor
     let subtext: QuillColor
-    let mint = QuillColor(hex: 0x9FDDB4)
+    /// What is live or can be pressed on the glass.
+    let mint: QuillColor
     let warning = QuillColor(hex: 0xF0C77E)
     /// Text on a cream button on forest glass.
-    let onCream = QuillColor(hex: 0x0E2A1C)
-    /// The menu bar panel's fill, top to bottom. The panel is forest in both schemes, so these
-    /// do not follow the window's light or dark roles.
-    let panelTop = QuillColor(hex: 0x24503A)
-    let panelMid = QuillColor(hex: 0x173A29)
-    let panelBottom = QuillColor(hex: 0x123021)
+    let onCream: QuillColor
+    /// The menu bar panel's fill, top to bottom. It is the same in light and dark.
+    let panelTop: QuillColor
+    let panelMid: QuillColor
+    let panelBottom: QuillColor
     /// Text on the menu bar panel's cream Dictate and Stop button.
-    let onPanelCream = QuillColor(hex: 0x143322)
+    let onPanelCream: QuillColor
     /// The quieter bars of a chart.
-    let moss = QuillColor(hex: 0x6E9B7C)
-    /// The tint of shadows under raised surfaces: a near-black in the brand's hue.
-    let shadowTint = QuillColor(hex: 0x05140C)
+    let moss: QuillColor
+    /// The tint of shadows under raised surfaces: a near-black in the color's hue.
+    let shadowTint: QuillColor
+    /// The voice quill's barbs on glass.
+    let barbLow: QuillColor
+    let barbHigh: QuillColor
 
-    static func resolve(scheme: ColorScheme, increaseContrast: Bool) -> GroveTheme {
-        scheme == .dark ? dark(increaseContrast) : light(increaseContrast)
-    }
-
-    // Neutral grounds: white in light, near-black in dark. Green is the accent and the colour
-    // of live voice (forest glass); it never tints the window.
-    private static func light(_ increased: Bool) -> GroveTheme {
-        GroveTheme(
-            scheme: .light, increaseContrast: increased,
-            ground: QuillColor(hex: 0xFFFFFF), surface: QuillColor(hex: 0xFFFFFF), raised: QuillColor(hex: 0xF6F7F6),
-            well: QuillColor(hex: 0xF3F4F3), selection: QuillColor(hex: 0xE8EFEB),
-            ink: increased ? QuillColor(hex: 0x050606) : QuillColor(hex: 0x1C1E1D),
-            ink2: increased ? QuillColor(hex: 0x353937) : QuillColor(hex: 0x5D625F),
-            ink3: increased ? QuillColor(hex: 0x4A4F4C) : QuillColor(hex: 0x676C69),
-            accent: QuillColor(hex: 0x2A6B49), onAccent: .white, ok: QuillColor(hex: 0x2A6B49),
-            caution: increased ? QuillColor(hex: 0x6B4208) : QuillColor(hex: 0x9A5B06),
-            error: QuillColor(hex: 0xA8322A),
-            ring: increased ? QuillColor(hex: 0x8A8F8C) : QuillColor(hex: 0xE4E6E5),
-            forestTop: QuillColor(hex: 0x24513A), forestMid: QuillColor(hex: 0x1B4430), forestBottom: QuillColor(hex: 0x163626),
-            subtext: increased ? QuillColor(hex: 0xDCEAE0) : QuillColor(hex: 0xA9C4B2)
-        )
-    }
-
-    private static func dark(_ increased: Bool) -> GroveTheme {
-        GroveTheme(
-            scheme: .dark, increaseContrast: increased,
-            ground: QuillColor(hex: 0x1A1B1B), surface: QuillColor(hex: 0x1A1B1B), raised: QuillColor(hex: 0x232524),
-            well: QuillColor(hex: 0x222423), selection: QuillColor(hex: 0x27352E),
-            ink: increased ? QuillColor(hex: 0xFAFBFA) : QuillColor(hex: 0xECEEED),
-            ink2: increased ? QuillColor(hex: 0xD3D7D5) : QuillColor(hex: 0xA7ACA9),
-            ink3: increased ? QuillColor(hex: 0xB9BDBB) : QuillColor(hex: 0x959B98),
-            accent: QuillColor(hex: 0x6DC08F), onAccent: QuillColor(hex: 0x0B1A12), ok: QuillColor(hex: 0x6DC08F),
-            caution: QuillColor(hex: 0xE2A549), error: QuillColor(hex: 0xF09A8E),
-            ring: increased ? QuillColor(hex: 0x6A6F6C) : QuillColor(hex: 0x2E302F),
-            forestTop: QuillColor(hex: 0x24513A), forestMid: QuillColor(hex: 0x1B4430), forestBottom: QuillColor(hex: 0x123021),
-            subtext: increased ? QuillColor(hex: 0xDCEAE0) : QuillColor(hex: 0xA9C4B2)
+    // Neutral grounds: white in light, near-black in dark. The color is for controls and for live
+    // voice (the glass); it never tints the window.
+    static func resolve(color: StenoColor = .forest, scheme: ColorScheme, increaseContrast increased: Bool) -> GroveTheme {
+        let palette = color.palette
+        let isDark = scheme == .dark
+        func pick(_ light: UInt32, _ dark: UInt32) -> QuillColor { QuillColor(hex: isDark ? dark : light) }
+        func pick(_ light: (UInt32, strong: UInt32), _ dark: (UInt32, strong: UInt32)) -> QuillColor {
+            increased ? pick(light.strong, dark.strong) : pick(light.0, dark.0)
+        }
+        return GroveTheme(
+            color: color, scheme: isDark ? .dark : .light, increaseContrast: increased,
+            ground: pick(0xFFFFFF, 0x1A1B1B), surface: pick(0xFFFFFF, 0x1A1B1B), raised: pick(0xF6F7F6, 0x232524),
+            well: pick(0xF3F4F3, 0x222423), selection: pick(palette.selection, palette.selectionDark),
+            ink: pick((0x1C1E1D, strong: 0x050606), (0xECEEED, strong: 0xFAFBFA)),
+            ink2: pick((0x3C423F, strong: 0x2B302E), (0xD1D7D4, strong: 0xEEF1F0)),
+            ink3: pick((0x494E4B, strong: 0x383F3B), (0xBEC4C1, strong: 0xE0E5E2)),
+            accent: pick(palette.accent, palette.accentDark), onAccent: pick(0xFFFFFF, palette.onAccentDark),
+            ok: pick(0x2A6B49, 0x6DC08F), caution: pick((0x9A5B06, strong: 0x6B4208), (0xE2A549, strong: 0xE2A549)),
+            error: pick(0xA8322A, 0xF09A8E),
+            ring: pick((0xE4E6E5, strong: 0x8A8F8C), (0x2E302F, strong: 0x6A6F6C)),
+            forestTop: QuillColor(hex: palette.glassTop), forestMid: QuillColor(hex: palette.glassMid),
+            forestBottom: pick(palette.glassLow, palette.glassLowDark),
+            cream: QuillColor(hex: palette.cream),
+            subtext: QuillColor(hex: increased ? palette.subtextStrong : palette.subtext),
+            mint: QuillColor(hex: palette.live), onCream: QuillColor(hex: palette.onCream),
+            panelTop: QuillColor(hex: palette.panelTop), panelMid: QuillColor(hex: palette.panelMid),
+            panelBottom: QuillColor(hex: palette.panelLow), onPanelCream: QuillColor(hex: palette.onPanelCream),
+            moss: QuillColor(hex: palette.moss), shadowTint: QuillColor(hex: palette.shadow),
+            barbLow: QuillColor(hex: palette.barbLow), barbHigh: QuillColor(hex: palette.barbHigh)
         )
     }
 
@@ -175,7 +171,7 @@ struct GroveTheme: Sendable, Equatable {
 
     /// The tokens shared Quill components (buttons, the Fix a word form, status words) read
     /// while they sit inside a Grove window. Hairlines are soft: Grove draws no ruled lines.
-    func quillTheme(accentStyle: StenoAccentStyle) -> QuillTheme {
+    var quillTheme: QuillTheme {
         let palette = QuillPalette(
             ground: ground, paper: raised, well: well,
             ink: ink, ink2: ink2, ink3: ink3, numbers: ink3,
@@ -185,7 +181,7 @@ struct GroveTheme: Sendable, Equatable {
             margin: accent, working: forestMid, ok: ok, caution: caution,
             chart: accent, track: moss
         )
-        return QuillTheme(accentStyle: accentStyle, scheme: scheme, increaseContrast: increaseContrast, palette: palette)
+        return QuillTheme(scheme: scheme, increaseContrast: increaseContrast, palette: palette)
     }
 }
 
@@ -196,21 +192,21 @@ extension EnvironmentValues {
 /// Installs the Grove tokens, and the matching Quill tokens for shared components, from the
 /// effective colour scheme and Increase Contrast.
 private struct GroveThemeResolver: ViewModifier {
-    let accentStyle: StenoAccentStyle
+    let color: StenoColor
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
-        let theme = GroveTheme.resolve(scheme: colorScheme, increaseContrast: contrast == .increased)
+        let theme = GroveTheme.resolve(color: color, scheme: colorScheme, increaseContrast: contrast == .increased)
         content
             .environment(\.groveTheme, theme)
-            .environment(\.quillTheme, theme.quillTheme(accentStyle: accentStyle))
+            .environment(\.quillTheme, theme.quillTheme)
     }
 }
 
 extension View {
-    /// `accentStyle` is the saved accent. It is carried through unchanged and never shown.
-    func groveTheme(accentStyle: StenoAccentStyle) -> some View {
-        modifier(GroveThemeResolver(accentStyle: accentStyle))
+    /// Draws everything inside in the chosen color.
+    func groveTheme(color: StenoColor) -> some View {
+        modifier(GroveThemeResolver(color: color))
     }
 }

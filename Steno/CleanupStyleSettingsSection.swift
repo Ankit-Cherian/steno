@@ -15,7 +15,7 @@ struct CleanupStyleSettingsSection: View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsPageHeader(
                 section: .cleanup,
-                intro: "What Steno cleans up before inserting. The original words are always saved in History."
+                intro: "Choose how Steno formats your words. Compare the text before and after cleanup in History."
             )
             SettingsCard(title: "Everywhere") {
                 SettingsRow(label: "Layout", help: "How the text is arranged.") {
@@ -23,7 +23,7 @@ struct CleanupStyleSettingsSection: View {
                 }
                 SettingsRow(
                     label: "Filler words",
-                    help: "Light and Balanced keep every filler word. Thorough removes um, uh, I mean, basically, sort of and kind of, and can change meaning, so check the result."
+                    help: "Light and Balanced keep every filler word. Thorough can remove words like “um” or “kind of” and change the meaning. Check the result."
                 ) {
                     fillerPicker($preferences.globalStyleProfile.fillerPolicy, style: .segmented)
                 }
@@ -31,12 +31,7 @@ struct CleanupStyleSettingsSection: View {
                     label: "Slash commands",
                     help: "For a dictation that starts with “/”. Keep as spoken leaves the command as you said it; Clean up treats it like any other text."
                 ) {
-                    Picker("Slash commands", selection: $preferences.globalStyleProfile.commandPolicy) {
-                        ForEach(Self.commands, id: \.0) { Text($0.1).tag($0.0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
+                    commandPicker($preferences.globalStyleProfile.commandPolicy, style: .segmented)
                 }
             }
             .padding(.top, -16)
@@ -68,17 +63,28 @@ struct CleanupStyleSettingsSection: View {
     }
 
     private func appRow(_ bundleID: String) -> some View {
-        HStack(spacing: 10) {
-            AppIconTile(bundleID: bundleID)
-            Text(AppIdentity.name(for: bundleID))
-                .settingsFont(.label)
-                .foregroundStyle(theme.ink)
-            Spacer(minLength: 8)
-            layoutPicker(profileBinding(bundleID, \.structureMode, effective: true), style: .menu)
-            fillerPicker(profileBinding(bundleID, \.fillerPolicy), style: .menu)
-            Button("Remove") { preferences.appStyleProfiles.removeValue(forKey: bundleID) }
-                .settingsButton(.quiet)
-                .accessibilityLabel("Remove \(AppIdentity.name(for: bundleID))")
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                AppIconTile(bundleID: bundleID)
+                Text(AppIdentity.name(for: bundleID))
+                    .settingsFont(.label)
+                    .foregroundStyle(theme.ink)
+                Spacer(minLength: 8)
+                layoutPicker(profileBinding(bundleID, \.structureMode, effective: true), style: .menu)
+                fillerPicker(profileBinding(bundleID, \.fillerPolicy), style: .menu)
+                Button("Remove") { preferences.appStyleProfiles.removeValue(forKey: bundleID) }
+                    .settingsButton(.quiet)
+                    .accessibilityLabel("Remove \(AppIdentity.name(for: bundleID))")
+            }
+            HStack(spacing: 8) {
+                Text("Slash commands")
+                    .settingsFont(.caption)
+                    .foregroundStyle(theme.ink2)
+                    .accessibilityHidden(true)
+                commandPicker(profileBinding(bundleID, \.commandPolicy), style: .menu)
+            }
+            // Under the app's name, past its icon.
+            .padding(.leading, 32)
         }
         .settingsRowInset(vertical: 10)
         .accessibilityElement(children: .contain)
@@ -100,6 +106,16 @@ struct CleanupStyleSettingsSection: View {
     private func fillerPicker(_ selection: Binding<FillerPolicy>, style: PickerKind) -> some View {
         let picker = Picker("Filler words", selection: selection) {
             ForEach(Self.fillers, id: \.0) { Text($0.1).tag($0.0) }
+        }
+        .labelsHidden()
+        .fixedSize()
+        if style == .segmented { picker.pickerStyle(.segmented) } else { picker.pickerStyle(.menu) }
+    }
+
+    @ViewBuilder
+    private func commandPicker(_ selection: Binding<CommandPolicy>, style: PickerKind) -> some View {
+        let picker = Picker("Slash commands", selection: selection) {
+            ForEach(Self.commands, id: \.0) { Text($0.1).tag($0.0) }
         }
         .labelsHidden()
         .fixedSize()
@@ -142,10 +158,16 @@ struct CleanupStyleSettingsSection: View {
                 return
             }
             appProblem = nil
-            var profile = preferences.globalStyleProfile
-            profile.name = "App Override"
-            preferences.appStyleProfiles[bundleID] = profile
+            preferences.appStyleProfiles[bundleID] = Self.newOverride(for: bundleID, global: preferences.globalStyleProfile)
         }
+    }
+
+    /// Starts from what the app gets now, so adding one changes nothing until a setting is picked.
+    static func newOverride(for bundleID: String, global: StyleProfile) -> StyleProfile {
+        let app = AppContext.classified(bundleIdentifier: bundleID, appName: "")
+        var profile = StyleProfileService.builtIn(for: app, global: global)
+        profile.name = "App Override"
+        return profile
     }
 }
 

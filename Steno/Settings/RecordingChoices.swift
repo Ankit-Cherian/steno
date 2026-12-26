@@ -18,6 +18,33 @@ enum AfterInsertingChoice: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// "Show your words in" in Recording settings: one choice over the two saved switches, which older
+/// versions of Steno still read.
+enum WordsPlaceChoice: String, CaseIterable, Identifiable, Sendable {
+    case overlay
+    case captions
+    case both
+    case neither
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .overlay: "Overlay"
+        case .captions: "Captions"
+        case .both: "Both"
+        case .neither: "Neither"
+        }
+    }
+
+    init(overlay: Bool, captions: Bool) {
+        self = overlay ? (captions ? .both : .overlay) : captions ? .captions : .neither
+    }
+
+    var showsOverlayWords: Bool { self == .overlay || self == .both }
+    var showsCaptions: Bool { self == .captions || self == .both }
+}
+
 /// The chords Settings offers for Paste Last Dictation, each saved as `GlobalShortcut` text.
 enum PasteLastShortcutChoices {
     struct Option: Identifiable, Equatable {
@@ -71,6 +98,14 @@ extension AppPreferences {
     var inputDeviceID: String? {
         get { recording.inputDeviceID }
         set { recording.inputDeviceID = newValue?.isEmpty == true ? nil : newValue }
+    }
+
+    var showsWordsIn: WordsPlaceChoice {
+        get { WordsPlaceChoice(overlay: dictation.showLiveTranscriptWhileRecording, captions: recording.showsCaptions) }
+        set {
+            dictation.showLiveTranscriptWhileRecording = newValue.showsOverlayWords
+            recording.showsCaptions = newValue.showsCaptions
+        }
     }
 
     var afterInserting: AfterInsertingChoice {

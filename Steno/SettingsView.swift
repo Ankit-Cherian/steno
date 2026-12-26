@@ -108,9 +108,12 @@ struct SettingsDraftState {
     }
 
     mutating func reconcile(_ updatedPreferences: AppPreferences) {
-        // Dictations update this count; that is not an edit to the settings.
+        // Dictations update this count, and moving the overlay its place and size; neither is an edit to
+        // the settings.
         preferences.general.successNoticesShown = updatedPreferences.general.successNoticesShown
         savedPreferences.general.successNoticesShown = updatedPreferences.general.successNoticesShown
+        preferences.recording.overlayArrangement = updatedPreferences.recording.overlayArrangement
+        savedPreferences.recording.overlayArrangement = updatedPreferences.recording.overlayArrangement
         if preferences == savedPreferences || preferences == updatedPreferences {
             reload(updatedPreferences)
             return

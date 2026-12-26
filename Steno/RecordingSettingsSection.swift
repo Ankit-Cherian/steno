@@ -6,6 +6,16 @@ struct RecordingSettingsSection: View {
     let hotkeyRegistrationMessage: String
     /// Why the saved Paste Last Dictation shortcut isn't working, or empty.
     var pasteLastMessage = ""
+    /// False when macOS access is off, so Steno can’t listen for Escape.
+    var escapeDiscards = true
+    /// The recording in progress has no live words, so captions can't start until the next one.
+    var recordsWithoutLiveWords = false
+    /// Puts the overlay back where it was at first and at its usual size, at once. Nil while it is there.
+    var resetOverlay: (() -> Void)?
+
+    var captionsNote: String? {
+        recordsWithoutLiveWords && preferences.recording.showsCaptions ? "Captions start with your next dictation." : nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -13,7 +23,7 @@ struct RecordingSettingsSection: View {
             SettingsCard {
                 SettingsToggleRow(
                     label: "Hold Option to dictate",
-                    help: "Release to finish. Option shortcuts such as Option-Arrow don’t start a dictation. To tell them apart, Steno notices that a key or mouse button was pressed in any app, never which one.",
+                    help: "Hold Option alone and release to finish. Steno checks for other key presses and clicks to tell shortcuts from dictation. A recording stops after 30 minutes, held or hands-free.",
                     isOn: $preferences.hotkeys.optionPressToTalkEnabled
                 )
                 .accessibilityIdentifier("settings.recording.option")
@@ -26,7 +36,7 @@ struct RecordingSettingsSection: View {
                 }
                 SettingsRow(
                     label: "Paste last dictation",
-                    help: "Off until you choose a shortcut.",
+                    help: "Inserts your last dictation again, wherever you’re typing.",
                     caution: pasteLastMessage.isEmpty ? nil : pasteLastMessage
                 ) {
                     Picker("Paste last dictation", selection: $preferences.recording.pasteLastShortcut) {
@@ -43,14 +53,37 @@ struct RecordingSettingsSection: View {
                 }
             }
             SettingsCard(title: "While recording") {
-                SettingsToggleRow(
-                    label: "Show live transcript",
-                    help: "Words may change while you speak. Only the finished dictation is inserted and saved.",
-                    isOn: $preferences.dictation.showLiveTranscriptWhileRecording
-                )
+                SettingsRow(
+                    label: "Show your words in",
+                    help: "The overlay shows them as you speak. Captions are two large lines at the bottom of the screen. Only the finished dictation is inserted and saved."
+                ) {
+                    Picker("Show your words in", selection: $preferences.showsWordsIn) {
+                        ForEach(WordsPlaceChoice.allCases) { choice in
+                            Text(choice.title).tag(choice)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .fixedSize()
+                    .accessibilityIdentifier("settings.recording.words")
+                }
+                .note(captionsNote)
+                .controlBelow()
+                if let resetOverlay {
+                    SettingsRow(
+                        label: "Overlay position and size",
+                        help: "The overlay stays where you dragged it, at the size you made it. Reset puts it back at the top center of the display you’re working on, at its usual size."
+                    ) {
+                        Button("Reset", action: resetOverlay)
+                            .settingsButton(.secondary)
+                            .accessibilityLabel("Reset overlay position and size")
+                            .accessibilityIdentifier("settings.recording.resetOverlay")
+                    }
+                }
                 SettingsRow(
                     label: "After inserting",
-                    help: "“Only when it matters” shows a brief check, and says where the text went when it was pasted and for your first 20 dictations. Copies and problems always show."
+                    help: "“Only when it matters” names the app for the first \(DictationResultPresentation.wordsNoticeLimit) insertions. Pastes, copies and problems always show."
                 ) {
                     Picker("After inserting", selection: $preferences.afterInserting) {
                         ForEach(AfterInsertingChoice.allCases) { choice in
@@ -69,12 +102,15 @@ struct RecordingSettingsSection: View {
                     isOn: $preferences.dictation.useNearbyTextForContinuation
                 )
             }
+            SettingsFootnote(text: "Drag the overlay to move it out of the way, or double-click it to put it back. While it shows your words, drag a side edge to make it smaller.")
             SettingsFootnote(text: "Say “lowercase” before a phrase to start it with a small letter. Say “literal lowercase” to keep the word.")
         }
     }
 
     private var handsFreeHelp: String {
-        "Press once to start and again to stop. F13–F20 work without setup; F1–F12 need standard function keys in System Settings. A recording stops after one hour."
+        "Press once to start and again to stop. "
+            + (escapeDiscards && hotkeyError == nil ? "Escape discards, with Undo for 5 seconds. " : "")
+            + "For F1–F12, use standard function keys in System Settings."
     }
 
     /// The registration problem as the controller reports it. It describes the saved key and its
@@ -86,14 +122,14 @@ struct RecordingSettingsSection: View {
     private var handsFreePicker: some View {
         Picker("Hands-free key", selection: handsFreeKeyBinding) {
             Text("Disabled").tag(nil as UInt16?)
-            Section("F1–F12 (built-in keyboard)") {
-                ForEach(HandsFreeKeyName.builtIn, id: \.code) { key in
-                    Text(key.name).tag(key.code as UInt16?)
+            Section("F1–F12") {
+                ForEach(HandsFreeKey.functionKeys.prefix(12), id: \.keyCode) { key in
+                    Text(key.name).tag(key.keyCode as UInt16?)
                 }
             }
-            Section("F13–F20 (external keyboard)") {
-                ForEach(HandsFreeKeyName.external, id: \.code) { key in
-                    Text(key.name).tag(key.code as UInt16?)
+            Section("F13–F20") {
+                ForEach(HandsFreeKey.functionKeys.dropFirst(12), id: \.keyCode) { key in
+                    Text(key.name).tag(key.keyCode as UInt16?)
                 }
             }
         }
@@ -107,31 +143,5 @@ struct RecordingSettingsSection: View {
             get: { HandsFreeKey.pickerKeyCode(for: preferences.hotkeys.handsFreeGlobalKeyCode) },
             set: { preferences.hotkeys.handsFreeGlobalKeyCode = $0 }
         )
-    }
-}
-
-/// Function-key names for the hands-free picker and messages.
-enum HandsFreeKeyName {
-    struct Key: Sendable {
-        let code: UInt16
-        let name: String
-    }
-
-    static let builtIn: [Key] = [
-        .init(code: 122, name: "F1"), .init(code: 120, name: "F2"), .init(code: 99, name: "F3"),
-        .init(code: 118, name: "F4"), .init(code: 96, name: "F5"), .init(code: 97, name: "F6"),
-        .init(code: 98, name: "F7"), .init(code: 100, name: "F8"), .init(code: 101, name: "F9"),
-        .init(code: 109, name: "F10"), .init(code: 103, name: "F11"), .init(code: 111, name: "F12"),
-    ]
-
-    static let external: [Key] = [
-        .init(code: 105, name: "F13"), .init(code: 107, name: "F14"), .init(code: 113, name: "F15"),
-        .init(code: 106, name: "F16"), .init(code: 64, name: "F17"), .init(code: 79, name: "F18"),
-        .init(code: 80, name: "F19"), .init(code: 90, name: "F20"),
-    ]
-
-    static func name(for code: UInt16?) -> String? {
-        guard let code else { return nil }
-        return (builtIn + external).first { $0.code == code }?.name
     }
 }

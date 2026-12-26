@@ -45,9 +45,20 @@ final class MenuBarController: NSObject {
         controller.$isRecording.sink { [weak self] _ in self?.scheduleIconRefresh() }.store(in: &observers)
         controller.$status.sink { [weak self] _ in self?.scheduleIconRefresh() }.store(in: &observers)
         controller.$microphonePermissionStatus.sink { [weak self] _ in self?.scheduleIconRefresh() }.store(in: &observers)
+        controller.$inputMonitoringPermissionStatus.sink { [weak self] _ in self?.scheduleIconRefresh() }.store(in: &observers)
+        controller.$hotkeyRegistrationMessage.sink { [weak self] _ in self?.scheduleIconRefresh() }.store(in: &observers)
+        controller.$pasteLastShortcutTapProblem.sink { [weak self] _ in self?.scheduleIconRefresh() }.store(in: &observers)
         controller.$recentEntries.sink { [weak self] _ in self?.scheduleIconRefresh() }.store(in: &observers)
+        observeMicrophones(of: controller)
         observeInputLevel(of: controller)
         refreshIcon()
+    }
+
+    /// Keeps an open panel's Microphone row and its list of inputs current.
+    func observeMicrophones(of controller: DictationController) {
+        controller.microphone.$devices.dropFirst().sink { [weak self] _ in self?.scheduleIconRefresh() }.store(in: &observers)
+        controller.$preferences.map(\.inputDeviceID).removeDuplicates().dropFirst()
+            .sink { [weak self] _ in self?.scheduleIconRefresh() }.store(in: &observers)
     }
 
     /// Draws the recording's level on the icon: the same stream the overlay and Today get.
@@ -129,13 +140,20 @@ final class MenuBarController: NSObject {
         presenter.show(
             snapshot: snapshot(of: controller),
             targetAppName: Self.frontmostAppName(),
-            accent: controller.preferences.appearance.accent,
+            color: controller.preferences.appearance.color,
             appearance: Self.panelAppearance(for: controller.preferences.appearance.mode),
             statusItemFrame: anchor,
             screenFrame: screenFrame,
             anchorWindow: button?.window,
             keyboardInitiated: keyboardInitiated
         )
+    }
+
+    /// Closes the panel. Returns false when it was not open.
+    func closePanelIfOpen() -> Bool {
+        guard let panelPresenter, panelPresenter.isShown else { return false }
+        panelPresenter.close()
+        return true
     }
 
     /// The panel's appearance follows the saved appearance; with System it follows the Mac.
@@ -177,21 +195,22 @@ final class MenuBarController: NSObject {
         ).run(action)
     }
 
-    private func snapshot(of controller: DictationController) -> MenuBarSnapshot {
+    func snapshot(of controller: DictationController) -> MenuBarSnapshot {
         MenuBarSnapshot(
             lifecycle: controller.recordingLifecycleState,
             isRecording: controller.isRecording,
             recordingStartedAt: controller.recordingStartedAt,
             entries: Array(controller.recentEntries.prefix(4)),
             microphoneDenied: controller.microphonePermissionStatus == .denied,
-            pasteShortcut: controller.preferences.recording.pasteLastGlobalShortcut,
+            pasteShortcut: controller.availablePasteShortcut,
             // Refused while a dictation is in progress, as the shortcut is.
             canPasteLast: controller.recordingLifecycleState == .idle,
             hasUnsavedLast: controller.hasUnsavedLastDictation,
             canUndoDiscard: controller.canUndoDiscard,
+            keptRecordings: controller.keptRecordings,
             devices: controller.microphone.devices.map(InputDeviceOption.init),
             selectedDeviceID: controller.preferences.inputDeviceID,
-            shortcuts: TodayShortcuts(controller.preferences.hotkeys, inputMonitoring: controller.inputMonitoringPermissionStatus)
+            shortcuts: controller.dictationShortcuts
         )
     }
 }

@@ -9,6 +9,11 @@ struct TranscriptTextMarks: Equatable {
     var strike: NSRange?
     /// Words already corrected, underlined in the accent.
     var fixed: [NSRange] = []
+    /// Words cleanup removed, struck through, and words it added, underlined.
+    var removed: [NSRange] = []
+    var added: [NSRange] = []
+    /// Draws the unmarked words in the quieter ink.
+    var isSecondary = false
 }
 
 /// One dictation's text, set by TextKit at its metrics' measure: read-only, selectable,
@@ -76,7 +81,7 @@ struct TranscriptTextView: NSViewRepresentable {
 
     private func attributed() -> NSAttributedString {
         let result = NSMutableAttributedString(
-            attributedString: TranscriptTypesetter.attributedString(text, metrics: metrics, color: theme.palette.ink.nsColor)
+            attributedString: TranscriptTypesetter.attributedString(text, metrics: metrics, color: (marks.isSecondary ? theme.palette.ink2 : theme.palette.ink).nsColor)
         )
         let length = result.length
         func valid(_ range: NSRange) -> Bool { range.length > 0 && NSMaxRange(range) <= length }
@@ -88,6 +93,20 @@ struct TranscriptTextView: NSViewRepresentable {
                 .backgroundColor: theme.palette.accentWash.nsColor,
                 .underlineStyle: NSUnderlineStyle.thick.rawValue,
                 .underlineColor: theme.palette.accent.nsColor
+            ], range: range)
+        }
+        for range in marks.removed where valid(range) {
+            result.addAttributes([
+                .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                .strikethroughColor: theme.palette.caution.nsColor,
+                .foregroundColor: theme.palette.caution.nsColor
+            ], range: range)
+        }
+        for range in marks.added where valid(range) {
+            result.addAttributes([
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+                .underlineColor: theme.palette.accent.nsColor,
+                .foregroundColor: theme.palette.ink.nsColor
             ], range: range)
         }
         if let strike = marks.strike, valid(strike) {
@@ -123,6 +142,16 @@ struct TranscriptTextView: NSViewRepresentable {
             guard range.length > 0 else { return }
             let word = view.selectionRange(forProposedRange: range, granularity: .selectByWord)
             guard word != lastReported else { return }
+            lastReported = word
+            let callback = onPickWord
+            DispatchQueue.main.async { callback?(word) }
+        }
+
+        /// A plain click selects nothing, so the word under it is worked out here. Moving the
+        /// insertion point with the keys never picks a word.
+        func didClick(_ view: TranscriptNSTextView, at point: CGPoint) {
+            guard picksWord, view.selectedRange().length == 0, let word = view.wordRange(at: point),
+                  word != lastReported else { return }
             lastReported = word
             let callback = onPickWord
             DispatchQueue.main.async { callback?(word) }
@@ -182,7 +211,19 @@ final class TranscriptNSTextView: NSTextView {
         super.mouseDown(with: event)
         if let delegate = delegate as? TranscriptTextView.Coordinator {
             delegate.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: self))
+            delegate.didClick(self, at: convert(event.locationInWindow, from: nil))
         }
+    }
+
+    /// The word drawn under `point`, or nil beside the text or on a space.
+    func wordRange(at point: CGPoint) -> NSRange? {
+        guard let layoutManager, let textContainer, let text = textStorage?.string as NSString?, text.length > 0 else { return nil }
+        let glyph = layoutManager.glyphIndex(for: point, in: textContainer)
+        let character = layoutManager.characterIndexForGlyph(at: glyph)
+        guard character < text.length, let drawn = rect(for: NSRange(location: character, length: 1)), drawn.contains(point) else { return nil }
+        let word = selectionRange(forProposedRange: NSRange(location: character, length: 0), granularity: .selectByWord)
+        guard word.length > 0, text.rangeOfCharacter(from: .alphanumerics, options: [], range: word).location != NSNotFound else { return nil }
+        return word
     }
 
     /// The rect of `range` in this view, for anchoring a popover to a word.

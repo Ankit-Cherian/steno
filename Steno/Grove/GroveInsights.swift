@@ -56,6 +56,7 @@ struct GroveInsightsSummary: Equatable {
 
         let scope: Scope = monthWords > 0 ? .thisMonth : .allTime
         let words = scope == .thisMonth ? monthWords : snapshot.totalWords
+        let spokenWords = scope == .thisMonth ? monthDays.reduce(0) { $0 + $1.spokenWordCount } : snapshot.totalSpokenWords
         let measured = scope == .thisMonth ? monthDays.reduce(0) { $0 + $1.durationMS } : snapshot.totalDurationMS
         let hasUnmeasured = scope == .thisMonth
             ? monthDays.contains { $0.unavailableDurationSessionCount > 0 }
@@ -63,7 +64,7 @@ struct GroveInsightsSummary: Equatable {
         // A session without a saved time is spoken at the usual pace rather than counted as no time.
         let speakingMS: Int? = !hasUnmeasured && measured > 0
             ? measured
-            : pace.map { words * 60_000 / max(1, $0) }
+            : pace.map { spokenWords * 60_000 / max(1, $0) }
         let typingMS = words * 60_000 / typingWordsPerMinute
         let saved = speakingMS.map { typingMS - $0 }.flatMap { $0 >= 60_000 ? $0 : nil }
 
@@ -99,13 +100,15 @@ struct GroveInsightsSummary: Equatable {
         return pieces
     }
 
-    /// "You speak at 146 words a minute, and you’ve dictated 18 days in a row. All of it was
-    /// heard and written on this Mac." Each clause appears only when the ledger supports it.
+    /// "You speak at 146 words a minute overall, and you’ve dictated 18 days in a row. All of it
+    /// was heard and written on this Mac." Each clause appears only when the ledger supports it.
+    /// The pace is over all time, so under a month it says so.
     var followUp: [Piece] {
         var pieces: [Piece] = []
         let pace = paceWordsPerMinute.map {
             [Piece(text: paceIsEstimate ? "speak at about " : "speak at "),
-             Piece(text: "\($0.formatted()) words a minute", isFigure: true)]
+             Piece(text: "\($0.formatted()) words a minute", isFigure: true),
+             Piece(text: scope == .thisMonth ? " overall" : "")]
         }
         let streak = streakDays >= 2
             ? [Piece(text: "dictated "), Piece(text: "\(streakDays.formatted()) days in a row", isFigure: true)]
@@ -162,7 +165,8 @@ struct GroveDayGrid: View {
     @Environment(\.groveTheme) private var theme
     @Environment(\.sectionPlaces) private var places
     @State private var selectedDate: Date?
-    /// The selection draws a ring only after the person has chosen a day or used the keys.
+    /// The selection draws a ring after the person has chosen a day, and while the calendar has
+    /// the keyboard, so an arrow key never moves from a day that isn't shown.
     @State private var hasChosen = false
     @State private var width: CGFloat = 640
     @StateObject private var keys = GroveKeyFocus()
@@ -273,7 +277,7 @@ struct GroveDayGrid: View {
                 .accessibilityHidden(true)
                 GroveDayGridSurface(
                     weeks: weeks, size: size, gap: Self.gap, maximumWords: maximum, calendar: calendar,
-                    selectedDate: hasChosen ? selectedDate : nil, colors: surfaceColors(), label: Self.label(for:),
+                    selectedDate: showsSelection ? selectedDate : nil, colors: surfaceColors(), label: Self.label(for:),
                     spokenLabel: Self.spokenLabel(for:),
                     onSelect: { selectedDate = $0; hasChosen = true; keys.request() })
             }
@@ -281,7 +285,7 @@ struct GroveDayGrid: View {
             // Its own row, so a long day wraps instead of being cut off beside the legend. Before
             // a day is chosen it says that one can be: nothing else on the calendar does.
             Group {
-                if hasChosen {
+                if showsSelection {
                     selectedLine
                 } else {
                     Text("Choose a day to see how much you dictated.")
@@ -354,6 +358,8 @@ struct GroveDayGrid: View {
         selectedDate = days.last(where: \.isActive)?.date ?? days.last?.date
     }
 
+    private var showsSelection: Bool { hasChosen || keys.isFocused }
+
     private func moveSelection(_ direction: GroveMove) {
         let offset: Int
         switch direction {
@@ -364,9 +370,21 @@ struct GroveDayGrid: View {
         }
         guard let current = selectedDate,
               let candidate = calendar.date(byAdding: .day, value: offset, to: current),
-              let target = days.first(where: { calendar.isDate($0.date, inSameDayAs: candidate) }) else { return }
+              let target = Self.day(nearest: candidate, in: days, calendar: calendar) else { return }
         selectedDate = target.date
         hasChosen = true
+        // The keyboard's view is not the grid, so VoiceOver is told which day the key reached.
+        let cell = UsageCalendarCell(date: target.date, usage: target, isInRange: true)
+        NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested, userInfo: [
+            .announcement: Self.spokenLabel(for: cell), .priority: NSAccessibilityPriorityLevel.high.rawValue
+        ])
+    }
+
+    /// The day on `date`, or the first or last day shown when `date` is past that end.
+    static func day(nearest date: Date, in days: [UsageCalendarDay], calendar: Calendar) -> UsageCalendarDay? {
+        guard let first = days.first, let last = days.last else { return nil }
+        if date < first.date { return first }
+        return days.first { calendar.isDate($0.date, inSameDayAs: date) } ?? (date > last.date ? last : nil)
     }
 
     // MARK: Labels
@@ -399,13 +417,13 @@ struct GroveDayGrid: View {
         return min(4, max(1, Int((share * 4).rounded(.up))))
     }
 
-    /// Solid greens from a pale empty day to the forest. The forest at partial opacity turned
-    /// sage on white and read as grey.
-    static let lightRamp: [UInt32] = [0xEEF5F0, 0xC4E6CF, 0x8FD0A8, 0x4FA374, 0x2A6B49]
-    static let darkRamp: [UInt32] = [0x232826, 0x1F4A33, 0x2E6E4A, 0x4C9E6F, 0x7FD3A0]
-    /// The ramp for a theme's scheme.
+    /// Solid steps from a pale empty day to the full color. The color at partial opacity turned
+    /// gray on white.
     static func ramp(for theme: GroveTheme) -> [UInt32] {
-        theme.isDark ? darkRamp : lightRamp
+        let palette = theme.color.palette
+        return theme.isDark
+            ? [palette.heat0Dark, palette.heat1Dark, palette.heat2Dark, palette.heat3Dark, palette.heat4Dark]
+            : [palette.heat0, palette.heat1, palette.heat2, palette.heat3, palette.heat4]
     }
 
     static func fill(level: Int, theme: GroveTheme) -> Color { fillQuill(level: level, theme: theme).color }
@@ -413,14 +431,14 @@ struct GroveDayGrid: View {
     static func fillQuill(level: Int, theme: GroveTheme) -> QuillColor {
         let level = min(max(level, 0), 4)
         if level == 0, theme.increaseContrast {
-            return QuillColor(hex: theme.isDark ? 0x343B37 : 0xD5E6DB)
+            return QuillColor(hex: theme.isDark ? theme.color.palette.heatEmptyStrongDark : theme.color.palette.heatEmptyStrong)
         }
         return QuillColor(hex: ramp(for: theme)[level])
     }
 
     /// A day before Steno kept counts: paler than an empty day, so the months still line up.
     static func uncountedQuill(theme: GroveTheme) -> QuillColor {
-        QuillColor(hex: theme.isDark ? 0x1F2221 : 0xF6F9F7)
+        QuillColor(hex: theme.isDark ? theme.color.palette.heatNoneDark : theme.color.palette.heatNone)
     }
 
     /// What a day says to VoiceOver and in its tooltip: the date, then what was dictated.
@@ -462,7 +480,7 @@ private struct GroveGridWidthKey: PreferenceKey {
 
 // MARK: - Apps
 
-/// Where your words went: the top apps by words as a ranked list. Each row is an icon and a
+/// Dictation by app: the top apps by words as a ranked list. Each row is an icon and a
 /// name, with the words and their share of all words at the right edge. No bars: a bar under
 /// every name read as a scroll bar.
 struct GroveAppWordRows: View {
@@ -479,7 +497,8 @@ struct GroveAppWordRows: View {
     /// for nearly all, so 100% only ever means every word.
     static func share(_ words: Int, of total: Int) -> String {
         guard total > 0, words > 0 else { return "0%" }
-        let percent = Double(words) / Double(total) * 100
+        // Multiplied first: 29 of 200 is 14.5%, and dividing first gives a hair less, which rounds down.
+        let percent = Double(words) * 100 / Double(total)
         if percent < 1 { return "<1%" }
         if words < total, percent > 99 { return ">99%" }
         return "\(Int(percent.rounded()))%"
@@ -521,16 +540,18 @@ struct GroveAppWordRows: View {
 struct GroveInsightsState: View {
     enum Kind { case empty, loading, error }
     let kind: Kind
+    /// Why there may be nothing to show, such as a damaged file that was set aside.
+    var warnings: [String] = []
     var onRetry: (() -> Void)?
     @Environment(\.groveTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
-                .font(.system(size: 22))
+                .groveFont(22)
                 .foregroundStyle(kind == .loading ? theme.ink3Color : theme.inkColor)
                 .accessibilityAddTraits(.isHeader)
-            Text(message)
+            Text(([message] + warnings).joined(separator: "\n"))
                 .groveFont(13)
                 .lineSpacing(2)
                 .foregroundStyle(theme.ink2Color)
@@ -580,14 +601,23 @@ struct GroveInsightsView: View {
     private let retryOverride: (() -> Void)?
     private let usesControllerData: Bool
     private let now: Date
+    /// The time now. Replaceable in tests.
+    private let clock: () -> Date
+    /// The calendar and time zone that say which day a dictation belongs to. Replaceable in tests.
+    private let calendar: () -> Calendar
+    /// The day it is, so midnight counts again: the month, the streak and the calendar's last day.
+    @State private var day: Date
 
-    init() {
+    init(clock: @escaping () -> Date = { Date() }, calendar: @escaping () -> Calendar = { .current }) {
         snapshotOverride = nil
         loadingOverride = false
         errorOverride = nil
         retryOverride = nil
         usesControllerData = true
-        now = Date()
+        now = clock()
+        self.clock = clock
+        self.calendar = calendar
+        _day = State(initialValue: CurrentDay.start(of: clock()))
     }
 
     init(snapshot: UsageAnalyticsSnapshot?, isLoading: Bool, loadError: String?, onRetry: (() -> Void)?, now: Date = Date()) {
@@ -597,6 +627,9 @@ struct GroveInsightsView: View {
         retryOverride = onRetry
         usesControllerData = false
         self.now = now
+        clock = { now }
+        calendar = { .current }
+        _day = State(initialValue: CurrentDay.start(of: now))
     }
 
     var body: some View {
@@ -609,17 +642,28 @@ struct GroveInsightsView: View {
             } else if let snapshot, snapshot.totalSessions > 0 {
                 loaded(snapshot)
             } else {
-                GroveInsightsState(kind: .empty)
+                GroveInsightsState(kind: .empty, warnings: warnings)
             }
         }
-        .task {
-            guard usesControllerData else { return }
-            await controller.refreshUsageAnalytics()
+        .task { await count() }
+        .followsCurrentDay($day, clock: clock)
+        .onChange(of: day) { _ in Task { await count() } }
+        // Two time zones can share a midnight today and still put an older dictation on different days.
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange).receive(on: RunLoop.main)) { _ in
+            Task { await count() }
         }
     }
 
+    private func count() async {
+        guard usesControllerData else { return }
+        await controller.refreshUsageAnalytics(now: clock(), calendar: calendar())
+    }
+
     private func loaded(_ snapshot: UsageAnalyticsSnapshot) -> some View {
-        let summary = GroveInsightsSummary.make(snapshot: snapshot, now: now)
+        // The day the numbers were counted on, so a page left open never names one month over another's words.
+        let calendar = calendar()
+        let summary = GroveInsightsSummary.make(
+            snapshot: snapshot, now: usesControllerData ? snapshot.dailyUsage.last?.date ?? now : now, calendar: calendar)
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(warnings, id: \.self) { warning in
@@ -654,10 +698,10 @@ struct GroveInsightsView: View {
                     .padding(.bottom, 40)
                     .accessibilityLabel(GroveInsightsSummary.plain(summary.followUp))
                 sectionLabel("The last six months")
-                GroveDayGrid(days: InsightsData.calendarDays(snapshot), currentStreak: snapshot.currentStreak,
+                GroveDayGrid(days: InsightsData.calendarDays(snapshot), calendar: calendar, currentStreak: snapshot.currentStreak,
                              facts: facts(summary))
                     .padding(.bottom, 40)
-                sectionLabel("Where your words went", suffix: " · all time")
+                sectionLabel("Dictation by app", suffix: " · all time")
                 GroveAppWordRows(apps: InsightsData.appUsage(snapshot))
             }
             .grovePanelInset()
@@ -709,7 +753,7 @@ struct GroveInsightsView: View {
     }
 
     private var retryAction: (() -> Void)? {
-        if usesControllerData { return { Task { await controller.refreshUsageAnalytics() } } }
+        if usesControllerData { return { Task { await count() } } }
         return retryOverride
     }
 }

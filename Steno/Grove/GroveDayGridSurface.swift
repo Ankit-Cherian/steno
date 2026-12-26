@@ -198,6 +198,13 @@ final class GroveDayGridView: NSView, NSViewToolTipOwner {
 final class GroveDayCellElement: NSAccessibilityElement {
     var press: () -> Void = {}
 
+    /// On the screen. AppKit places a frame in its parent's space as if the parent weren't flipped,
+    /// which put Sunday's outline on Saturday.
+    override func accessibilityFrame() -> NSRect {
+        guard let view = accessibilityParent() as? NSView else { return super.accessibilityFrame() }
+        return NSAccessibility.screenRect(fromView: view, rect: accessibilityFrameInParentSpace())
+    }
+
     override func accessibilityPerformPress() -> Bool {
         press()
         return true

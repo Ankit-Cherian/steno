@@ -9,11 +9,18 @@ struct SettingsWindowRoot: View {
 
     static let minimumSize = CGSize(width: 760, height: 520)
 
+    private var windowTitle: String {
+        #if DEBUG
+        if controller.isIsolatedPreview { return IsolatedAppPreview.settingsWindowTitle }
+        #endif
+        return session.selectedSection.groveTitle
+    }
+
     var body: some View {
         SettingsView(session: session)
             .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
             .preferredColorScheme(controller.preferences.appearance.mode.colorScheme)
-            .background(SettingsWindowConfigurator(title: session.selectedSection.groveTitle))
+            .background(SettingsWindowConfigurator(title: windowTitle))
             .onAppear { session.showRequestedSection(from: router) }
             .onChange(of: router.requestedSection) { _ in session.showRequestedSection(from: router) }
             .followsSystemTextSize()
@@ -41,6 +48,7 @@ private struct SettingsWindowConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         WindowSettingsView { window in
             window.setIfChanged(\.isRestorable, false)
+            if !SettingsRouter.keepsWindowPlaces { window.stopSavingFrame() }
             window.setIfChanged(\.titlebarAppearsTransparent, true)
             window.setIfChanged(\.titleVisibility, .hidden)
             window.setIfChanged(\.tabbingMode, .disallowed)

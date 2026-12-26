@@ -7,7 +7,7 @@ import SwiftUI
 struct FixableTranscriptEntry: View {
     let entry: TranscriptEntry
     var highlights: [NSRange] = []
-    /// Set by the Fix a word button: the next word selected in the text opens the form.
+    /// Set by the Fix a word button: the next word clicked or selected in the text opens the form.
     @Binding var picksWord: Bool
     var accessibilityActions: [TranscriptAccessibilityAction] = []
     /// Starts with the form open, for previews and render tests.
@@ -15,6 +15,10 @@ struct FixableTranscriptEntry: View {
     var initialResult: FixWordResult?
     /// The text flows in the system font at this size on a line 1.5 times it.
     var fontSize: CGFloat
+    /// Taller than this, the words scroll, and what is said under them stays in sight.
+    var wordsHeight: CGFloat?
+    /// Told when a fix begins and when it is over, for a card that closes by itself.
+    var onEditing: (Bool) -> Void = { _ in }
 
     @EnvironmentObject private var controller: DictationController
     @Environment(\.groveTheme) private var groveTheme
@@ -36,46 +40,19 @@ struct FixableTranscriptEntry: View {
     /// A fix or an undo is on its way to History. A second press waits for it: both would be
     /// worked out against the same text.
     @State private var isWorking = false
-    /// How many fixes the dictation had after the fix this note reports, which Undo is for.
-    @State private var appliedFixCount: Int?
 
     /// The words flow to the card's width, and the form, the result and the common-word question
     /// use Grove's materials.
     var body: some View {
-        let size = fontSize
-        let text = entry.displayText
-        let metrics = GroveFlowText.metrics(size: size, width: flowWidth, dynamicTypeSize: dynamicTypeSize)
-        let located = fix.flatMap { TranscriptLineCounter.locate($0.range, in: GroveFlowText.displayText(text), metrics: metrics) }
-        let isEmpty = !entry.hasWords
-        return VStack(alignment: .leading, spacing: 10) {
-            Group {
-                if isEmpty {
-                    Text(entry.insertionStatus == .noSpeech ? "No speech detected" : "No text")
-                        .groveFont(size)
-                        .foregroundStyle(groveTheme.ink3Color)
-                } else {
-                    GroveFlowText(text: text, size: size, marks: marks(in: text), picksWord: picksWord,
-                                  onPickWord: { range in begin(range: range) },
-                                  concealsCopy: entry.concealedCopy == true, width: $flowWidth)
-                        .overlay(alignment: .topLeading) { flowCaret(metrics: metrics, text: text) }
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            if let wordsHeight {
+                GroveFittingScroll(maximum: wordsHeight) { words }
+            } else {
+                words
             }
-            .modifier(FixWordPopover(anchor: located?.rect, inlineMinimumX: 0, isPresented: $isFormShown) {
-                GroveFixWordForm(state: Binding(get: { fix ?? placeholder }, set: { fix = $0 }), note: scopeNote,
-                                 choices: wordChoices, isBusy: isWorking,
-                                 scopes: FixWordState.Scope.offered(for: entry), onCancel: cancel,
-                                 onFix: { apply(confirmed: false) })
-                    .environment(\.groveTheme, groveTheme)
-            })
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(AppNames.name(for: entry))
-            .accessibilityValue(isEmpty ? (entry.insertionStatus == .noSpeech ? "No speech detected" : "No text") : text)
-            // Without a role, other apps see an element of unknown kind with no value.
-            .accessibilityAddTraits(.isStaticText)
-            .modifier(FixableEntryAccessibilityActions(actions: flowingActions(isEmpty: isEmpty)))
             if picksWord && !isFormShown {
                 HStack(spacing: 8) {
-                    Text("Select a word in the text to fix it.")
+                    Text("Click a word in the text to fix it.")
                         .groveFont(12.5)
                         .foregroundStyle(groveTheme.ink2Color)
                     // The way in without a pointer: Tab reaches it, and the list holds every word.
@@ -100,6 +77,7 @@ struct FixableTranscriptEntry: View {
         }
         .zIndex(isFormShown ? 1 : 0)
         .onAppear(perform: applyInitialState)
+        .onChange(of: picksWord || isFormShown || commonWord != nil || isWorking, perform: onEditing)
         .onChange(of: isFormShown) { shown in
             if !shown, result == nil, commonWord == nil { fix = nil }
             if !shown { wordChoices = [] }
@@ -114,6 +92,39 @@ struct FixableTranscriptEntry: View {
                              isDestructive: false, onConfirm: { apply(confirmed: true) },
                              onCancel: cancelCommonWord)
         }
+    }
+
+    private var words: some View {
+        let size = fontSize
+        let text = entry.displayText
+        let metrics = GroveFlowText.metrics(size: size, width: flowWidth, dynamicTypeSize: dynamicTypeSize)
+        let located = fix.flatMap { TranscriptLineCounter.locate($0.range, in: GroveFlowText.displayText(text), metrics: metrics) }
+        let isEmpty = !entry.hasWords
+        return Group {
+            if isEmpty {
+                Text(entry.insertionStatus == .noSpeech ? "No speech detected" : "No text")
+                    .groveFont(size)
+                    .foregroundStyle(groveTheme.ink3Color)
+            } else {
+                GroveFlowText(text: text, size: size, marks: marks(in: text), picksWord: picksWord,
+                              onPickWord: { range in begin(range: range) },
+                              concealsCopy: entry.concealedCopy == true, width: $flowWidth)
+                    .overlay(alignment: .topLeading) { flowCaret(metrics: metrics, text: text) }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(AppNames.name(for: entry))
+        .accessibilityValue(isEmpty ? (entry.insertionStatus == .noSpeech ? "No speech detected" : "No text") : text)
+        // Without a role, other apps see an element of unknown kind with no value.
+        .accessibilityAddTraits(.isStaticText)
+        .modifier(FixableEntryAccessibilityActions(actions: flowingActions(isEmpty: isEmpty)))
+        .modifier(FixWordPopover(anchor: located?.rect, inlineMinimumX: 0, isPresented: $isFormShown) {
+            GroveFixWordForm(state: Binding(get: { fix ?? placeholder }, set: { fix = $0 }), note: scopeNote,
+                             choices: wordChoices, isBusy: isWorking,
+                             scopes: FixWordState.Scope.offered(for: entry), onCancel: cancel,
+                             onFix: { apply(confirmed: false) })
+                .environment(\.groveTheme, groveTheme)
+        })
     }
 
     @ViewBuilder
@@ -132,7 +143,7 @@ struct FixableTranscriptEntry: View {
         TranscriptTextMarks(
             highlights: highlights,
             strike: isFormShown ? fix?.range : nil,
-            fixed: FixWordState.fixedRanges(for: DictationRecordBridge.fixes(for: entry), in: text)
+            fixed: FixWordState.fixedRanges(for: entry.fixes ?? [], in: text)
         )
     }
 
@@ -211,31 +222,26 @@ struct FixableTranscriptEntry: View {
     }
 
     private func apply(confirmed: Bool) {
-        guard let fix, !isWorking else { return }
-        let replacement = fix.replacement.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !replacement.isEmpty, replacement != fix.word else { return }
-        let fixer = WordFixers.current(for: controller)
-        guard let occurrence = DictationRecordBridge.occurrence(of: fix.word, in: fix.range, text: entry.displayText) else {
+        guard let fix, let replacement = fix.newSpelling, !isWorking else { return }
+        guard let occurrence = fix.occurrence(in: entry.displayText) else {
             isFormShown = false
             self.fix = nil
             showProblem(WordFixError.wordNotFound.errorDescription ?? "The fix wasn’t made.")
             return
         }
-        let appName = AppNames.name(for: entry)
         let textAtPress = entry.cleanText
         isWorking = true
         Task {
             defer { isWorking = false }
             do {
-                let fixed = try await fixer.applyWordFix(
+                let fixed = try await controller.applyWordFix(
                     entryID: fix.entryID, original: fix.word, occurrence: occurrence,
                     replacement: replacement, appliesToFuture: fix.scope == .future,
                     confirmingCommonWord: confirmed, expectingText: textAtPress)
                 commonWord = nil
                 scopeNote = nil
-                appliedFixCount = fixed.fixes?.count
-                result = FixWordResult(entryID: fix.entryID, original: fix.word, replacement: replacement,
-                                       appliedToFuture: fix.scope == .future, appName: appName)
+                result = FixWordResult(entryID: fixed.id, fixCount: fixed.fixes?.count ?? 0,
+                                       appliedToFuture: fix.scope == .future)
                 isFormShown = false
                 self.fix = nil
                 announce("Changed \(fix.word) to \(replacement)" + (fix.scope == .future ? ". Added to Word Corrections." : "."))
@@ -276,17 +282,14 @@ struct FixableTranscriptEntry: View {
     }
 
     private func undo() {
-        guard !isWorking else { return }
-        let fixer = WordFixers.current(for: controller)
-        let keptCorrection = result?.appliedToFuture == true
-        let fixCount = appliedFixCount
+        guard let last = result, last.entryID == entry.id, !isWorking else { return }
         isWorking = true
         Task {
             defer { isWorking = false }
             do {
-                _ = try await fixer.undoLastWordFix(entryID: entry.id, expectingFixCount: fixCount)
+                _ = try await controller.undoLastWordFix(entryID: last.entryID, expectingFixCount: last.fixCount)
                 result = nil
-                undoNote = keptCorrection ? "The correction stays in Word Corrections." : nil
+                undoNote = last.appliedToFuture ? "The correction stays in Word Corrections." : nil
             } catch {
                 result = nil
                 showProblem(Self.failureMessage(for: error, fallback: "The fix couldn’t be undone."))
@@ -309,8 +312,7 @@ struct FixableTranscriptEntry: View {
     }
 
     private func copyCorrected() {
-        let fixer = WordFixers.current(for: controller)
-        Task { await fixer.copyCorrectedText(entryID: entry.id) }
+        Task { await controller.copyCorrectedText(entryID: entry.id) }
     }
 
     private func announce(_ message: String) {

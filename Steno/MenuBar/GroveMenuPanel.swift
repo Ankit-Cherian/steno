@@ -287,7 +287,7 @@ final class GroveMenuPresenter {
     func show(
         snapshot: MenuBarSnapshot,
         targetAppName: String?,
-        accent: StenoAccentStyle,
+        color: StenoColor,
         appearance: NSAppearance?,
         statusItemFrame: CGRect,
         screenFrame: CGRect,
@@ -300,7 +300,7 @@ final class GroveMenuPresenter {
         self.anchorWindow = anchorWindow
         panel.appearance = appearance
         container.effectView.isHidden = reducesTransparency()
-        container.hosting.rootView = AnyView(GroveMenuView(state: state).groveTheme(accentStyle: accent))
+        container.hosting.rootView = AnyView(GroveMenuView(state: state).groveTheme(color: color))
         state.reset(snapshot: snapshot, targetAppName: targetAppName, usesKeyboard: keyboardInitiated)
         fit()
         isShown = true

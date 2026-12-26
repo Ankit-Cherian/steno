@@ -27,42 +27,32 @@ struct FixWordState: Equatable {
     var replacement: String
     var scope: Scope = .thisDictation
 
-    /// Which occurrence of the word this is, counting from 0, so the same word elsewhere in the
-    /// dictation is left alone.
-    static func occurrence(of range: NSRange, in text: String) -> Int {
-        let source = text as NSString
-        guard NSMaxRange(range) <= source.length else { return 0 }
-        let word = source.substring(with: range)
-        var count = 0
-        var search = NSRange(location: 0, length: range.location)
-        while search.length > 0 {
-            let found = source.range(of: word, options: [], range: search)
-            guard found.location != NSNotFound else { break }
-            count += 1
-            let next = NSMaxRange(found)
-            search = NSRange(location: next, length: max(0, range.location - next))
-        }
-        return count
+    var newSpelling: String? {
+        let text = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty || text == word ? nil : text
     }
 
-    /// Where the word sits after `replacement` is applied, for the fixed-word underline.
+    /// Keep right-to-left spellings on their own sides of the arrow.
+    var futureNote: String? {
+        guard scope == .future, let newSpelling else { return nil }
+        return "Also adds “\u{2068}\(word)\u{2069}” → “\u{2068}\(newSpelling)\u{2069}” to Word Corrections."
+    }
+
+    /// Only a whole word at the chosen location may be changed.
+    func occurrence(in text: String) -> Int? {
+        guard let selected = Range(range, in: text) else { return nil }
+        return WordFixLocator.occurrence(of: word, at: selected, in: text)
+    }
+
     static func fixedRanges(for fixes: [WordFix], in text: String) -> [NSRange] {
-        let source = text as NSString
-        return fixes.compactMap { fix in
-            if let location = fix.location {
-                let range = NSRange(location: location, length: (fix.replacement as NSString).length)
-                if NSMaxRange(range) <= source.length, source.substring(with: range) == fix.replacement { return range }
+        fixes.compactMap { fix in
+            if fix.location != nil {
+                return fix.replacementRange(in: text).map { NSRange($0, in: text) }
             }
-            var search = NSRange(location: 0, length: source.length)
-            var index = 0
-            while search.length > 0 {
-                let found = source.range(of: fix.replacement, options: [], range: search)
-                guard found.location != NSNotFound else { return nil }
-                if index == fix.occurrence { return found }
-                index += 1
-                search = NSRange(location: NSMaxRange(found), length: source.length - NSMaxRange(found))
-            }
-            return nil
+            // Older entries stored an occurrence without an offset.
+            let matches = WordFixLocator.ranges(of: fix.replacement, in: text)
+            guard matches.indices.contains(fix.occurrence) else { return nil }
+            return NSRange(matches[fix.occurrence], in: text)
         }
     }
 }
@@ -96,26 +86,14 @@ struct FixWordChoice: Hashable, Identifiable {
     }
 }
 
-/// After a fix: what changed and where the old text still is.
+/// Undo is valid only for the revision shown in the result.
 struct FixWordResult: Equatable {
-    var entryID: UUID
-    var original: String
-    var replacement: String
-    var appliedToFuture: Bool
-    var appName: String
+    let entryID: UUID
+    let fixCount: Int
+    let appliedToFuture: Bool
 
     var message: String {
-        appliedToFuture
-            ? "Fixed here and added to Word Corrections. \(appName) still has the old text."
-            : "Fixed here. \(appName) still has the old text."
-    }
-}
-
-extension FixWordState {
-    /// The helper under “This and future dictations”. Each word is isolated, so a right-to-left
-    /// word and its correction keep their own order on either side of the arrow.
-    static func futureNote(word: String, replacement: String) -> String {
-        "Also adds “\u{2068}\(word)\u{2069}” → “\u{2068}\(replacement)\u{2069}” to Word Corrections."
+        appliedToFuture ? "Fixed in History and added to Word Corrections." : "Fixed in History."
     }
 }
 
@@ -134,7 +112,11 @@ enum PopoverAnimation {
     @MainActor static func turnOffForEveryPopover() {
         _ = NotificationCenter.default.addObserver(forName: NSPopover.willShowNotification, object: nil, queue: nil) { note in
             guard let popover = note.object as? NSPopover else { return }
-            MainActor.assumeIsolated { popover.animates = false }
+            MainActor.assumeIsolated {
+                popover.animates = false
+                // SwiftUI can restore the default after both show notifications have fired.
+                DispatchQueue.main.async { [weak popover] in popover?.animates = false }
+            }
         }
     }
 }

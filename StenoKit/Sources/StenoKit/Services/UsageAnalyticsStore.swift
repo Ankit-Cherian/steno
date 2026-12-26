@@ -265,7 +265,13 @@ public actor UsageAnalyticsStore: UsageAnalyticsRecording {
             )
         }
 
-        let currentEvents = currentEntries.map(UsageEvent.backfilled(from:))
+        let saved = Dictionary(working.events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let currentEvents = currentEntries.map { entry in
+            if let exact = saved[entry.id], exact.cleanupQuality == .exact {
+                return UsageEvent.backfilled(from: entry, keepingCountsOf: exact)
+            }
+            return UsageEvent.backfilled(from: entry)
+        }
         let currentCoverage = currentEntries
             .map(\TranscriptEntry.createdAt)
             .min()
@@ -273,8 +279,10 @@ public actor UsageAnalyticsStore: UsageAnalyticsRecording {
         _ = mergeBackfill(
             events: currentEvents,
             coverage: currentCoverage,
-            into: &working
+            into: &working,
+            alreadyCounted: Set(originalEvents.map(\.id))
         )
+        countCorrectedWords(of: currentEntries, in: &working)
 
         let didChange = working.events != originalEvents
             || working.coverage != originalCoverage
@@ -617,10 +625,11 @@ public actor UsageAnalyticsStore: UsageAnalyticsRecording {
     private func mergeBackfill(
         events: [UsageEvent],
         coverage: UsageCoverageInterval?,
-        into working: inout Archive
+        into working: inout Archive,
+        alreadyCounted: Set<UUID>? = nil
     ) -> Bool {
         var didChange = false
-        for event in events where upsert(event, into: &working.events) {
+        for event in events where upsert(event, into: &working.events, keepingWords: alreadyCounted?.contains(event.id) ?? true) {
             didChange = true
         }
 
@@ -634,8 +643,19 @@ public actor UsageAnalyticsStore: UsageAnalyticsRecording {
         return didChange
     }
 
+    /// A corrected dictation has the words of the text it has now. The count is set, not adjusted,
+    /// so doing this again changes nothing, and one that couldn't be saved is right the next time.
+    private func countCorrectedWords(of entries: [TranscriptEntry], in working: inout Archive) {
+        let corrected = entries.filter(\.wasCorrected)
+        guard !corrected.isEmpty else { return }
+        let words = Dictionary(corrected.map { ($0.id, WordCount.count(UsageEvent.resolvedFinalText(for: $0))) }, uniquingKeysWith: { first, _ in first })
+        for index in working.events.indices {
+            if let count = words[working.events[index].id] { working.events[index].finalWordCount = count }
+        }
+    }
+
     @discardableResult
-    private func upsert(_ event: UsageEvent, into events: inout [UsageEvent]) -> Bool {
+    private func upsert(_ event: UsageEvent, into events: inout [UsageEvent], keepingWords: Bool = true) -> Bool {
         guard let index = events.firstIndex(where: { $0.id == event.id }) else {
             events.append(event)
             return true
@@ -648,6 +668,13 @@ public actor UsageAnalyticsStore: UsageAnalyticsRecording {
         // exact dimensions independently so an estimated import cannot replace
         // exact cleanup counts just because it has better duration data, or vice
         // versa.
+        if keepingWords, event.cleanupQuality != .exact {
+            // Words are counted once. History is read again at every launch, and a dictation counted
+            // by an older version keeps the number it was given. Only the first time do two files
+            // with the same dictation compete, and then Steno's own History has the right text.
+            merged.rawWordCount = existing.rawWordCount
+            merged.finalWordCount = existing.finalWordCount
+        }
         if existing.cleanupQuality == .exact, event.cleanupQuality != .exact {
             merged.rawWordCount = existing.rawWordCount
             merged.finalWordCount = existing.finalWordCount

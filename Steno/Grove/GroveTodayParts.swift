@@ -59,76 +59,62 @@ struct GroveFlowLayout: Layout {
 
 // MARK: - Ready line
 
-/// The sentence under the Today title, with its keys as keycaps.
-struct GroveReadyLine {
+/// The Dictate button shows the same keys it reads aloud.
+enum GroveReadyLine: Equatable {
     enum Piece: Equatable {
         case word(String)
         case key(String)
     }
 
-    /// "Ready. Hold [⌥ Option] in any app and speak. Press [F18] for hands-free."
-    static func pieces(_ shortcuts: TodayShortcuts) -> [Piece] {
-        let markup: String
-        switch (shortcuts.optionHold, shortcuts.handsFreeKey) {
-        case (true, .some(let key)):
-            markup = "Ready. Hold [[⌥ Option]] in any app and speak. Press [[\(key)]] for hands-free."
-        case (true, .none):
-            markup = "Ready. Hold [[⌥ Option]] in any app and speak."
-        case (false, .some(let key)):
-            markup = "Ready. Press [[\(key)]] in any app to start and stop hands-free."
-        case (false, .none) where shortcuts.needsInputMonitoring:
-            markup = "Your shortcuts need Input Monitoring. Turn it on for Steno in System Settings › Privacy & Security."
-        case (false, .none):
-            markup = "Shortcuts are off. Turn one on in Settings › Recording to dictate from any app."
+    case keys([Piece])
+    case instruction(String)
+
+    init(_ shortcuts: DictationShortcuts) {
+        func words(_ text: String) -> [Piece] {
+            text.split(separator: " ").map { .word(String($0)) }
         }
-        return parse(markup)
-    }
-
-    static func parse(_ markup: String) -> [Piece] {
-        var pieces: [Piece] = []
-        var rest = Substring(markup)
-        while !rest.isEmpty {
-            if let open = rest.range(of: "[["), let close = rest.range(of: "]]", range: open.upperBound..<rest.endIndex) {
-                pieces += words(String(rest[..<open.lowerBound]))
-                pieces.append(.key(String(rest[open.upperBound..<close.lowerBound])))
-                rest = rest[close.upperBound...]
-            } else {
-                pieces += words(String(rest))
-                break
-            }
+        switch shortcuts {
+        case .option(let handsFree):
+            var pieces: [Piece] = [.word("hold"), .key("⌥ Option")] + words("in any app and speak.")
+            if let handsFree { pieces += [.word("Press"), .key(handsFree)] + words("for hands-free.") }
+            self = .keys(pieces)
+        case .handsFree(let key):
+            self = .keys([.word("press"), .key(key)] + words("in any app to start and stop hands-free."))
+        case .needsInputMonitoring:
+            self = .instruction("Click to dictate here. Your shortcuts need Input Monitoring. Turn it on for Steno in System Settings › Privacy & Security.")
+        case .off:
+            self = .instruction("Click to dictate here. To dictate in any app, turn on a shortcut in Settings › Recording.")
+        case .unavailable:
+            self = .instruction("Click to dictate here. The hands-free key is unavailable.")
         }
-        return pieces
     }
 
-    private static func words(_ text: String) -> [Piece] {
-        text.split(separator: " ").map { .word(String($0)) }
-    }
-
-    /// The sentence as VoiceOver reads it: keys by their names.
-    static func spoken(_ pieces: [Piece]) -> String {
-        pieces.map { piece in
-            switch piece {
-            case .word(let word): word
-            case .key(let key): Keycap.spokenName(for: key.replacingOccurrences(of: "⌥ Option", with: "⌥"))
-            }
-        }.joined(separator: " ")
+    var spoken: String {
+        switch self {
+        case .instruction(let text): return text
+        case .keys(let pieces):
+            let text = pieces.map { piece in
+                switch piece {
+                case .word(let word): word
+                case .key(let key): key == "⌥ Option" ? "Option" : key
+                }
+            }.joined(separator: " ")
+            return "Ready. " + text.prefix(1).uppercased() + text.dropFirst()
+        }
     }
 }
 
 // MARK: - Header
 
-/// Today's voice stage at rest: the large Dictate control. The same forest surface becomes the
-/// live stage while a dictation runs. It says how to dictate from any app, and which
-/// microphone is ready.
+/// The top of Today's stage at rest: the Dictate button, how to dictate from any app, and which
+/// microphone is ready. While a dictation runs the live words take its place.
 struct GroveTodayHeader: View {
     let status: TodayStatus
-    let shortcuts: TodayShortcuts
+    let shortcuts: DictationShortcuts
     var microphoneName: String?
     var onStart: () -> Void = {}
     var onOpenMicrophoneSettings: () -> Void = {}
-    var onOpenRecordingSettings: () -> Void = {}
     @Environment(\.groveTheme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     var body: some View {
@@ -136,43 +122,35 @@ struct GroveTodayHeader: View {
             if status == .microphoneOff {
                 stage(title: "Microphone access is off", action: ("Open System Settings", onOpenMicrophoneSettings)) {
                     Text("Turn on Steno in System Settings › Privacy & Security › Microphone.")
-                        .groveFont(12).foregroundStyle(theme.subtextColor)
+                        .groveFont(14).foregroundStyle(theme.subtextColor)
                 }
             } else {
                 // One button whatever the shortcuts: only the line under "Dictate" changes, so
                 // the stage keeps its name and its tooltip with every shortcut off. Space starts
                 // it only while it has the keyboard focus, as with any button: a stray Space
                 // elsewhere in the window must not open the microphone.
+                let line = GroveReadyLine(shortcuts)
                 Button(action: onStart) {
                     stage(title: "Dictate", action: nil) {
-                        if let noShortcutsLine {
-                            Text(noShortcutsLine).groveFont(12).foregroundStyle(theme.subtextColor)
-                        } else {
-                            readyLine
+                        switch line {
+                        case .instruction(let text): Text(text).groveFont(14).foregroundStyle(theme.subtextColor)
+                        case .keys(let pieces): GroveReadyLineView(pieces: pieces)
                         }
                     }
                 }
-                .buttonStyle(GroveFocusedButtonStyle(look: GroveStageButtonStyle(isHovered: $isHovered), cornerRadius: 22))
+                .buttonStyle(GroveFocusedButtonStyle(look: GroveStageButtonStyle(isHovered: $isHovered), cornerRadius: 14, onGlass: true))
                 .help("Dictate here. The words are copied when you stop.")
                 .accessibilityLabel("Dictate")
-                .accessibilityHint(noShortcutsLine ?? GroveReadyLine.spoken(GroveReadyLine.pieces(shortcuts)))
+                .accessibilityHint(line.spoken)
                 .accessibilityIdentifier("today.start")
             }
         }
     }
 
-    /// What the stage says when no shortcut can start a dictation outside the window.
-    private var noShortcutsLine: String? {
-        guard !shortcuts.optionHold && shortcuts.handsFreeKey == nil else { return nil }
-        return shortcuts.needsInputMonitoring
-            ? "Click to dictate here. Your shortcuts need Input Monitoring. Turn it on for Steno in System Settings › Privacy & Security."
-            : "Click to dictate here. To dictate in any app, turn on a shortcut in Settings › Recording."
-    }
-
     private func stage<Detail: View>(title: String, action: (String, () -> Void)?, @ViewBuilder detail: () -> Detail) -> some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 14) {
             ZStack {
-                Circle().fill(theme.cream.opacity(0.10).color).frame(width: 46, height: 46)
+                Circle().fill(theme.cream.opacity(0.10).color).frame(width: 44, height: 44)
                 if status == .microphoneOff {
                     Image(systemName: "mic.slash.fill").font(.system(size: 17)).foregroundStyle(theme.warningColor)
                 } else {
@@ -181,7 +159,7 @@ struct GroveTodayHeader: View {
                 }
             }
             .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title).groveFont(17, .semibold).foregroundStyle(theme.creamColor)
                 detail()
             }
@@ -191,21 +169,14 @@ struct GroveTodayHeader: View {
             } else if let microphoneName {
                 HStack(spacing: 6) {
                     Circle().fill(theme.mintColor).frame(width: 6, height: 6)
-                    Text("Ready · \(microphoneName)").groveFont(11).foregroundStyle(theme.subtextColor).lineLimit(1)
+                    Text("Ready · \(microphoneName)").groveFont(14).foregroundStyle(theme.subtextColor).lineLimit(1)
                 }
                 .fixedSize()
                 .accessibilityElement(children: .combine)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
-        .forestGlass(cornerRadius: 20)
-    }
-
-    private var readyLine: some View {
-        var pieces = GroveReadyLine.pieces(shortcuts).filter { $0 != .word("Ready.") }
-        if case .word(let first)? = pieces.first { pieces[0] = .word(first.lowercased()) }
-        return GroveReadyLineView(pieces: pieces)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
     }
 }
 
@@ -218,17 +189,17 @@ private struct GroveReadyLineView: View {
 
     var body: some View {
         GroveFlowLayout(spacing: 4, lineSpacing: 3) {
-            Text(stageHasFocus ? "Press Space, or" : "Click, or").groveFont(12).foregroundStyle(theme.subtextColor)
+            Text(stageHasFocus ? "Press Space, or" : "Click, or").groveFont(14).foregroundStyle(theme.subtextColor)
             ForEach(Array(pieces.enumerated()), id: \.offset) { _, piece in
                 switch piece {
                 case .word(let word):
-                    Text(word).groveFont(12).foregroundStyle(theme.subtextColor)
+                    Text(word).groveFont(14).foregroundStyle(theme.subtextColor)
                 case .key(let key):
                     Text(key)
-                        .font(.system(size: 11, weight: .semibold))
+                        .groveFont(13, .semibold)
                         .foregroundStyle(theme.creamColor)
                         .padding(.horizontal, 5)
-                        .frame(minHeight: 18)
+                        .frame(minHeight: 20)
                         .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(theme.cream.opacity(0.14).color))
                 }
             }
@@ -237,7 +208,7 @@ private struct GroveReadyLineView: View {
     }
 }
 
-/// The voice stage as a button: it lifts a little on hover and dims while pressed.
+/// The Dictate button: a soft lighter wash on hover, dimmed while pressed.
 struct GroveStageButtonStyle: ButtonStyle {
     @Binding var isHovered: Bool
 
@@ -248,14 +219,14 @@ struct GroveStageButtonStyle: ButtonStyle {
     private struct StageBody: View {
         let configuration: ButtonStyleConfiguration
         @Binding var isHovered: Bool
+        @Environment(\.groveTheme) private var theme
 
         var body: some View {
+            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
             configuration.label
-                .brightness(configuration.isPressed ? -0.04 : isHovered ? 0.03 : 0)
-                .shadow(color: .black.opacity(isHovered ? 0.16 : 0.08), radius: isHovered ? 12 : 6, y: isHovered ? 5 : 2)
-                .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .background(shape.fill(theme.cream.opacity(configuration.isPressed ? 0.03 : isHovered ? 0.08 : 0).color))
+                .contentShape(shape)
                 .onHover { isHovered = $0 }
-                .animation(.easeOut(duration: 0.15), value: isHovered)
         }
     }
 }
@@ -278,7 +249,8 @@ final class GroveHaloSource {
     }
 }
 
-/// Voice bars that move only with the input level. At rest they are short dots.
+/// Voice bars that move only with the input level. At rest they are short dots. Under Reduce
+/// Motion they keep one shape and show the level by how solid they are, like the island's.
 struct GroveLevelBars: NSViewRepresentable {
     var source: GroveHaloSource?
     var color: NSColor
@@ -299,8 +271,19 @@ final class GroveBarsView: NSView {
     private static let weights: [CGFloat] = [0.45, 0.8, 1.0, 0.7, 0.4, 0.6, 0.9, 0.5, 0.35]
     private let bars: [CALayer]
     var color: NSColor = .white { didSet { bars.forEach { $0.backgroundColor = color.cgColor } } }
-    var reduceMotion = false
+    var reduceMotion = false {
+        didSet {
+            guard reduceMotion != oldValue else { return }
+            lastReducedMotionWrite = nil
+            applyLevel(animated: false)
+        }
+    }
     private(set) var level: Float = 0
+    private var lastReducedMotionWrite: CFTimeInterval?
+    var clock: () -> CFTimeInterval = { CACurrentMediaTime() }
+    /// What is drawn, for tests.
+    var drawnHeights: [CGFloat] { bars.map(\.frame.height) }
+    var drawnOpacity: Float { bars.first?.opacity ?? 0 }
 
     init(count: Int) {
         bars = (0..<count).map { _ in CALayer() }
@@ -320,19 +303,28 @@ final class GroveBarsView: NSView {
 
     /// 0...1, at the meter's rate.
     func setLevel(_ newLevel: Float) {
+        if reduceMotion {
+            let now = clock()
+            if let last = lastReducedMotionWrite, now - last < BrandMark.Motion.reducedInterval { return }
+            lastReducedMotionWrite = now
+        }
         level = max(0, min(1, newLevel))
         applyLevel(animated: !reduceMotion)
     }
 
     private func applyLevel(animated: Bool) {
         let width: CGFloat = 2.5
+        let shown = min(1, CGFloat(level) * 1.4)
+        let range = BrandMark.Motion.reducedOpacity
+        let opacity = reduceMotion ? range.lowerBound + (range.upperBound - range.lowerBound) * Float(shown) : 1
         let gap = bars.count > 1 ? (bounds.width - width * CGFloat(bars.count)) / CGFloat(bars.count - 1) : 0
         CATransaction.begin()
         CATransaction.setAnimationDuration(animated ? 0.09 : 0)
         CATransaction.setDisableActions(!animated)
         for (index, bar) in bars.enumerated() {
             let weight = Self.weights[index % Self.weights.count]
-            let height = max(3, bounds.height * min(1, CGFloat(level) * 1.4 * weight))
+            let height = max(3, bounds.height * (reduceMotion ? weight : min(1, CGFloat(level) * 1.4 * weight)))
+            bar.opacity = opacity
             bar.cornerRadius = width / 2
             bar.frame = CGRect(x: CGFloat(index) * (width + gap), y: (bounds.height - height) / 2, width: width, height: height)
         }
@@ -392,10 +384,8 @@ struct GroveRecordingPlate: View {
             }
             words
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
-        .frame(minHeight: 78, alignment: .top)
-        .forestGlass(cornerRadius: 20)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     // MARK: Parts
@@ -474,7 +464,7 @@ struct GroveRecordingPlate: View {
             } else if case .listening = mode {
                 Text("Your words appear here as you speak.")
                     .font(.system(size: 22))
-                    .foregroundStyle(theme.subtextColor.opacity(0.7))
+                    .foregroundStyle(theme.subtextColor)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
