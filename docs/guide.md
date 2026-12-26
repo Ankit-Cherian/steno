@@ -288,6 +288,7 @@ Transcription runs on your Mac. The only network use is downloading an optional 
 
 - The Paste Last Dictation shortcut does nothing while a password field has the keyboard, because macOS blocks shortcuts there. Paste Last Dictation in the menu bar panel still works.
 - Escape doesn't reach Steno there either. Use ×.
+- On macOS 15, a dictation under **Around then** in History has no outline when you reach it with Tab.
 - Changing the speech model or its advanced settings reloads the model. A dictation key pressed during that short reload may not start a recording.
 
 **Captions**

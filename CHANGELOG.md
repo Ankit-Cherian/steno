@@ -186,6 +186,7 @@ These don't change the app. They matter if you build Steno, contribute to it or 
 - In a long dictation, a few words can still be missed, or rarely a sentence. The new check for skipped sentences doesn't cover languages written without spaces, such as Chinese, Japanese and Thai.
 - Choosing a specific microphone has not yet been tested with an external USB or Bluetooth microphone.
 - While a password field has the keyboard, macOS keeps Escape and the Paste Last Dictation shortcut from reaching Steno. × on the overlay, and **Paste Last Dictation** in the menu bar panel, still work.
+- On macOS 15, a dictation under **Around then** in History has no outline when you reach it with Tab.
 - Media playing in Safari is still not paused during dictation. Settings › Media says so.
 - The media pausing issues listed for 1.0.1 still apply.
 
