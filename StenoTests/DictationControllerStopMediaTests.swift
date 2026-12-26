@@ -8,14 +8,17 @@ import Testing
 // DictationController with a scripted media driver.
 
 @MainActor
-@Test("Quitting right after key-up still resumes the media Steno paused")
-func quitRightAfterKeyUpReleasesMedia() async {
+@Test("Quitting right after key-up still resumes the media Steno paused", arguments: [0, 400] as [UInt64])
+func quitRightAfterKeyUpReleasesMedia(holdMilliseconds: UInt64) async {
     let harness = MediaReleaseHarness(
         snapshots: Array(repeating: playingPodcasts(), count: 40),
         snapshotDelayMilliseconds: 0
     )
     let controller = harness.controller
     let events = harness.events
+    // Quitting waits for the resume, so nothing may hold it here. It is held only when the Pause
+    // was verified before key-up, as after the longer hold or on a slow Mac.
+    await harness.resume.open()
 
     controller.pressToTalkStart()
     guard await events.waitForCount("media.begin.token", 1) else {
@@ -23,6 +26,7 @@ func quitRightAfterKeyUpReleasesMedia() async {
         await controller.teardownAndWait()
         return
     }
+    try? await Task.sleep(nanoseconds: holdMilliseconds * 1_000_000)
     // Key-up and quit land in the same main-actor turn, before the stop
     // task has run.
     controller.pressToTalkStop()
