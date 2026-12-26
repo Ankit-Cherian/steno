@@ -630,7 +630,8 @@ final class DictationController: ObservableObject {
         didSet { if activeSessionGeneration == nil { startingMicrophone = nil } }
     }
     private var pendingLiveSnapshots: [SessionID: LiveTranscriptionSnapshot] = [:]
-    private var pendingLiveUnavailableSessionIDs: Set<SessionID> = []
+    /// Recordings whose live words became unavailable before their overlay appeared.
+    private var pendingLiveUnavailable: [SessionID: LiveTranscriptUnavailableReason] = [:]
     private var sessionCleanupStartGate = SessionCleanupStartGate()
     private var cleanupTask: Task<Void, Never>?
     private var completionTask: Task<Void, Never>?
@@ -954,7 +955,7 @@ final class DictationController: ObservableObject {
             completion.cancel()
         }
         pendingLiveSnapshots.removeAll()
-        pendingLiveUnavailableSessionIDs.removeAll()
+        pendingLiveUnavailable.removeAll()
         let sessionGeneration = activeSessionGeneration
         let pendingStart = activeStartTask
         activeStartTask = nil
@@ -2692,15 +2693,12 @@ final class DictationController: ObservableObject {
                 guard activeSessionGeneration == generation else { throw CancellationError() }
 
                 if let sessionID = currentSessionID {
-                    if pendingLiveUnavailableSessionIDs.remove(sessionID) != nil {
-                        overlay.showLiveTranscriptUnavailable()
-                    } else if let snapshot = pendingLiveSnapshots.removeValue(forKey: sessionID) {
+                    if let snapshot = pendingLiveSnapshots.removeValue(forKey: sessionID) {
                         overlay.updateLiveTranscript(snapshot)
                         publishLiveWords(snapshot)
                     }
                 }
                 pendingLiveSnapshots.removeAll()
-                pendingLiveUnavailableSessionIDs.removeAll()
                 activeCaptureStartHandoff = nil
                 activeMediaToken = ownedMediaToken
                 ownedMediaToken = nil
@@ -2862,6 +2860,9 @@ final class DictationController: ObservableObject {
         overlay.pinNextSessionToDisplay(containing: captureStartTargetDisplayPoint())
         defer { DictationLatency.mark("listening shown") }
         overlay.show(state: .listening(handsFree: mode == .handsFree, elapsedSeconds: 0))
+        if let reason = pendingLiveUnavailable.removeValue(forKey: capability.sessionID) {
+            overlay.showLiveTranscriptUnavailable(reason)
+        }
     }
 
     /// A recording that reaches the length limit stops normally, so its audio
@@ -2893,7 +2894,7 @@ final class DictationController: ObservableObject {
         // Retain the coordinator that created this session before cleanup suspends.
         let sessionCoordinator = coordinator
         pendingLiveSnapshots.removeAll()
-        pendingLiveUnavailableSessionIDs.removeAll()
+        pendingLiveUnavailable.removeAll()
         let sessionGeneration = activeSessionGeneration
         let pendingStart = activeStartTask
         activeStartTask = nil
@@ -2985,7 +2986,7 @@ final class DictationController: ObservableObject {
         sessionCleanupStartGate.beginCleanup()
         endUndoWindow()
         pendingLiveSnapshots.removeAll()
-        pendingLiveUnavailableSessionIDs.removeAll()
+        pendingLiveUnavailable.removeAll()
         capability.markStopRequested()
         // Stopping, rather than canceling, closes the microphone and keeps
         // the recorded audio.
@@ -3237,6 +3238,10 @@ final class DictationController: ObservableObject {
                 return
             }
             do {
+                // The Mac can go to sleep before the coordinator has the recording to withhold.
+                if completingDictations[taskID]?.savesOnly == true {
+                    await coordinator.withholdInsertion(sessionID: sessionID)
+                }
                 let result = try await coordinator.completePressToTalk(
                     sessionID: sessionID,
                     languageHints: ["en-US"],
@@ -3380,7 +3385,7 @@ final class DictationController: ObservableObject {
         self.deferredMediaTokens.removeAll()
         activeSessionGeneration = nil
         pendingLiveSnapshots.removeAll()
-        pendingLiveUnavailableSessionIDs.removeAll()
+        pendingLiveUnavailable.removeAll()
 
         // Shared cleanup — runs on every path including the guard-return.
         recordingTimer?.invalidate()
@@ -3938,7 +3943,7 @@ final class DictationController: ObservableObject {
         currentCaptureStopCapability = nil
         activeCaptureStartHandoff = nil
         pendingLiveSnapshots.removeAll()
-        pendingLiveUnavailableSessionIDs.removeAll()
+        pendingLiveUnavailable.removeAll()
         recordingTimer?.invalidate()
         recordingTimer = nil
         recordingElapsed = 0
@@ -3987,15 +3992,16 @@ final class DictationController: ObservableObject {
         if liveWordsFeed.words != words { liveWordsFeed.words = words }
     }
 
-    private func receiveLiveTranscriptUnavailable(sessionID: SessionID) {
-        guard !isTearingDown, isRecording, activeSessionGeneration != nil else { return }
-
-        if let currentSessionID {
-            guard currentSessionID == sessionID else { return }
-            overlay.showLiveTranscriptUnavailable()
-        } else if activeStartTask != nil {
-            pendingLiveUnavailableSessionIDs.insert(sessionID)
+    /// The notice can come before an Option press is confirmed as a dictation, so it waits for the
+    /// overlay to appear.
+    func receiveLiveTranscriptUnavailable(sessionID: SessionID, reason: LiveTranscriptUnavailableReason) {
+        guard !isTearingDown, activeSessionGeneration != nil else { return }
+        guard isRecording else {
+            pendingLiveUnavailable[sessionID] = reason
+            return
         }
+        guard currentSessionID == sessionID else { return }
+        overlay.showLiveTranscriptUnavailable(reason)
     }
 
     private func finishCompletionTask(id: UUID) async {
@@ -4182,8 +4188,8 @@ final class DictationController: ObservableObject {
             liveSnapshotHandler: { [weak self] snapshot in
                 await self?.receiveLiveTranscript(snapshot)
             },
-            liveUnavailableHandler: { [weak self] sessionID, _ in
-                await self?.receiveLiveTranscriptUnavailable(sessionID: sessionID)
+            liveUnavailableHandler: { [weak self] sessionID, reason in
+                await self?.receiveLiveTranscriptUnavailable(sessionID: sessionID, reason: reason)
             },
             stepObserver: DictationLatency.step
         )

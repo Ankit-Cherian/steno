@@ -97,7 +97,7 @@ struct LiveWordsLayout {
         for run in runs { new += LiveWordsText.collapsed(run, trimsLeading: text.isEmpty && new.isEmpty) }
         guard !new.isEmpty else { return }
         // The last piece is measured again with what follows: the new words may go on with it.
-        pieces.popLast()
+        _ = pieces.popLast()
         let from = pieces.last?.end ?? 0
         let open = String(decoding: text[from...], as: UTF16.self) + new
         text += Array(new.utf16)

@@ -206,6 +206,12 @@ struct CaptionsTests {
         }
     }
 
+    @Test("Contrast is measured as the accessibility guidelines define it")
+    func contrastMath() {
+        #expect(QuillColor(hex: 0x000000).contrastRatio(on: .white) == 21)
+        #expect(abs(QuillColor(hex: 0x767676).contrastRatio(on: .white) - 4.54) < 0.01)
+    }
+
     @Test("A recording that began without live words shows no captions until the next one")
     func switchedOnWithoutWords() {
         let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
@@ -236,6 +242,25 @@ struct CaptionsTests {
             #expect(presenter.hostedEvidenceCaptionLines() == (isOn ? [stopped] : []))
             #expect((presenter.hostedEvidenceContent()?.title == stopped) == transcript)
         }
+        presenter.hide()
+    }
+
+    @Test("In a password field, each place that shows words says they stay hidden, and shows none", arguments: [false, true], [false, true])
+    func passwordField(transcript: Bool, captions: Bool) {
+        guard transcript || captions else { return }
+        let hidden = "Password field. Words stay hidden."
+        let presenter = makePresenter(transcript: transcript, captions: captions)
+        presenter.show(state: .listening(handsFree: true, elapsedSeconds: 0))
+        presenter.showLiveTranscriptUnavailable(.passwordField)
+        say("Please call the venue", 1, on: presenter)
+        #expect((presenter.hostedEvidenceContent()?.title == hidden) == transcript)
+        #expect(presenter.hostedEvidenceVisibleTranscript().isEmpty)
+        #expect(presenter.hostedEvidenceCaptionLines() == (captions ? [hidden] : []))
+        // The next recording shows its words again.
+        presenter.show(state: .transcribing)
+        presenter.show(state: .listening(handsFree: true, elapsedSeconds: 0))
+        #expect(presenter.hostedEvidenceContent()?.title != hidden)
+        #expect(!presenter.hostedEvidenceCaptionLines().contains(hidden))
         presenter.hide()
     }
 }

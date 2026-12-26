@@ -152,7 +152,7 @@ Steno copies instead of inserting when:
 
 **Your clipboard.** When Steno pastes, as it does in Terminal, it puts back what was on your clipboard shortly afterwards. It doesn't put back a password or another item marked private. If you copy something new during the paste, Steno leaves the new item alone. In remote desktop apps the dictation stays on the clipboard, because the other side may read it later. When Steno only copies a dictation, it stays there too.
 
-**Password fields.** Steno copies the dictation and marks it private, so clipboard managers can leave it out.
+**Password fields.** Steno copies the dictation and marks it private, so clipboard managers can leave it out. If you start in a password field, the overlay and captions don't show your words. Steno can only do this when the app tells macOS that the field is for a password.
 
 **Order of methods.** Settings › Inserting Text shows the ways Steno inserts text and the order it tries them in. You can change the order.
 

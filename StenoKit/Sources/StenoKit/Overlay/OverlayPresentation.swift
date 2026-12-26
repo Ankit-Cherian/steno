@@ -93,7 +93,7 @@ extension OverlayPresentation {
         return ("Listening", elapsed >= holdTimerThreshold ? clock(elapsed) : nil, false)
     }
 
-    /// `m:ss`, as the boards write times ("0:14", "2:10").
+    /// `m:ss`, for example "0:14" or "2:10".
     static func clock(_ seconds: Int) -> String {
         let seconds = max(0, seconds)
         return "\(seconds / 60):\(String(format: "%02d", seconds % 60))"

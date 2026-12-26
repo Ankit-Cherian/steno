@@ -151,8 +151,6 @@ struct FixableTranscriptEntry: View {
         FixWordState(entryID: entry.id, range: NSRange(location: 0, length: 0), word: "", replacement: "")
     }
 
-    private var commonWordTitle: String { Self.commonWordTitle(commonWord ?? "") }
-
     static func commonWordTitle(_ word: String) -> String {
         "“\(word)” is a common word. Fix it in this and future dictations?"
     }
@@ -222,6 +220,8 @@ struct FixableTranscriptEntry: View {
     }
 
     private func apply(confirmed: Bool) {
+        // The question is answered. A fix that then fails must not leave the card held open.
+        if confirmed { commonWord = nil }
         guard let fix, let replacement = fix.newSpelling, !isWorking else { return }
         guard let occurrence = fix.occurrence(in: entry.displayText) else {
             isFormShown = false
@@ -238,7 +238,6 @@ struct FixableTranscriptEntry: View {
                     entryID: fix.entryID, original: fix.word, occurrence: occurrence,
                     replacement: replacement, appliesToFuture: fix.scope == .future,
                     confirmingCommonWord: confirmed, expectingText: textAtPress)
-                commonWord = nil
                 scopeNote = nil
                 result = FixWordResult(entryID: fixed.id, fixCount: fixed.fixes?.count ?? 0,
                                        appliedToFuture: fix.scope == .future)

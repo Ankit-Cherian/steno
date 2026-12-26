@@ -55,10 +55,10 @@ struct HistoryKeyboardTransitionTests {
             let deleted = way != .keyThenEscape
             try #require(await host.settle { !asks(host) && session.controller.recentEntries.count == (deleted ? 4 : 5) })
             #expect(await host.settle { readerText(host) == entries[deleted ? 2 : 1].cleanText }, "\(readerText(host) ?? "nothing")")
-            #expect(await host.settle(timeout: .seconds(3)) { host.window.firstResponder is GroveKeyView },
+            #expect(await host.settle { host.window.firstResponder is GroveKeyView },
                     "the keyboard is in \(String(describing: host.window.firstResponder))")
             await host.key(125)
-            #expect(await host.settle(timeout: .seconds(3)) { readerText(host) == entries[deleted ? 3 : 2].cleanText },
+            #expect(await host.settle { readerText(host) == entries[deleted ? 3 : 2].cleanText },
                     "Down opened \(readerText(host) ?? "nothing")")
         }
     }
@@ -83,7 +83,7 @@ struct HistoryKeyboardTransitionTests {
         let host = host(F.sampleController([entry, F.entry("Pick up tomatoes.", minutesAgo: 5)]), selected: entry.id)
         defer { host.close() }
         // The spoken words are on the page as well.
-        try #require(await host.settle(timeout: .seconds(5)) { host.transcriptViews().contains { $0.string == GroveFlowText.displayText(entry.cleanText) } },
+        try #require(await host.settle { host.transcriptViews().contains { $0.string == GroveFlowText.displayText(entry.cleanText) } },
                      "\(host.transcriptViews().map(\.string))")
         host.window.recalculateKeyViewLoop()
         await host.settle()

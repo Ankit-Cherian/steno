@@ -91,6 +91,7 @@ If you are upgrading from 1.1:
 ### Privacy and security
 
 - A recording kept for **Try Again** is in a folder that only your user account can read, and Time Machine leaves it out. Quitting Steno deletes it. After a crash, the next launch does.
+- When you start a dictation in a password field, the overlay and captions no longer show your words as you speak. In 1.1 the island did if live words were on.
 - A dictation into a password field stays marked private for clipboard managers when you copy it from **Before cleanup**, and after a copy that the clipboard refused once.
 - While a hands-free recording runs, Steno checks whether a key you press is Escape. It looks only for Escape, not at what you type.
 - Opening a second copy of Steno shows the one that is already open. Before, both ran and each typed the same dictation. This needs both copies to be 1.2 or later.
@@ -133,6 +134,7 @@ If you are upgrading from 1.1:
 - Cleanup keeps quoted words, and “I mean” where you meant it, in more cases.
 - The **Bullets** layout no longer starts a new bullet inside quotation marks, parentheses, brackets or code in backticks.
 - Fix a Word offers a future correction only when the spelling changes, and saves it only if you choose to.
+- If a confirmed fix can't be made, because the words changed while Steno was asking, the same word can be tried again. In 1.1 the second try did nothing.
 - You can dictate the right spelling into Fix a Word on Today. In 1.1, starting a dictation closed the form.
 
 #### History

@@ -65,11 +65,9 @@ func missingModelFollowsTheFile() async throws {
     controller.preferences.dictation.modelPath = model.path
     await controller.bootstrap()
     controller.preferences.dictation.modelPath = model.path
-    for _ in 0..<200 where !controller.speechModelIsMissing { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(controller.speechModelIsMissing)
+    #expect(await eventuallyOnMain { controller.speechModelIsMissing })
 
     try Data("model".utf8).write(to: model)
     controller.refreshSpeechModelAvailability()
-    for _ in 0..<200 where controller.speechModelIsMissing { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(!controller.speechModelIsMissing)
+    #expect(await eventuallyOnMain { !controller.speechModelIsMissing })
 }

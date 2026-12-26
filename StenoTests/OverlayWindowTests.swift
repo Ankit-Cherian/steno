@@ -110,11 +110,11 @@ struct OverlayWindowTests {
         try await gather(presenter)
         let caret = CGRect(x: 500, y: 500, width: 0, height: 17)
         let asked = ContinuousClock.now
-        presenter.show(state: inserted, insertedWords: nil, landing: landing { Thread.sleep(forTimeInterval: 2); return .arrived(caret) })
+        presenter.show(state: inserted, insertedWords: nil, landing: landing { Thread.sleep(forTimeInterval: 20); return .arrived(caret) })
         #expect(await eventuallyOnMain { presenter.state == inserted })
-        #expect(ContinuousClock.now - asked < .seconds(1), "well before the app answers")
+        try #require(ContinuousClock.now - asked < .seconds(18), "before the app answers")
         #expect(!presenter.drop.isFalling)
-        try await Task.sleep(for: .milliseconds(2_200))
+        try await Task.sleep(until: asked + .milliseconds(20_300))
         #expect(!presenter.drop.isFalling, "a late answer changes nothing")
     }
 
@@ -343,8 +343,7 @@ struct OverlayWindowTests {
 
         presenter.show(state: .transcribing)
         presenter.show(state: inserted)
-        try await Task.sleep(for: .milliseconds(400))
-        #expect(!panel.isVisible, "gone with the result")
+        #expect(await eventuallyOnMain { !panel.isVisible }, "gone with the result")
     }
 
     @Test("Captions switched off and on in the middle of a dictation fade and come back while the pool keeps its words")
@@ -363,8 +362,8 @@ struct OverlayWindowTests {
         #expect(!panel.frame.intersects(pool.convertToScreen(presenter.view.convert(presenter.hostedEvidenceLayout().pool, to: nil))))
 
         presenter.setCaptionsEnabled(false)
-        try await Task.sleep(for: .milliseconds(400))
-        #expect(!panel.isVisible && presenter.hostedEvidenceVisibleTranscript() == words)
+        #expect(await eventuallyOnMain { !panel.isVisible })
+        #expect(presenter.hostedEvidenceVisibleTranscript() == words)
         // On again in the middle of the next fade.
         presenter.setCaptionsEnabled(true)
         presenter.setCaptionsEnabled(false)

@@ -60,11 +60,11 @@ struct MicrophoneSettingsWiringTests {
 
         connected = Self.devices
         controller.microphone.refreshDevices()
-        for _ in 0..<100 where presenter.state.snapshot.devices.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        _ = await eventuallyOnMain { presenter.state.snapshot.devices.count == 2 }
         #expect(presenter.state.snapshot.devices.map(\.id) == ["builtin", "usb"])
 
         controller.preferences.inputDeviceID = "usb"
-        for _ in 0..<100 where presenter.state.snapshot.selectedDeviceID == nil { try await Task.sleep(for: .milliseconds(10)) }
+        _ = await eventuallyOnMain { presenter.state.snapshot.selectedDeviceID != nil }
         #expect(presenter.state.snapshot.selectedDeviceID == "usb")
         presenter.close()
     }

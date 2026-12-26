@@ -21,7 +21,7 @@ struct OverlayDisplaysTests {
 
     nonisolated private static let laptop = display(1, 0, 0, 1728, 1117, top: 33, dock: 58, camera: 32)
     nonisolated private static let desks = [
-        Desk(testDescription: "three in a row, as on a real desk", displays: [laptop, display(2, 1728, -323, 2560, 1440), display(3, -3440, 168, 3440, 1440)]),
+        Desk(testDescription: "three in a row, at different heights", displays: [laptop, display(2, 1728, -300, 1920, 1200), display(3, -3000, 150, 3000, 1300)]),
         Desk(testDescription: "a small one to the right", displays: [laptop, display(2, 1728, 300, 1024, 640)]),
         Desk(testDescription: "one above, wider", displays: [laptop, display(2, -400, 1117, 2560, 1440)]),
         Desk(testDescription: "one below", displays: [laptop, display(2, 200, -900, 1440, 900)]),

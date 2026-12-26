@@ -149,6 +149,37 @@ func controllerPresentsOnlyAfterCaptureAcknowledgement() async {
 }
 
 @MainActor
+@Test("A password field's notice shows whether it comes before the overlay or after", arguments: [false, true])
+func passwordFieldNoticeWaitsForTheOverlay(comesFirst: Bool) async {
+    let coordinator = GatedCaptureAcknowledgementCoordinator()
+    let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
+    presenter.hostedEvidencePrepareOffscreen()
+    let controller = makeTestDictationController(
+        hotkey: LiveContextHotkeyService(),
+        overlay: presenter,
+        mediaInterruption: LiveContextMediaInterruptionService(),
+        coordinator: coordinator
+    )
+    controller.preferences.dictation.showLiveTranscriptWhileRecording = true
+    controller.pressToTalkStart()
+    #expect(await waitForLiveContextCondition { await coordinator.isWaitingForCapture() })
+    if comesFirst {
+        controller.receiveLiveTranscriptUnavailable(sessionID: coordinator.sessionID, reason: .passwordField)
+    }
+    await coordinator.acknowledgeCapture()
+    #expect(await waitForLiveContextCondition { controller.isRecording })
+    if !comesFirst {
+        #expect(presenter.hostedEvidenceContent()?.title != "Password field. Words stay hidden.")
+        controller.receiveLiveTranscriptUnavailable(sessionID: SessionID(), reason: .passwordField)
+        #expect(presenter.hostedEvidenceContent()?.title != "Password field. Words stay hidden.", "another recording's notice")
+        controller.receiveLiveTranscriptUnavailable(sessionID: coordinator.sessionID, reason: .passwordField)
+    }
+    #expect(presenter.hostedEvidenceContent()?.title == "Password field. Words stay hidden.")
+    controller.cancelActiveRecording()
+    await controller.teardownAndWait()
+}
+
+@MainActor
 @Test("Exact target drift reports that the final transcript was copied")
 func exactTargetDriftUsesTruthfulCopiedStatus() async {
     let coordinator = LiveContextOptionsCoordinator(
@@ -415,7 +446,7 @@ private actor LiveContextOptionsCoordinator: DictationSessionCoordinating {
 }
 
 private actor GatedCaptureAcknowledgementCoordinator: DictationSessionCoordinating {
-    private let sessionID = SessionID()
+    nonisolated let sessionID = SessionID()
     private var captureContinuation: CheckedContinuation<Void, Never>?
 
     func startPressToTalk(appContext: AppContext) async throws -> SessionID {

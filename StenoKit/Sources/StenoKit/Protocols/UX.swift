@@ -209,8 +209,8 @@ public protocol OverlayPresenter: AnyObject {
     func updateLiveTranscript(_ snapshot: LiveTranscriptionSnapshot)
 
     /// Clears the provisional display and preserves the active recording
-    /// controls when the local preview can no longer continue.
-    func showLiveTranscriptUnavailable()
+    /// controls when the local preview can no longer continue, or never starts.
+    func showLiveTranscriptUnavailable(_ reason: LiveTranscriptUnavailableReason)
 
     /// Draws the microphone level of the recording in progress: 0 (silence)
     /// to 1, already smoothed, at most 60 times a second, and 0 when capture
@@ -247,7 +247,7 @@ public extension OverlayPresenter {
     func setLiveTranscriptEnabled(_: Bool) {}
     func pinNextSessionToDisplay(containing _: CGPoint?) {}
     func updateLiveTranscript(_: LiveTranscriptionSnapshot) {}
-    func showLiveTranscriptUnavailable() {}
+    func showLiveTranscriptUnavailable(_: LiveTranscriptUnavailableReason) {}
 }
 
 /// Pauses and safely resumes system media playback during recording sessions.

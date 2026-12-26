@@ -267,6 +267,49 @@ struct HistoryTransitionTests {
         #expect(await host.settle { host.node(named: "Restore Original Cleanup") == nil }, "the note stayed after Restore")
     }
 
+    private func asks(_ feedback: GroveFeedback) -> Bool { feedback.dialog != nil }
+
+    /// Asks to change the first “the” to “a”, in this and future dictations.
+    private func fixFirstThe(in host: TransitionHost) async throws {
+        await host.keyPress(14, characters: "e", modifiers: .command)
+        #expect(await host.settle { host.node(named: "Choose from a List…") != nil }, "no hint: \(host.names())")
+        try await host.press("Choose from a List…")
+        #expect(await host.settle { !host.menus(named: "Word").isEmpty }, "no list of words")
+        try await host.choose(menuItem: "the (1st)", in: "Word")
+        try await host.type("a", into: "Correct spelling")
+        try await host.clearField()
+        try await host.type("a", into: "Correct spelling")
+        try await host.press("This and future dictations")
+        await host.keyPress(36, characters: "\r")
+    }
+
+    @Test("A confirmed common-word fix that can't be made lets go of the question, so the same word can be tried again")
+    func commonWordFixThatFails() async throws {
+        let first = F.entry("Send the plan to the team today.")
+        let history = WindowTestHistory()
+        let coordinator = ScriptedCoordinator(history: history.store, outcome: .init(text: "Unused.", status: .inserted))
+        try await history.withWindow(coordinator: coordinator, entries: [first]) { session in
+            let feedback = GroveFeedback()
+            feedback.announce = { _ in }
+            let host = host(session.controller, feedback: feedback, selected: first.id)
+            defer { host.close() }
+            #expect(await host.settle { readerText(host) != nil })
+            host.window.makeKey()
+            try await fixFirstThe(in: host)
+            #expect(await host.settle { asks(feedback) }, "no question about the common word")
+            // The saved words change while the question is open, so the fix can't be made.
+            _ = try await history.store.applyWordFix(
+                entryID: first.id, original: "plan", occurrence: 0, replacement: "note", appliesToFuture: false)
+            feedback.resolveDialog(confirmed: true)
+            #expect(await host.settle { host.node { $0.text.contains(WordFixError.dictationChanged.errorDescription ?? "?") } != nil },
+                    "no reason given: \(host.names())")
+            #expect(session.controller.preferences.lexiconEntries.allSatisfy { $0.term != "the" })
+            _ = try await history.store.undoLastWordFix(entryID: first.id)
+            try await fixFirstThe(in: host)
+            #expect(await host.settle { asks(feedback) }, "the second try asked nothing")
+        }
+    }
+
     @Test("Fixing “the” from the list for future dictations asks about the common word, and confirming fixes it")
     func commonWordFromTheList() async throws {
         let first = F.entry("Send the plan to the team today.")

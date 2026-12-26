@@ -177,7 +177,7 @@ public final class WaveformOverlayPresenter: OverlayPresenter {
         } else if isListening, feed.isShowing {
             showsCaptions = true
             placeCaptions()
-            captions.show(feed.isUnavailable ? LiveTranscriptWords(recent: Self.wordsStopped) : feed.words, offscreen: isOffscreen)
+            captions.show(feed.isUnavailable ? LiveTranscriptWords(recent: noWordsLine) : feed.words, offscreen: isOffscreen)
         }
     }
 
@@ -227,11 +227,12 @@ public final class WaveformOverlayPresenter: OverlayPresenter {
         #endif
     }
 
-    public func showLiveTranscriptUnavailable() {
+    public func showLiveTranscriptUnavailable(_ reason: LiveTranscriptUnavailableReason = .streamFailed) {
         guard feed.markUnavailable() else { return }
+        noWordsLine = reason == .passwordField ? "Password field. Words stay hidden." : "Live preview stopped. Still recording."
         if showsCaptions {
             captions.view.clear()
-            captions.show(LiveTranscriptWords(recent: Self.wordsStopped), offscreen: isOffscreen)
+            captions.show(LiveTranscriptWords(recent: noWordsLine), offscreen: isOffscreen)
         }
         guard poolHoldsWords else { return }
         view.words.clear()
@@ -680,7 +681,8 @@ public final class WaveformOverlayPresenter: OverlayPresenter {
         return .current
     }
 
-    private static let wordsStopped = "Live preview stopped. Still recording."
+    /// Why a recording that should show live words has none. Set when they become unavailable.
+    private var noWordsLine = ""
 
     private var isOffscreen: Bool {
         #if DEBUG
@@ -709,7 +711,7 @@ public final class WaveformOverlayPresenter: OverlayPresenter {
         if mover.isPulling, !content.resizes { mover.released() }
         let holdsWords = content.resizes && !content.isMini
         if holdsWords {
-            content.title = feed.isUnavailable ? Self.wordsStopped
+            content.title = feed.isUnavailable ? noWordsLine
                 : view.words.isEmpty ? "Words appear here as you speak" : nil
         }
 

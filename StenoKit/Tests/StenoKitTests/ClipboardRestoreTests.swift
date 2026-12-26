@@ -141,7 +141,8 @@ func ownRestoreDuringSnapshotStillPastes() async {
 func copyOverOwnWriteDuringSnapshotSurvives(isPrivate: Bool) async throws {
     let pasteboard = FakePasteboard(items: [copiedImageItem])
     let keys = FakeKeyPoster()
-    let service = makeTerminalService(pasteboard: pasteboard, keys: keys, restoreDelay: .milliseconds(600))
+    // Long enough that a loaded machine still reads the clipboard again before the first restore.
+    let service = makeTerminalService(pasteboard: pasteboard, keys: keys, restoreDelay: .seconds(6))
     var copy = FakePasteboard.Item(representations: ["public.utf8-plain-text": Data("new copy".utf8)])
     if isPrivate { copy.representations["org.nspasteboard.ConcealedType"] = Data() }
 

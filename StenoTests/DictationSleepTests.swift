@@ -101,6 +101,27 @@ struct DictationSleepTests {
         #expect(events == ["transcribing", "withhold", "saved", "unload"])
     }
 
+    @Test("If the Mac sleeps in the instant a kept recording is handed back, its text is still never inserted")
+    func sleepWhileARecordingIsHandedBack() async throws {
+        let (controller, coordinator, center) = makeSession()
+        await coordinator.holdClaim()
+        controller.toggleHandsFree()
+        let recording = await eventually { controller.isRecording }
+        controller.cancelActiveRecording()
+        let undoable = await eventually { controller.canUndoDiscard }
+        controller.undoDiscard()
+        let claiming = await eventually { await coordinator.events == ["claiming"] }
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        // Too early: the coordinator doesn't have the recording yet.
+        let early = await eventually { await coordinator.events.contains("too early") }
+        await coordinator.releaseClaim()
+        let unloaded = await eventually { await coordinator.events.contains("unload") }
+        let events = await coordinator.events
+        await controller.teardownAndWait()
+        try #require(recording && undoable && claiming && early && unloaded, "\(events)")
+        #expect(events == ["claiming", "too early", "withhold", "saved", "unload"])
+    }
+
     @Test("An Option press not yet known to be a dictation leaves nothing behind")
     func unconfirmedPressIsDropped() async throws {
         let (controller, coordinator, center) = makeSession()
@@ -121,6 +142,7 @@ actor DictationOutcomeCoordinator: DictationSessionCoordinating {
     private(set) var events: [String] = []
     private var withheld = false
     private var isHeld = false
+    private var claimIsHeld = false
     private let history: HistoryStore?
     private let concealed: Bool
 
@@ -135,7 +157,16 @@ actor DictationOutcomeCoordinator: DictationSessionCoordinating {
 
     func startPressToTalk(appContext: AppContext) async throws -> SessionID { SessionID() }
     func endPressToTalkCapture(sessionID: SessionID) async throws {}
+    /// Until the claim is released, the recording isn't the coordinator's to withhold.
+    func holdClaim() { claimIsHeld = true }
+    func releaseClaim() { claimIsHeld = false }
+    func holdsCapturedRecording(sessionID: SessionID) async -> Bool {
+        if claimIsHeld { events.append("claiming") }
+        while claimIsHeld { try? await Task.sleep(for: .milliseconds(5)) }
+        return true
+    }
     func withholdInsertion(sessionID: SessionID) async {
+        guard !claimIsHeld else { return events.append("too early") }
         withheld = true
         events.append("withhold")
     }

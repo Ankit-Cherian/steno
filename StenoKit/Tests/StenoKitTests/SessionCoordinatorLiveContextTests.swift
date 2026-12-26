@@ -1031,6 +1031,47 @@ func liveCoordinatorKeepsWordsPastTheWindow() async throws {
     #expect(await insertion.texts == ["Only the final decode"])
 }
 
+@Test("A recording that begins in a password field never turns into live words", arguments: [true, false])
+func passwordFieldHasNoLiveWords(startsInPasswordField: Bool) async throws {
+    let url = try makeCoordinatorWAV(sampleCount: 120_000)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let trace = CoordinatorTrace()
+    let engine = LiveCoordinatorEngine(trace: trace, provisionalText: "hunter two", finalText: "hunter two")
+    let snapshots = SnapshotRecorder()
+    let unavailable = LiveUnavailableRecorder()
+    let history = CoordinatorHistory()
+    let coordinator = SessionCoordinator(
+        captureService: LiveCoordinatorCapture(url: url, trace: trace),
+        transcriptionEngine: engine,
+        cleanupEngine: CoordinatorCleanup(),
+        insertionService: CoordinatorInsertion(),
+        historyStore: history,
+        lexiconService: PersonalLexiconService(),
+        styleProfileService: StyleProfileService(),
+        liveSnapshotHandler: { await snapshots.append($0) },
+        liveUnavailableHandler: { _, reason in await unavailable.append(reason) },
+        editorTargetCapture: { _ in
+            .failure(startsInPasswordField ? .secureOrProtectedElement : .focusedElementUnavailable)
+        }
+    )
+    let sessionID = try await coordinator.startPressToTalk(
+        appContext: .unknown,
+        options: SessionStartOptions(livePreviewEnabled: true)
+    )
+    if startsInPasswordField {
+        #expect(await waitUntil { await unavailable.reasons == [.passwordField] })
+        #expect(!trace.snapshot().contains("live"), "the engine was asked for live words")
+    } else {
+        #expect(await waitUntil { await !snapshots.snapshots.isEmpty })
+        #expect(await unavailable.reasons.isEmpty)
+    }
+    _ = try? await coordinator.stopPressToTalk(sessionID: sessionID)
+    #expect(await snapshots.snapshots.isEmpty == startsInPasswordField)
+    // The words are still recognized, once, from the finished recording.
+    #expect(await engine.transcribeCalls == (startsInPasswordField ? 1 : 0))
+    #expect(await engine.finishCalls == (startsInPasswordField ? 0 : 1))
+}
+
 @Test("Cumulative hypothesis assembler hard-fails invalid or oversized raw windows")
 func cumulativeHypothesisAssemblerRejectsInvalidRawWindows() {
     var assembler = LiveCumulativeHypothesisAssembler()

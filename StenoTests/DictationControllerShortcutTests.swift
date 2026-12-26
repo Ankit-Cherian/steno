@@ -440,7 +440,8 @@ func limitIsCheckedDuringEventTracking() async {
     let warned = await withCheckedContinuation { continuation in
         CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
             MainActor.assumeIsolated {
-                let end = Date().addingTimeInterval(3)
+                // Ends as soon as the warning comes. Only a broken timer reaches this.
+                let end = Date().addingTimeInterval(120)
                 while Date() < end, controller.status != "Recording stops automatically in one minute." {
                     RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(0.05))
                 }

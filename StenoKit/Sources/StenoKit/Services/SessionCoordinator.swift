@@ -149,6 +149,8 @@ public enum LiveTranscriptUnavailableReason: Sendable, Equatable {
     case canonicalCaptureUnavailable
     case runtimeUnavailable
     case streamFailed
+    /// The recording began in a password field, so its words are never shown.
+    case passwordField
 }
 
 public enum SessionCoordinatorError: Error, LocalizedError {
@@ -655,7 +657,12 @@ public actor SessionCoordinator {
             return sessionID
         }
         if options.livePreviewEnabled {
+            let startsInPasswordField = activeSessions[sessionID]?.insertionGuard?.startFieldIsSecure == true
             activeSessions[sessionID]?.setupTasks.append(Task.detached { [weak self] in
+                guard !startsInPasswordField else {
+                    await self?.notifyLiveUnavailable(sessionID: sessionID, reason: .passwordField)
+                    return
+                }
                 await self?.prepareLivePipeline(
                     sessionID: sessionID,
                     appContext: appContext,

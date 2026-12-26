@@ -269,7 +269,10 @@ final class PoolView: NSView {
         content = nil
         words.clear()
         ink.rest()
-        for field in [title, secondary, detail] { field.stringValue = "" }
+        for field in [title, secondary, detail] {
+            field.stringValue = ""
+            field.toolTip = nil
+        }
         for view in subviews where view !== ink {
             view.layer?.removeAllAnimations()
             view.isHidden = true

@@ -68,8 +68,8 @@ struct PreferencesCompatibilityTests {
         p.recording = .init(
             inputDeviceID: "AppleUSBAudioEngine:V:M:1:1", afterInserting: "always",
             pasteLastShortcut: "control+option+command+9", captions: true,
-            overlayPlaces: ["37D8832A-2D66-02CA-B9F7-8F30A301B230": OverlayPlace(across: 0.25, inward: 0.5, isLow: true)],
-            overlaySize: OverlaySize(width: 0.5, isMini: true), overlayDisplay: "37D8832A-2D66-02CA-B9F7-8F30A301B230")
+            overlayPlaces: ["00000000-0000-4000-8000-000000000001": OverlayPlace(across: 0.25, inward: 0.5, isLow: true)],
+            overlaySize: OverlaySize(width: 0.5, isMini: true), overlayDisplay: "00000000-0000-4000-8000-000000000001")
         p.lexiconEntries = [
             LexiconEntry(
                 term: "kube control", preferred: "kubectl", scope: .app(bundleID: "com.example.Editor"),
