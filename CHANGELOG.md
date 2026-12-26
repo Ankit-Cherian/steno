@@ -1,12 +1,3 @@
-# Changelog
-
-All notable changes to this project will be documented in this file.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
-and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
-## [Unreleased]
-
 ## [1.2.0] - 2026-12-26
 
 Steno 1.2 has a new dictation overlay that keeps your words on screen and moves where you want it, captions, five colors and a new Today page. It loses fewer words in long dictations, keeps a recording it couldn't turn into text so you can try again, and stops at 30 minutes. It asks for the same three permissions as before: Microphone, Accessibility and Input Monitoring. The [1.2 design record](docs/design/1.2-overlay-and-colors.md) explains the design decisions.
