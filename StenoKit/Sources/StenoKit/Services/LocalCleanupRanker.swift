@@ -285,14 +285,8 @@ public struct LocalCleanupRanker: Sendable {
             return overlaps ? confidence : nil
         }
 
-        let effectiveConfidence: Double?
-        if segmentConfidences.isEmpty == false {
-            effectiveConfidence = segmentConfidences.reduce(0, +) / Double(segmentConfidences.count)
-        } else {
-            effectiveConfidence = raw.avgConfidence
-        }
-
-        guard let effectiveConfidence else { return 0 }
+        let scores = segmentConfidences.isEmpty ? [raw.avgConfidence].compactMap { $0 } : segmentConfidences
+        guard let effectiveConfidence = RawTranscript.meanConfidence(scores) else { return 0 }
         if effectiveConfidence < 0.70 {
             return 0.08
         }

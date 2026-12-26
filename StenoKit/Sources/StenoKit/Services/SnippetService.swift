@@ -5,8 +5,8 @@ import Foundation
 /// they were saved in: the longer trigger wins, and for the same trigger an app shortcut beats an
 /// all-apps one, then the shortcut saved first.
 public actor SnippetService {
-    private struct Rule: @unchecked Sendable {
-        var regex: NSRegularExpression
+    private struct Rule: Sendable {
+        var phrase: PhraseMatchPlanner.Phrase
         var expansion: String
         var rank: Int
     }
@@ -55,11 +55,10 @@ public actor SnippetService {
         let rules = rules(for: appContext?.bundleIdentifier)
         guard rules.isEmpty == false else { return text }
 
-        let fullRange = NSRange(location: 0, length: (text as NSString).length)
         var planned: [PhraseMatchPlanner.Match<Rule>] = []
         for rule in rules {
-            for match in rule.regex.matches(in: text, range: fullRange) {
-                planned.append(PhraseMatchPlanner.Match(range: match.range, payload: rule))
+            for range in rule.phrase.ranges(in: text) {
+                planned.append(PhraseMatchPlanner.Match(range: range, payload: rule))
             }
         }
 
@@ -92,11 +91,11 @@ public actor SnippetService {
         for (rank, item) in applicable.enumerated() {
             guard let trigger = Self.normalizedTrigger(item.snippet.trigger),
                   claimedTriggers.insert(LexiconMatcher.normalizedSpokenForm(trigger)).inserted,
-                  let regex = PhraseMatchPlanner.regex(for: trigger)
+                  let phrase = PhraseMatchPlanner.Phrase(trigger)
             else {
                 continue
             }
-            rules.append(Rule(regex: regex, expansion: item.snippet.expansion, rank: rank))
+            rules.append(Rule(phrase: phrase, expansion: item.snippet.expansion, rank: rank))
         }
         rulesCache[key] = rules
         return rules

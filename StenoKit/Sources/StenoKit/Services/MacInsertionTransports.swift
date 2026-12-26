@@ -22,6 +22,8 @@ struct MacInsertionSystem: Sendable {
     /// Requests activation and reports whether a running application matched.
     var activateApplication: @Sendable (_ bundleIdentifier: String) async -> Bool
     var frontmostApplicationBundleIdentifier: @Sendable () async -> String?
+    /// Whether the application is already in front and no window of Steno's has the keyboard.
+    var hasKeyboard: @Sendable (_ bundleIdentifier: String) async -> Bool
     var postKeyEvents: @Sendable (_ keyDown: CGEvent, _ keyUp: CGEvent) -> Void
     var pasteKeyCode: @Sendable () async -> CGKeyCode
 
@@ -43,6 +45,12 @@ struct MacInsertionSystem: Sendable {
                 NSWorkspace.shared.frontmostApplication?.bundleIdentifier
             }
         },
+        hasKeyboard: { bundleIdentifier in
+            await MainActor.run {
+                NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleIdentifier
+                    && NSApp?.keyWindow == nil
+            }
+        },
         postKeyEvents: { keyDown, keyUp in
             keyDown.post(tap: stenoSyntheticEventTapLocation)
             keyUp.post(tap: stenoSyntheticEventTapLocation)
@@ -52,6 +60,54 @@ struct MacInsertionSystem: Sendable {
             await MainActor.run { MacPasteKeyCode.currentLayoutKeyCode() }
         }
     )
+}
+
+/// Brings the app being dictated into to the front before its text is sent, for typing and pasting.
+enum TargetAppActivation {
+    enum Outcome {
+        case activated
+        case appNotRunning
+        /// Another app stayed in front: macOS declined to bring the target back.
+        case anotherAppInFront
+    }
+
+    /// Returns at once when the app already has the keyboard, as it does after most dictations.
+    /// Otherwise macOS gets time to finish switching before each check. Throws only when cancelled.
+    static func bringForward(
+        _ bundleIdentifier: String,
+        hasKeyboard: @Sendable (_ bundleIdentifier: String) async -> Bool,
+        activate: @Sendable (_ bundleIdentifier: String) async -> Bool,
+        frontmost: @Sendable () async -> String?
+    ) async throws -> Outcome {
+        try Task.checkCancellation()
+        let startedAt = InsertionTrace.now()
+        if await hasKeyboard(bundleIdentifier) {
+            InsertionTrace.note("activate: already in front", since: startedAt)
+            return .activated
+        }
+        for attempt in 0..<3 {
+            try Task.checkCancellation()
+            guard await activate(bundleIdentifier) else {
+                InsertionTrace.note("activate: app not running", since: startedAt)
+                return .appNotRunning
+            }
+
+            try await Task.sleep(for: .milliseconds(150 + 50 * attempt))
+
+            let inFront = await frontmost()
+            if inFront == bundleIdentifier {
+                InsertionTrace.note("activate: frontmost after \(attempt + 1) tries", since: startedAt)
+                return .activated
+            }
+            if attempt == 2 {
+                InsertionTrace.note(
+                    "activate: not frontmost after 3 tries, \(inFront == nil ? "nothing" : "another app") in front",
+                    since: startedAt
+                )
+            }
+        }
+        return .anotherAppInFront
+    }
 }
 
 /// Finds the key that produces "v" while Command is held under the current
@@ -82,7 +138,7 @@ enum MacPasteKeyCode {
         CurrentKeyboardLayout()?.characterWithCommand(for: keyCode)
     }
 
-    private struct CurrentKeyboardLayout {
+    struct CurrentKeyboardLayout {
         private let layoutData: Data
 
         @MainActor
@@ -98,6 +154,10 @@ enum MacPasteKeyCode {
         }
 
         func characterWithCommand(for keyCode: CGKeyCode) -> String? {
+            character(for: keyCode, withCommand: true)
+        }
+
+        func character(for keyCode: CGKeyCode, withCommand: Bool) -> String? {
             layoutData.withUnsafeBytes { rawBuffer -> String? in
                 guard let layout = rawBuffer.bindMemory(to: UCKeyboardLayout.self).baseAddress else {
                     return nil
@@ -109,7 +169,7 @@ enum MacPasteKeyCode {
                     layout,
                     keyCode,
                     UInt16(kUCKeyActionDown),
-                    UInt32((cmdKey >> 8) & 0xFF),
+                    withCommand ? UInt32((cmdKey >> 8) & 0xFF) : 0,
                     UInt32(LMGetKbdType()),
                     OptionBits(kUCKeyTranslateNoDeadKeysBit),
                     &deadKeyState,
@@ -238,6 +298,7 @@ public struct DirectTypingInsertionTransport: InsertionTransport {
     private let interChunkPause: @Sendable () -> Void
     private let activateApplication: @Sendable (_ bundleIdentifier: String) async -> Bool
     private let frontmostApplicationBundleIdentifier: @Sendable () async -> String?
+    private let hasKeyboard: @Sendable (_ bundleIdentifier: String) async -> Bool
 
     public init() {
         self.init(system: .live, interChunkPause: { usleep(10_000) })
@@ -256,6 +317,7 @@ public struct DirectTypingInsertionTransport: InsertionTransport {
         self.interChunkPause = interChunkPause
         activateApplication = system.activateApplication
         frontmostApplicationBundleIdentifier = system.frontmostApplicationBundleIdentifier
+        hasKeyboard = system.hasKeyboard
     }
 
     init(
@@ -270,13 +332,15 @@ public struct DirectTypingInsertionTransport: InsertionTransport {
         activateApplication: @escaping @Sendable (_ bundleIdentifier: String) async -> Bool
             = MacInsertionSystem.live.activateApplication,
         frontmostApplicationBundleIdentifier: @escaping @Sendable () async -> String?
-            = MacInsertionSystem.live.frontmostApplicationBundleIdentifier
+            = MacInsertionSystem.live.frontmostApplicationBundleIdentifier,
+        hasKeyboard: @escaping @Sendable (_ bundleIdentifier: String) async -> Bool = { _ in false }
     ) {
         self.isProcessTrusted = isProcessTrusted
         self.preparedEventPoster = preparedEventPoster
         self.interChunkPause = interChunkPause
         self.activateApplication = activateApplication
         self.frontmostApplicationBundleIdentifier = frontmostApplicationBundleIdentifier
+        self.hasKeyboard = hasKeyboard
     }
 
     public func insert(text: String, target: AppContext) async throws {
@@ -360,31 +424,17 @@ public struct DirectTypingInsertionTransport: InsertionTransport {
     private func activateTargetApp(_ target: AppContext) async throws {
         guard target.bundleIdentifier != "unknown" else { return }
 
-        let startedAt = InsertionTrace.now()
-        for attempt in 0..<3 {
+        switch try await TargetAppActivation.bringForward(
+            target.bundleIdentifier, hasKeyboard: hasKeyboard,
+            activate: activateApplication, frontmost: frontmostApplicationBundleIdentifier
+        ) {
+        case .activated:
             try Task.checkCancellation()
-            guard await activateApplication(target.bundleIdentifier) else {
-                InsertionTrace.note("activate: app not running", since: startedAt)
-                throw MacInsertionError.exactTargetUnavailable(.applicationUnavailable)
-            }
-
-            let delay = UInt64(150_000_000 + (50_000_000 * attempt))
-            try await Task.sleep(nanoseconds: delay)
-            try Task.checkCancellation()
-
-            let frontmost = await frontmostApplicationBundleIdentifier()
-            if frontmost == target.bundleIdentifier {
-                InsertionTrace.note("activate: frontmost after \(attempt + 1) tries", since: startedAt)
-                return
-            }
-            if attempt == 2 {
-                InsertionTrace.note(
-                    "activate: not frontmost after 3 tries, \(frontmost == nil ? "nothing" : "another app") in front",
-                    since: startedAt
-                )
-            }
+        case .appNotRunning:
+            throw MacInsertionError.exactTargetUnavailable(.applicationUnavailable)
+        case .anotherAppInFront:
+            throw MacInsertionError.exactTargetUnavailable(.applicationNotFrontmost)
         }
-        throw MacInsertionError.exactTargetUnavailable(.applicationNotFrontmost)
     }
 
     private func typeUnicode(
@@ -645,7 +695,6 @@ public enum MacPasteHelper {
     private enum ActivationResult {
         case activated
         case appNotFound
-        /// Another app stayed in front: macOS declined to bring the target back.
         case anotherAppInFront
         case cancelled
         case unknownTarget
@@ -784,37 +833,18 @@ public enum MacPasteHelper {
             return .unknownTarget
         }
 
-        let startedAt = InsertionTrace.now()
-        for attempt in 0..<3 {
-            guard !Task.isCancelled else {
-                return .cancelled
+        do {
+            switch try await TargetAppActivation.bringForward(
+                target.bundleIdentifier, hasKeyboard: system.hasKeyboard,
+                activate: system.activateApplication, frontmost: system.frontmostApplicationBundleIdentifier
+            ) {
+            case .activated: return .activated
+            case .appNotRunning: return .appNotFound
+            case .anotherAppInFront: return .anotherAppInFront
             }
-            guard await system.activateApplication(target.bundleIdentifier) else {
-                InsertionTrace.note("activate: app not running", since: startedAt)
-                return .appNotFound
-            }
-
-            let delay = UInt64(150_000_000 + (50_000_000 * attempt))
-            do {
-                try await Task.sleep(nanoseconds: delay)
-            } catch {
-                return .cancelled
-            }
-
-            let frontmost = await system.frontmostApplicationBundleIdentifier()
-            if frontmost == target.bundleIdentifier {
-                InsertionTrace.note("activate: frontmost after \(attempt + 1) tries", since: startedAt)
-                return .activated
-            }
-            if attempt == 2 {
-                InsertionTrace.note(
-                    "activate: not frontmost after 3 tries, \(frontmost == nil ? "nothing" : "another app") in front",
-                    since: startedAt
-                )
-            }
+        } catch {
+            return .cancelled
         }
-
-        return .anotherAppInFront
     }
 
     @MainActor

@@ -2,12 +2,13 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import os
 
 final class MacAXElementReference: @unchecked Sendable {
     fileprivate let nativeElement: AXUIElement?
     fileprivate let testIdentifier: String?
 
-    fileprivate init(nativeElement: AXUIElement) {
+    init(nativeElement: AXUIElement) {
         self.nativeElement = nativeElement
         testIdentifier = nil
     }
@@ -63,6 +64,8 @@ protocol MacAccessibilityClient: Sendable {
     func string(for range: EditorTextSelection, in element: MacAXElementReference) throws -> String
     func isSelectedTextSettable(in element: MacAXElementReference) throws -> Bool
     func setSelectedText(_ text: String, in element: MacAXElementReference) -> MacAXSetTextResult
+    /// Whether the cursor in `snapshot`'s field has moved to `location`, and where that is.
+    func caret(at location: Int, in snapshot: MacAXTargetSnapshot) -> CaretReading
 }
 
 struct SystemMacAccessibilityClient: MacAccessibilityClient, @unchecked Sendable {
@@ -376,6 +379,8 @@ public struct InsertionTargetGuard: Sendable {
     }
 
     private let startTarget: EditorTargetHandle?
+    /// The field as the last check before an insertion found it.
+    private let lastChecked = OSAllocatedUnfairLock<EditorTargetHandle?>(initialState: nil)
     private let refusedAtStart: EditorTargetUnavailableReason?
     private let lookup: @Sendable (AppContext) -> Result<EditorTargetHandle, EditorTargetUnavailableReason>
 
@@ -411,6 +416,7 @@ public struct InsertionTargetGuard: Sendable {
         let startedAt = InsertionTrace.now()
         let current = lookup(target)
         let decision = decide(current)
+        lastChecked.withLock { $0 = try? current.get() }
         InsertionTrace.note(
             "field check \(InsertionTrace.describe(current.map { _ in })), \(decision == .proceed ? "proceed" : "refuse")",
             since: startedAt
@@ -434,6 +440,11 @@ public struct InsertionTargetGuard: Sendable {
             }
             return .refuse(.targetChanged)
         }
+    }
+
+    /// Where `text` lands, going by the field as it was just before the insertion.
+    func landing(of text: String) -> InsertionLanding? {
+        lastChecked.withLock { $0 }?.landing(of: text)
     }
 
     public static func refusalMessage(for reason: EditorTargetUnavailableReason) -> String {
@@ -492,6 +503,11 @@ public actor EditorTargetHandle {
     /// Selection and length are ignored: typing in the same field is not drift.
     nonisolated func hasSameTargetIdentity(as other: EditorTargetHandle) -> Bool {
         capturedTarget.isSameTargetIdentity(as: other.capturedTarget)
+    }
+
+    /// Where `text` lands when it replaces the selection this handle captured.
+    nonisolated func landing(of text: String) -> InsertionLanding {
+        InsertionLanding(before: capturedTarget, inserted: text, client: client)
     }
 
     public static func capture(target: AppContext) -> Result<EditorTargetHandle, EditorTargetUnavailableReason> {

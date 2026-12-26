@@ -17,7 +17,7 @@ public enum AutoPasteOutcome: Sendable, Equatable {
     case attempted
     case skipped(Skip)
 
-    /// A paste that was not sent; the text stays on the clipboard.
+    /// No paste was sent. The clipboard may have changed independently.
     public static func skipped(
         reason: String,
         cause: InsertionCopyReason = .other,
@@ -191,6 +191,12 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
         }
     }
 
+    public func finishPendingClipboardRestore() async {
+        for case let clipboard as ClipboardInsertionTransport in transports {
+            await clipboard.finishPendingRestore()
+        }
+    }
+
     private static func copyMessage(for reason: InsertionCopyReason) -> String {
         switch reason {
         case .appChanged: ClipboardInsertionTransport.anotherAppInFrontReason
@@ -210,7 +216,7 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
         concealsCopy: Bool = false
     ) async -> InsertResult {
         await InsertionTrace.run(hasTarget: true) {
-            await insertThroughTransports(
+            var result = await insertThroughTransports(
                 text: text,
                 target: target,
                 editorTarget: editorTarget,
@@ -219,6 +225,10 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
                 commitAuthorization: commitAuthorization,
                 concealsCopy: concealsCopy
             )
+            // A failure has no copy, but History, Copy and Paste Last Dictation still offer the
+            // words, so they stay private however the insertion ended.
+            if concealsCopy { result.copyIsConcealed = true }
+            return result
         }
     }
 
@@ -251,6 +261,8 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
         #endif
 
         var failures: [String] = []
+        // A field found to be secure on the way keeps the words private even when copying them fails.
+        var concealsCopy = concealsCopy
 
         for transport in prioritizedTransports(
             for: target,
@@ -303,6 +315,7 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
                         "clipboardPaste failed \(InsertionTrace.describe(error))",
                         since: transportStartedAt
                     )
+                    if error is ConcealedCopyError { concealsCopy = true }
                     if let commitAuthorization {
                         if commitAuthorization.isInvalidated {
                             return Self.cancelledResult(text: text)
@@ -312,7 +325,8 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
                                 status: .failed,
                                 method: transport.method,
                                 insertedText: text,
-                                errorMessage: error.localizedDescription
+                                errorMessage: error.localizedDescription,
+                                copyIsConcealed: concealsCopy ? true : nil
                             )
                         }
                     }
@@ -425,7 +439,8 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
             status: .failed,
             method: .none,
             insertedText: text,
-            errorMessage: failures.joined(separator: " | ")
+            errorMessage: failures.joined(separator: " | "),
+            copyIsConcealed: concealsCopy ? true : nil
         )
     }
 
@@ -450,7 +465,8 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
                 status: .failed,
                 method: .none,
                 insertedText: text,
-                errorMessage: message
+                errorMessage: message,
+                copyIsConcealed: concealsCopy ? true : nil
             )
         }
         do {
@@ -467,7 +483,8 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
                 status: .failed,
                 method: .clipboardPaste,
                 insertedText: text,
-                errorMessage: "\(message) \(error.localizedDescription)"
+                errorMessage: "\(message) \(error.localizedDescription)",
+                copyIsConcealed: concealsCopy ? true : nil
             )
         }
         return InsertResult(
@@ -631,23 +648,18 @@ struct AutoPasteRequest: Sendable {
 /// this write is still on the clipboard borrows that earlier restore point
 /// instead of treating Steno's own marked write as private content.
 private final class PendingClipboardRestore: @unchecked Sendable {
-    private struct Entry {
+    struct Entry {
         let changeCount: Int
         let restorePoint: ClipboardRestorePoint?
     }
 
     private let lock = NSLock()
     private var entry: Entry?
+    private var restore: Task<Void, Never>?
 
-    /// The restore point carried by the pending write, if `changeCount` is
-    /// exactly that write. `.some(nil)` means Steno's write is on the
-    /// clipboard but the content under it is not to be put back.
-    func restorePoint(forWriteAt changeCount: Int) -> ClipboardRestorePoint?? {
-        lock.withLock {
-            guard let entry, entry.changeCount == changeCount else { return nil }
-            return .some(entry.restorePoint)
-        }
-    }
+    /// The write waiting to be undone. A nil restore point means the content
+    /// under Steno's write is not to be put back.
+    var latest: Entry? { lock.withLock { entry } }
 
     func record(changeCount: Int, restorePoint: ClipboardRestorePoint?) {
         lock.withLock { entry = Entry(changeCount: changeCount, restorePoint: restorePoint) }
@@ -658,6 +670,21 @@ private final class PendingClipboardRestore: @unchecked Sendable {
             if entry?.changeCount == changeCount { entry = nil }
         }
     }
+
+    /// Only the latest restore can still change the clipboard, so an earlier one is not kept.
+    func scheduled(_ task: Task<Void, Never>) {
+        lock.withLock { restore = task }
+    }
+
+    func finish() async {
+        await lock.withLock { restore }?.value
+    }
+}
+
+/// A copy that had to be private failed. The words still have to stay private in History.
+private struct ConcealedCopyError: LocalizedError {
+    let underlying: any Error
+    var errorDescription: String? { underlying.localizedDescription }
 }
 
 public struct ClipboardInsertionTransport: InsertionTransport {
@@ -786,172 +813,115 @@ public struct ClipboardInsertionTransport: InsertionTransport {
             throw CancellationError()
         }
 
-        let supportsExactPaste = pasteAction != nil || exactTargetAutoPaste != nil
-        if let editorTarget, supportsExactPaste {
-            let revalidationStartedAt = InsertionTrace.now()
-            let revalidation = await editorTarget.revalidate()
-            InsertionTrace.note("revalidate \(InsertionTrace.describe(revalidation))", since: revalidationStartedAt)
-            if case .failure(let reason) = revalidation {
-                let concealsCopy = concealed || reason == .secureOrProtectedElement
-                _ = try await commitClipboard(
-                    text,
-                    concealed: concealsCopy,
-                    authorization: commitAuthorization,
-                    lease: commitLease
-                )
-                return .skipped(
-                    reason: Self.exactTargetSkipReason(reason),
-                    cause: InsertionCopyReason(reason),
-                    copiedConcealed: concealsCopy
-                )
-            }
-
-            let pasteWrite = try await commitClipboardForAutoPaste(
-                exactTargetText,
-                restoresPreviousClipboard: !target.isRemoteDesktop,
-                concealed: concealed,
-                authorization: commitAuthorization,
-                lease: commitLease
-            )
-            guard !Task.isCancelled,
-                  ownerMayContinue(commitAuthorization, lease: commitLease) else {
-                try await restoreCanonicalClipboard(text, afterAttempting: exactTargetText, concealed: concealed)
-                return .skipped(reason: "Auto-paste canceled after copying.")
-            }
+        // A captured field must never fall back to a generic paste. Any refusal
+        // before the first write copies only the original, unshaped words.
+        func copyOnly(_ outcome: AutoPasteOutcome) async throws -> AutoPasteOutcome {
+            let hides = concealed || outcome.copiedConcealed
             do {
-                try await Task.sleep(nanoseconds: 50_000_000)
-            } catch {
-                try await restoreCanonicalClipboard(text, afterAttempting: exactTargetText, concealed: concealed)
-                return .skipped(reason: "Auto-paste canceled after copying.")
-            }
-            guard !Task.isCancelled,
-                  ownerMayContinue(commitAuthorization, lease: commitLease) else {
-                try await restoreCanonicalClipboard(text, afterAttempting: exactTargetText, concealed: concealed)
-                return .skipped(reason: "Auto-paste canceled after copying.")
-            }
-            let permit = makeCommitPermit(commitAuthorization, lease: commitLease)
-            let outcome: AutoPasteOutcome
-            if let pasteAction {
-                outcome = await pasteAction(AutoPasteRequest(
-                    target: target,
-                    editorTarget: editorTarget,
-                    insertionGuard: nil,
-                    commitPermit: permit,
-                    clipboardStillHoldsText: pasteWrite.stillHoldsText
-                ))
-            } else if let exactTargetAutoPaste {
-                outcome = await exactTargetAutoPaste(target, editorTarget, permit)
-            } else {
-                outcome = .skipped(reason: "Exact-target auto-paste is unavailable; final text was copied.")
-            }
-            if outcome.copiedConcealed, !concealed {
-                try await concealAfterRefusedPaste(text, write: pasteWrite)
-            } else if outcome.skippedReason != nil, text != exactTargetText,
-               outcome.skippedCause != .clipboardChanged {
-                try await restoreCanonicalClipboard(text, afterAttempting: exactTargetText, concealed: concealed)
-            }
-            if outcome == .attempted {
-                scheduleRestore(after: pasteWrite)
+                try await commitClipboard(text, concealed: hides, authorization: commitAuthorization, lease: commitLease)
+            } catch let error where hides && !(error is CancellationError) {
+                throw ConcealedCopyError(underlying: error)
             }
             return outcome
         }
 
-        // A captured editor handle changes the safety contract: generic app
-        // activation cannot prove that the same field and selection still own
-        // the paste. Keep the authoritative final on the clipboard, but never
-        // route it through the legacy callback when exact paste support is not
-        // configured.
-        if editorTarget != nil {
-            _ = try await commitClipboard(
-                text,
-                concealed: concealed,
-                authorization: commitAuthorization,
-                lease: commitLease
-            )
-            return .skipped(reason: "Exact-target auto-paste is unavailable; final text was copied.")
-        }
-
-        // A secure field is refused before the dictation reaches the clipboard
-        // for a paste: the only write is the concealed copy the user recovers.
-        if let insertionGuard, case .refuse(.secureOrProtectedElement) = insertionGuard.evaluate(for: target) {
-            _ = try await commitClipboard(
-                text,
-                concealed: true,
-                authorization: commitAuthorization,
-                lease: commitLease
-            )
-            return .skipped(
-                reason: InsertionTargetGuard.refusalMessage(for: .secureOrProtectedElement),
-                cause: .secureField,
-                copiedConcealed: true
-            )
-        }
-
-        guard pasteAction != nil || autoPaste != nil else {
-            _ = try await commitClipboard(
-                text,
-                concealed: concealed,
-                authorization: commitAuthorization,
-                lease: commitLease
-            )
-            return .skipped(reason: "Auto-paste callback not configured.")
-        }
-
-        let pasteWrite = try await commitClipboardForAutoPaste(
-            text,
-            restoresPreviousClipboard: !target.isRemoteDesktop,
-            concealed: concealed,
-            authorization: commitAuthorization,
-            lease: commitLease
-        )
-
-        guard !Task.isCancelled,
-              ownerMayContinue(commitAuthorization, lease: commitLease) else {
-            return .skipped(reason: "Auto-paste canceled after copying.")
-        }
-
-        do {
-            try await Task.sleep(nanoseconds: 50_000_000) // 50ms for clipboard to settle
-        } catch {
-            return .skipped(reason: "Auto-paste canceled after copying.")
-        }
-        guard !Task.isCancelled,
-              ownerMayContinue(commitAuthorization, lease: commitLease) else {
-            return .skipped(reason: "Auto-paste canceled after copying.")
-        }
-        let permit = makeCommitPermit(commitAuthorization, lease: commitLease)
-        let outcome: AutoPasteOutcome
-        if let pasteAction {
-            outcome = await pasteAction(AutoPasteRequest(
-                target: target,
-                editorTarget: nil,
-                insertionGuard: insertionGuard,
-                commitPermit: permit,
-                clipboardStillHoldsText: pasteWrite.stillHoldsText
-            ))
-        } else if let autoPaste {
-            // A callback can't check after activating, so check before it.
-            if let insertionGuard, case .refuse(let reason) = insertionGuard.evaluate(for: target) {
-                outcome = .skipped(
-                    reason: InsertionTargetGuard.refusalMessage(for: reason),
-                    cause: InsertionCopyReason(reason),
-                    copiedConcealed: reason == .secureOrProtectedElement
-                )
-            } else if !pasteWrite.stillHoldsText() {
-                return .skipped(reason: Self.clipboardChangedReason, cause: .clipboardChanged)
-            } else {
-                outcome = await autoPaste(target, permit)
+        if let editorTarget {
+            guard pasteAction != nil || exactTargetAutoPaste != nil else {
+                return try await copyOnly(.skipped(reason: "Exact-target auto-paste is unavailable; final text was copied."))
             }
-        } else {
-            outcome = .skipped(reason: "Auto-paste callback not configured.")
+            let start = InsertionTrace.now()
+            let check = await editorTarget.revalidate()
+            InsertionTrace.note("revalidate \(InsertionTrace.describe(check))", since: start)
+            if case .failure(let reason) = check {
+                return try await copyOnly(.skipped(
+                    reason: Self.exactTargetSkipReason(reason), cause: InsertionCopyReason(reason),
+                    copiedConcealed: reason == .secureOrProtectedElement
+                ))
+            }
+        } else if let insertionGuard, case .refuse(.secureOrProtectedElement) = insertionGuard.evaluate(for: target) {
+            return try await copyOnly(.skipped(
+                reason: InsertionTargetGuard.refusalMessage(for: .secureOrProtectedElement),
+                cause: .secureField, copiedConcealed: true
+            ))
+        } else if pasteAction == nil && autoPaste == nil {
+            return try await copyOnly(.skipped(reason: "Auto-paste callback not configured."))
         }
-        if outcome.copiedConcealed, !concealed {
-            try await concealAfterRefusedPaste(text, write: pasteWrite)
+
+        let attemptedText = editorTarget == nil ? text : exactTargetText
+        guard let write = try await commitClipboardForAutoPaste(
+            attemptedText, restoresPreviousClipboard: !target.isRemoteDesktop,
+            concealed: concealed, authorization: commitAuthorization, lease: commitLease
+        ) else {
+            return .skipped(reason: Self.clipboardChangedReason, cause: .clipboardChanged, copiedConcealed: concealed)
         }
+        let outcome = await attemptPaste(
+            AutoPasteRequest(target: target, editorTarget: editorTarget,
+                             insertionGuard: editorTarget == nil ? insertionGuard : nil,
+                             commitPermit: makeCommitPermit(commitAuthorization, lease: commitLease),
+                             clipboardStillHoldsText: write.stillHoldsText),
+            authorization: commitAuthorization, lease: commitLease
+        )
         if outcome == .attempted {
-            scheduleRestore(after: pasteWrite)
+            scheduleRestore(after: write)
+            return outcome
         }
-        return outcome
+
+        // The target can disappear *and* another app can replace the clipboard.
+        // Never recover over a newer write or offer to paste its contents.
+        if let changeCount = write.changeCount { pendingRestore.clear(ifChangeCountIs: changeCount) }
+        let hide = concealed || outcome.copiedConcealed
+        let changed = AutoPasteOutcome.skipped(
+            reason: Self.clipboardChangedReason, cause: .clipboardChanged, copiedConcealed: hide
+        )
+        guard outcome.skippedCause != .clipboardChanged, write.stillHoldsText() else { return changed }
+        guard text != attemptedText || hide != concealed else { return outcome }
+        // A cancellation after copying still owes the user the original words.
+        let clipboard = self.clipboard
+        return try await Task.detached(priority: .userInitiated) {
+            guard write.stillHoldsText() else { return changed }
+            if hide {
+                do {
+                    try await clipboard.setConcealedString(text)
+                } catch let error where !(error is CancellationError) {
+                    throw ConcealedCopyError(underlying: error)
+                }
+            } else {
+                try await clipboard.setString(text)
+            }
+            return outcome
+        }.value
+    }
+
+    private func attemptPaste(
+        _ request: AutoPasteRequest,
+        authorization: InsertionCommitAuthorization?,
+        lease: InsertionCommitLease?
+    ) async -> AutoPasteOutcome {
+        let cancelled = AutoPasteOutcome.skipped(reason: "Auto-paste canceled after copying.")
+        guard !Task.isCancelled, ownerMayContinue(authorization, lease: lease) else { return cancelled }
+        do {
+            try await Task.sleep(for: .milliseconds(50))
+        } catch {
+            return cancelled
+        }
+        guard !Task.isCancelled, ownerMayContinue(authorization, lease: lease) else { return cancelled }
+        if let pasteAction { return await pasteAction(request) }
+
+        // The older callbacks cannot check ownership at the keystroke.
+        if let guardCheck = request.insertionGuard, case .refuse(let reason) = guardCheck.evaluate(for: request.target) {
+            return .skipped(
+                reason: InsertionTargetGuard.refusalMessage(for: reason),
+                cause: InsertionCopyReason(reason), copiedConcealed: reason == .secureOrProtectedElement
+            )
+        }
+        guard request.clipboardStillHoldsText() else {
+            return .skipped(reason: Self.clipboardChangedReason, cause: .clipboardChanged)
+        }
+        if let editor = request.editorTarget, let exactTargetAutoPaste {
+            return await exactTargetAutoPaste(request.target, editor, request.commitPermit)
+        }
+        guard request.editorTarget == nil, let autoPaste else { return .skipped(reason: "Auto-paste callback not configured.") }
+        return await autoPaste(request.target, request.commitPermit)
     }
 
     static func exactTargetSkipReason(_ reason: EditorTargetUnavailableReason) -> String {
@@ -1004,11 +974,17 @@ public struct ClipboardInsertionTransport: InsertionTransport {
               let changeCount = write.changeCount else { return }
         let delay = restoreDelay
         let pendingRestore = pendingRestore
-        Task.detached(priority: .utility) {
+        pendingRestore.scheduled(Task.detached(priority: .utility) {
             try? await Task.sleep(for: delay)
             await clipboard.restore(restorePoint, ifChangeCountIs: changeCount)
             pendingRestore.clear(ifChangeCountIs: changeCount)
-        }
+        })
+    }
+
+    /// Returns once the clipboard borrowed for the latest paste is back. It waits out the normal
+    /// delay, because an app that is slow to paste would otherwise paste the older item.
+    func finishPendingRestore() async {
+        await pendingRestore.finish()
     }
 
     private func makeCommitPermit(
@@ -1056,7 +1032,7 @@ public struct ClipboardInsertionTransport: InsertionTransport {
         concealed: Bool = false,
         authorization: InsertionCommitAuthorization?,
         lease: InsertionCommitLease?
-    ) async throws -> AutoPasteClipboardWrite {
+    ) async throws -> AutoPasteClipboardWrite? {
         guard let restorable = clipboard as? any RestorableClipboardService else {
             try await commitClipboard(text, concealed: concealed, authorization: authorization, lease: lease)
             return AutoPasteClipboardWrite(clipboard: nil, restorePoint: nil, changeCount: nil)
@@ -1065,19 +1041,30 @@ public struct ClipboardInsertionTransport: InsertionTransport {
         // not put back: restoring it would outlive that clear. The dictation
         // stays on the clipboard instead.
         let snapshotStartedAt = InsertionTrace.now()
-        let countBeforeSnapshot = restorable.currentChangeCount()
-        let snapshot = restoresPreviousClipboard ? await restorable.makeRestorePoint() : nil
-        InsertionTrace.note("clipboard snapshot \(snapshot?.items.count ?? 0) items", since: snapshotStartedAt)
-        var restorePoint = snapshot?.holdsPrivateContent == false ? snapshot : nil
+        // Read Steno's pending write first, so its restore can't finish unnoticed in between.
+        let pending = pendingRestore.latest
+        var countBeforeSnapshot = restorable.currentChangeCount()
+        let ownWrite = pending?.changeCount == countBeforeSnapshot ? pending : nil
+        var snapshot = restoresPreviousClipboard ? await restorable.makeRestorePoint() : nil
         // The clipboard may still hold Steno's own write from an earlier paste
         // whose restore has not run. Its change count identifies it (an
         // external private item has another one), and the user's clipboard
         // is the earlier restore point, which this paste now carries.
-        if snapshot != nil,
-           restorable.currentChangeCount() == countBeforeSnapshot,
-           let earlier = pendingRestore.restorePoint(forWriteAt: countBeforeSnapshot) {
-            restorePoint = earlier
+        var restorePoint = snapshot?.holdsPrivateContent == false ? snapshot : nil
+        if snapshot != nil, let ownWrite { restorePoint = ownWrite.restorePoint }
+        // Reading another app's representations can take time. Do not paste or
+        // restore an old snapshot over something the person just copied.
+        if restorable.currentChangeCount() != countBeforeSnapshot {
+            // Over Steno's own write, the change is normally that earlier paste's
+            // restore. Read once more. Leave a private item alone, because
+            // Steno could not put it back.
+            guard ownWrite != nil else { return nil }
+            countBeforeSnapshot = restorable.currentChangeCount()
+            snapshot = await restorable.makeRestorePoint()
+            guard restorable.currentChangeCount() == countBeforeSnapshot, snapshot?.holdsPrivateContent == false else { return nil }
+            restorePoint = restoresPreviousClipboard ? snapshot : nil
         }
+        InsertionTrace.note("clipboard snapshot \(snapshot?.items.count ?? 0) items", since: snapshotStartedAt)
         let writeStartedAt = InsertionTrace.now()
         let changeCount = try await commitClipboardWrite(authorization: authorization, lease: lease) {
             if concealed {
@@ -1118,39 +1105,6 @@ public struct ClipboardInsertionTransport: InsertionTransport {
             throw error
         }
     }
-
-    /// A field that turned secure after the paste write refuses the paste. The copy the user
-    /// recovers is then written again as concealed, so the clipboard does not keep the paste
-    /// write. A clipboard that changed since then is left alone.
-    private func concealAfterRefusedPaste(_ text: String, write: AutoPasteClipboardWrite) async throws {
-        guard write.stillHoldsText() else { return }
-        let clipboard = self.clipboard
-        try await Task.detached(priority: .userInitiated) {
-            try await clipboard.setConcealedString(text)
-        }.value
-        if let changeCount = write.changeCount {
-            pendingRestore.clear(ifChangeCountIs: changeCount)
-        }
-    }
-
-    /// Cancellation may arrive after a shaped exact-target value reached the
-    /// clipboard. Restore canonical recovery from a task that does not inherit
-    /// that cancellation, so copied-only output remains safe.
-    private func restoreCanonicalClipboard(
-        _ canonicalText: String,
-        afterAttempting attemptedText: String,
-        concealed: Bool = false
-    ) async throws {
-        guard canonicalText != attemptedText else { return }
-        let clipboard = self.clipboard
-        try await Task.detached(priority: .userInitiated) {
-            if concealed {
-                try await clipboard.setConcealedString(canonicalText)
-            } else {
-                try await clipboard.setString(canonicalText)
-            }
-        }.value
-    }
     #endif
 }
 
@@ -1177,20 +1131,13 @@ public actor MacClipboardService: RestorableClipboardService {
 
     public func setString(_ text: String) async throws {
         try Task.checkCancellation()
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.setString(text, forType: .string) else { throw MacClipboardError.writeFailed }
     }
 
     public func setConcealedString(_ text: String) async throws {
-        try Task.checkCancellation()
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        let item = NSPasteboardItem()
-        item.setString(text, forType: .string)
-        item.setData(Data(), forType: Self.concealedType)
-        guard pasteboard.writeObjects([item]) else {
-            throw MacClipboardError.writeFailed
-        }
+        _ = try write(text, marked: Self.concealedType)
     }
 
     public func makeRestorePoint() -> ClipboardRestorePoint {
@@ -1215,15 +1162,18 @@ public actor MacClipboardService: RestorableClipboardService {
     }
 
     public func setTransientString(_ text: String) async throws -> Int {
+        try write(text, marked: Self.transientType)
+    }
+
+    private func write(_ text: String, marked marker: NSPasteboard.PasteboardType) throws -> Int {
         try Task.checkCancellation()
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
         let item = NSPasteboardItem()
-        item.setString(text, forType: .string)
-        item.setData(Data(), forType: Self.transientType)
-        guard pasteboard.writeObjects([item]) else {
+        guard item.setString(text, forType: .string), item.setData(Data(), forType: marker) else {
             throw MacClipboardError.writeFailed
         }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.writeObjects([item]) else { throw MacClipboardError.writeFailed }
         return pasteboard.changeCount
     }
 
@@ -1233,9 +1183,6 @@ public actor MacClipboardService: RestorableClipboardService {
 
     @discardableResult
     public func restore(_ point: ClipboardRestorePoint, ifChangeCountIs changeCount: Int) -> Bool {
-        let pasteboard = NSPasteboard.general
-        guard pasteboard.changeCount == changeCount else { return false }
-        pasteboard.clearContents()
         let items = point.items.compactMap { snapshot -> NSPasteboardItem? in
             guard !snapshot.representations.isEmpty else { return nil }
             let item = NSPasteboardItem()
@@ -1247,6 +1194,9 @@ public actor MacClipboardService: RestorableClipboardService {
             }
             return item
         }
+        let pasteboard = NSPasteboard.general
+        guard pasteboard.changeCount == changeCount else { return false }
+        pasteboard.clearContents()
         return pasteboard.writeObjects(items)
     }
 }

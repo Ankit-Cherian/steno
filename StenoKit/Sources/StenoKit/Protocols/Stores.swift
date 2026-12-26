@@ -100,11 +100,17 @@ public protocol InsertionServiceProtocol: Sendable {
         concealed: Bool,
         commitAuthorization: InsertionCommitAuthorization
     ) async -> InsertResult
+
+    /// Returns once a clipboard borrowed for a paste holds the person's own content again. Called
+    /// before Steno exits, which would otherwise leave the dictation there.
+    func finishPendingClipboardRestore() async
     #endif
 }
 
 public extension InsertionServiceProtocol {
     #if os(macOS)
+    func finishPendingClipboardRestore() async {}
+
     func insert(
         text: String,
         target: AppContext,

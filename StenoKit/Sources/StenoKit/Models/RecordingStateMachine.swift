@@ -134,8 +134,11 @@ public struct RecordingDurationLimit: Sendable, Equatable {
     public var maximumSeconds: Int
     public var warningLeadSeconds: Int
 
-    /// One hour stays well within what final transcription can process.
-    public static let standard = RecordingDurationLimit(maximumSeconds: 60 * 60, warningLeadSeconds: 60)
+    /// Thirty minutes, with the warning at 29.
+    public static let standard = RecordingDurationLimit(maximumSeconds: 30 * 60, warningLeadSeconds: 60)
+
+    /// The length is checked once a second, so a check up to this late is an ordinary one.
+    static let ordinaryCheckDelay: TimeInterval = 2
 
     public init(maximumSeconds: Int, warningLeadSeconds: Int) {
         self.maximumSeconds = maximumSeconds
@@ -149,5 +152,13 @@ public struct RecordingDurationLimit: Sendable, Equatable {
             return .warn(remainingSeconds: Int(remaining.rounded(.up)))
         }
         return .none
+    }
+
+    /// When a recording whose warning shows at `elapsed` stops: at the limit. Only if the check
+    /// that shows it is late, because the Mac slept or the timer stalled, does the recording run
+    /// on, for one full warning lead after that check, so it never stops unannounced.
+    public func stopTime(warnedAt elapsed: TimeInterval) -> TimeInterval {
+        let maximum = TimeInterval(maximumSeconds), lead = TimeInterval(warningLeadSeconds)
+        return elapsed <= maximum - lead + Self.ordinaryCheckDelay ? maximum : elapsed + lead
     }
 }

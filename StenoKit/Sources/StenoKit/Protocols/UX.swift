@@ -27,11 +27,13 @@ public enum OverlayState: Sendable, Equatable {
 public enum OverlayResult: Sendable, Equatable {
     case inserted(appName: String?, method: InsertionMethodKind)
     case copied(CopyReason)
-    /// The clipboard changed before the paste, so the text is only in History.
+    /// The clipboard changed before the paste. Offer the words for copying.
     case notPasted
+    case unconfirmed
     case failed(savedInHistory: Bool)
     case microphoneDisconnected(insertedPartial: Bool)
-    case transcriptionFailed
+    /// `recordingKept`: the recording is still there, so it can be tried again.
+    case transcriptionFailed(recordingKept: Bool)
     case microphoneAccessOff
     case shortcutsUnavailable
     case speechModelMissing
@@ -57,6 +59,8 @@ public enum OverlayBusyReason: Sendable, Equatable {
     case stillFinishing
     case handsFreeDeferred
     case modelLoading
+    /// A dictation was asked for and the microphone is not on yet. Stays until it is, or ×.
+    case microphoneStarting
     /// Paste Last Dictation pressed while a dictation is in progress.
     case pasteWaitsForDictation
     /// Paste Last Dictation pressed with no dictation to paste.
@@ -65,35 +69,16 @@ public enum OverlayBusyReason: Sendable, Equatable {
 
 extension OverlayState {
     /// The 1.0 state that presents the same outcome, for presenters that
-    /// predate the 1.1 cases. Nil for states that are already 1.0 states.
+    /// predate the 1.1 cases. A sent keystroke has no matching 1.0 state.
     public var legacyEquivalent: OverlayState? {
         switch self {
         case .listening, .transcribing, .inserted, .copiedOnly, .failure, .noSpeechDetected:
             return nil
-        case .result(let result, _):
-            switch result {
-            case .inserted: return .inserted
-            case .copied: return .copiedOnly
-            case .notPasted: return .failure(message: "Not pasted. Saved in History.")
-            case .failed(let saved):
-                return .failure(message: saved ? "Couldn\u{2019}t insert. Saved in History." : "Couldn\u{2019}t insert or save. Copy it now.")
-            case .microphoneDisconnected(let inserted):
-                return .failure(message: inserted ? "Microphone disconnected. Inserted what you said before that." : "Microphone disconnected. Copied what you said before that.")
-            case .transcriptionFailed: return .failure(message: "Couldn\u{2019}t transcribe this recording.")
-            case .microphoneAccessOff: return .failure(message: "Microphone access is off.")
-            case .shortcutsUnavailable: return .failure(message: "Shortcuts unavailable. Open Steno.")
-            case .speechModelMissing: return .failure(message: "Speech model not found. Open Steno.")
-            }
-        case .busy(let reason):
-            switch reason {
-            case .stillFinishing: return .failure(message: "Still finishing the last one")
-            case .handsFreeDeferred: return .failure(message: "Starts when the last one finishes")
-            case .modelLoading: return .failure(message: "Still loading the speech model")
-            case .pasteWaitsForDictation: return .failure(message: "Finish this dictation first")
-            case .nothingToPaste: return .failure(message: "No dictation to paste yet")
-            }
-        case .discarded:
-            return .failure(message: "Recording discarded")
+        case .result(.inserted(_, .accessibility), _): return .inserted
+        case .result(.inserted, _): return nil
+        case .result(.copied, _): return .copiedOnly
+        case .result, .busy, .discarded:
+            return .failure(message: OverlayPresentation.make(for: self).label)
         }
     }
 }
@@ -141,10 +126,32 @@ public protocol HotkeyService: AnyObject {
     var onPasteLastShortcut: (() -> Void)? { get set }
     /// Whether the shortcut could be registered; `.unavailable` says why not.
     var onPasteLastShortcutStatusChanged: ((HotkeyRegistrationStatus) -> Void)? { get set }
+
+    /// Set only while a hands-free recording runs. A plain Escape then calls `onHandsFreeEscape`,
+    /// and no app sees the press.
+    var discardsHandsFreeWithEscape: Bool { get set }
+    var onHandsFreeEscape: (() -> Void)? { get set }
+    /// Whether Escape really is being listened for: false when macOS refuses the listener.
+    var onHandsFreeEscapeAvailabilityChanged: ((Bool) -> Void)? { get set }
 }
 
 extension HotkeyService {
     public var confirmsPressToTalk: Bool { false }
+
+    public var discardsHandsFreeWithEscape: Bool {
+        get { false }
+        set {}
+    }
+
+    public var onHandsFreeEscape: (() -> Void)? {
+        get { nil }
+        set {}
+    }
+
+    public var onHandsFreeEscapeAvailabilityChanged: ((Bool) -> Void)? {
+        get { nil }
+        set {}
+    }
 
     public var pasteLastShortcut: GlobalShortcut? {
         get { nil }
@@ -216,6 +223,8 @@ public protocol OverlayPresenter: AnyObject {
 
     /// Called by the overlay's Undo button on a discarded recording.
     var onUndoDiscard: (() -> Void)? { get set }
+    /// Called by the overlay's Try Again button on a recording that couldn't be transcribed.
+    var onTryAgain: (() -> Void)? { get set }
     /// Called by the overlay's Copy button on a problem result.
     var onCopyResult: (() -> Void)? { get set }
 }
@@ -224,6 +233,10 @@ public extension OverlayPresenter {
     func show(state: OverlayState, insertedWords _: String?) { show(state: state) }
     func updateInputLevel(_: Float) {}
     var onUndoDiscard: (() -> Void)? {
+        get { nil }
+        set {}
+    }
+    var onTryAgain: (() -> Void)? {
         get { nil }
         set {}
     }
@@ -258,4 +271,12 @@ public protocol MediaInterruptionService: AnyObject {
     /// Releases an interruption token and, after the final valid token, resumes
     /// only the exact media applications whose custody is still held.
     func endInterruption(token: MediaInterruptionToken) async
+
+    /// Before Steno exits: waits, at most `limit`, for interruptions nobody holds any more to
+    /// finish, including the Play owed to an application that did stop. It sends nothing itself.
+    func settle(within limit: Duration) async
+}
+
+public extension MediaInterruptionService {
+    func settle(within limit: Duration) async {}
 }

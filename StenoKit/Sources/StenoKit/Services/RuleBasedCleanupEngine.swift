@@ -1,9 +1,87 @@
 import Foundation
 
+/// Reads quotes once from left to right. An apostrophe between letters belongs to the word. One that
+/// starts a word ('cause, 'em, '90s) looks like an opening quote, so a single quote opens a quotation
+/// only when a closing one follows before the next quotation starts.
+private struct QuotedText {
+    /// Words that lose their first letters. Inside a quotation they don't start another one.
+    private static let elidedWords: Set<String> = [
+        "bout", "cause", "cuz", "em", "er", "im", "n", "neath", "round", "til", "till", "tis", "twas", "tween",
+    ]
+
+    private let letters: [Character]
+    private let opensSingleQuote: Set<Int>
+    private var closing: Character?
+
+    init(_ letters: [Character]) {
+        self.letters = letters
+        var opening: Set<Int> = []
+        // Whether the nearest quote to the right closes a quotation, for ' and for ‘ ’.
+        var straightCloses = false
+        var curlyCloses = false
+        for index in letters.indices.reversed() {
+            let letter = letters[index]
+            guard letter == "'" || letter == "‘" || letter == "’",
+                  !Self.isInsideWord(letters, at: index) else { continue }
+            let isStraight = letter == "'"
+            if letter != "‘", Self.canClose(letters, at: index) {
+                if isStraight { straightCloses = true } else { curlyCloses = true }
+            } else if letter != "’", Self.canOpen(letters, at: index) {
+                if isStraight ? straightCloses : curlyCloses { opening.insert(index) }
+                if !Self.startsElidedWord(letters, at: index) {
+                    if isStraight { straightCloses = false } else { curlyCloses = false }
+                }
+            }
+        }
+        opensSingleQuote = opening
+    }
+
+    mutating func contains(at index: Int) -> Bool {
+        let letter = letters[index]
+        if letter == "'" || letter == "’", Self.isInsideWord(letters, at: index) {
+            return closing != nil
+        }
+        if let closing {
+            let isApostrophe = (closing == "'" || closing == "’") && !Self.canClose(letters, at: index)
+            if letter == closing, !isApostrophe { self.closing = nil }
+            return true
+        }
+        switch letter {
+        case "“": closing = "”"
+        case "‘": if opensSingleQuote.contains(index) { closing = "’" }
+        case "'": if opensSingleQuote.contains(index) { closing = "'" }
+        case "«": closing = "»"
+        case "\"", "`":
+            if Self.canOpen(letters, at: index) { closing = letter }
+        default: break
+        }
+        return closing != nil
+    }
+
+    private static func isInsideWord(_ letters: [Character], at index: Int) -> Bool {
+        index > 0 && letters[index - 1].isLetter && index + 1 < letters.count && letters[index + 1].isLetter
+    }
+
+    private static func canOpen(_ letters: [Character], at index: Int) -> Bool {
+        index == 0 || (!letters[index - 1].isLetter && !letters[index - 1].isNumber)
+    }
+
+    private static func canClose(_ letters: [Character], at index: Int) -> Bool {
+        guard index > 0, !letters[index - 1].isWhitespace else { return false }
+        guard index + 1 < letters.count else { return true }
+        return !letters[index + 1].isLetter && !letters[index + 1].isNumber
+    }
+
+    private static func startsElidedWord(_ letters: [Character], at index: Int) -> Bool {
+        let word = letters[(index + 1)...].prefix { $0.isLetter || $0.isNumber }
+        return word.first?.isNumber == true || elidedWords.contains(String(word).lowercased())
+    }
+}
+
 /// Decides whether a filler match is a literal use of the word that must be kept. It reads only a
 /// few words on either side of the match within its line, and quote state is computed once per
 /// text, so checking every match in a long dictation stays linear.
-struct FillerLiteralContext {
+private struct FillerLiteralContext {
     static let clauseLeadTokens: Set<String> = [
         "i", "you", "we", "he", "she", "they", "it", "this", "that", "these", "those",
         "the", "a", "an", "there", "here", "please", "can", "could", "would", "should",
@@ -29,45 +107,19 @@ struct FillerLiteralContext {
     private static let newlineUnits: Set<unichar> = [0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029]
 
     private let units: [unichar]
-    /// `insideQuoteBefore[i]`: the text before UTF-16 offset `i` leaves a quoted span open.
-    private let insideQuoteBefore: [Bool]
+    private let quoted: [Bool]
 
     init(text: String) {
-        let units = Array(text.utf16)
-        var insideQuoteBefore = [Bool](repeating: false, count: units.count + 1)
-        var openStraightDouble = false
-        var openBacktick = false
-        var lastOpenCurlyDouble = -1
-        var lastCloseCurlyDouble = -1
-        var lastOpenCurlySingle = -1
-        var lastCloseCurlySingle = -1
-
-        for (index, unit) in units.enumerated() {
-            switch unit {
-            case 0x22: openStraightDouble.toggle()
-            case 0x60: openBacktick.toggle()
-            case 0x201C: lastOpenCurlyDouble = index
-            case 0x201D: lastCloseCurlyDouble = index
-            case 0x2018: lastOpenCurlySingle = index
-            case 0x2019: lastCloseCurlySingle = index
-            default: break
-            }
-
-            let inside: Bool
-            if openStraightDouble || openBacktick {
-                inside = true
-            } else if lastOpenCurlyDouble >= 0 {
-                inside = lastCloseCurlyDouble < lastOpenCurlyDouble
-            } else if lastOpenCurlySingle >= 0 {
-                inside = lastCloseCurlySingle < lastOpenCurlySingle
-            } else {
-                inside = false
-            }
-            insideQuoteBefore[index + 1] = inside
+        units = Array(text.utf16)
+        let letters = Array(text)
+        var quotes = QuotedText(letters)
+        var quoted = [Bool](repeating: false, count: units.count + 1)
+        var offset = 0
+        for index in letters.indices {
+            quoted[offset] = quotes.contains(at: index)
+            offset += letters[index].utf16.count
         }
-
-        self.units = units
-        self.insideQuoteBefore = insideQuoteBefore
+        self.quoted = quoted
     }
 
     /// With `sentenceStartIsLineStart`, a match that begins a sentence ("wire. Um, I tried") is
@@ -91,7 +143,11 @@ struct FillerLiteralContext {
             return true
         }
 
-        if insideQuoteBefore[start] {
+        if quoted[start] { return true }
+
+        // Without a pause, “I mean” can be the subject and verb of the sentence.
+        if matchedText.lowercased() == "i mean", let next = firstNonWhitespaceUnit(from: end),
+           next != 0x2C && next != 0x2E && next != 0x21 && next != 0x3F {
             return true
         }
 
@@ -275,67 +331,33 @@ public struct RuleBasedCleanupEngine: CleanupEngine, Sendable {
     }
 
     func buildCandidate(
-        raw: RawTranscript,
-        sourceText: String? = nil,
-        seedEdits: [TranscriptEdit] = [],
-        profile: StyleProfile,
-        lexicon: PersonalLexicon,
+        text: String,
+        edits: [TranscriptEdit],
+        fillerPolicy: FillerPolicy,
+        structure: StructureMode,
+        spellings: [String],
         rulePathID: String
     ) -> CleanupCandidate {
-        var text = sourceText ?? raw.text
-        var edits: [TranscriptEdit] = seedEdits
-        var removedFillers: [String] = []
-
-        let fillerResult = removeFillers(from: text, policy: profile.fillerPolicy)
-        text = fillerResult.text
-        removedFillers = fillerResult.removed
-        edits.append(contentsOf: fillerResult.edits)
-
-        let structureResult = applyStructure(
-            text: text,
-            mode: profile.structureMode,
-            preservedSpellings: lexicon.entries.map(\.preferred)
-        )
-        text = structureResult.text
-        edits.append(contentsOf: structureResult.edits)
-
+        let fillers = removeFillers(from: text, policy: fillerPolicy)
+        let formatted = applyStructure(text: fillers.text, mode: structure, preservedSpellings: spellings)
         return CleanupCandidate(
-            text: text,
-            appliedEdits: edits,
-            removedFillers: removedFillers,
+            text: formatted.text,
+            appliedEdits: edits + fillers.edits + formatted.edits,
+            removedFillers: fillers.removed,
             rulePathID: rulePathID
         )
     }
 
-    // MARK: - Precompiled Regexes
-
-    private static let unconditionalFillerRegexes: [String: NSRegularExpression] = {
-        let fillers = ["um", "uh"]
-        var dict: [String: NSRegularExpression] = [:]
-        for filler in fillers {
-            let escaped = NSRegularExpression.escapedPattern(for: filler)
-            let pattern = "(?i)(?:[ \\t]|^)(\(escaped))(?=[ \\t]|[,.!?]|$)"
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                dict[filler] = regex
-            }
-        }
-        return dict
-    }()
-
-    private static let aggressiveFillerRegexes: [String: NSRegularExpression] = {
-        let fillers = ["i mean", "basically", "sort of", "kind of"]
-        var dict: [String: NSRegularExpression] = [:]
-        for filler in fillers {
-            let escaped = NSRegularExpression.escapedPattern(for: filler)
-            let pattern = "(?i)(?:[ \\t]|^)(\(escaped))(?=[ \\t]|[,.!?]|$)"
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                dict[filler] = regex
-            }
-        }
-        return dict
-    }()
-
     // MARK: - Filler Removal
+
+    /// Order matters when adjacent fillers share punctuation.
+    private static let fillerPatterns: [(String, NSRegularExpression)] =
+        ["um", "uh", "i mean", "basically", "sort of", "kind of"].compactMap { filler in
+            let escaped = NSRegularExpression.escapedPattern(for: filler)
+            let pattern = "(?i)(?:[ \\t]|^)(\(escaped))(?=[ \\t]|[,.!?]|$)"
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+            return (filler, regex)
+        }
 
     /// "kind of" and "sort of" are hedges in "it's kind of unstable" but mean "type of" in "what
     /// kind of car". After a determiner they introduce a noun and are kept.
@@ -350,65 +372,35 @@ public struct RuleBasedCleanupEngine: CleanupEngine, Sendable {
             return (text, [], [])
         }
 
-        let unconditionalFillers = ["um", "uh"]
-        let aggressiveFillers = ["i mean", "basically", "sort of", "kind of"]
-
         var updated = text
         var removed: [String] = []
         var edits: [TranscriptEdit] = []
-
-        for filler in unconditionalFillers {
-            guard let regex = Self.unconditionalFillerRegexes[filler] else { continue }
-            applyFillerRemoval(
-                filler,
-                regex: regex,
-                sentenceStartIsLineStart: true,
-                to: &updated,
-                removed: &removed,
-                edits: &edits
-            )
+        for (filler, regex) in Self.fillerPatterns {
+            applyFillerRemoval(filler, regex: regex, to: &updated, removed: &removed, edits: &edits)
         }
-
-        for filler in aggressiveFillers {
-            guard let regex = Self.aggressiveFillerRegexes[filler] else { continue }
-            applyFillerRemoval(
-                filler,
-                regex: regex,
-                // "I" is always written with a capital, and "I mean" opening a sentence often
-                // carries meaning ("I mean what I say"), so it keeps the stricter rule.
-                sentenceStartIsLineStart: filler != "i mean",
-                to: &updated,
-                removed: &removed,
-                edits: &edits
-            )
-        }
-
-        guard removed.isEmpty == false else {
-            return (text, removed, edits)
-        }
-
         return (updated, removed, edits)
     }
 
     private func applyFillerRemoval(
         _ filler: String,
         regex: NSRegularExpression,
-        sentenceStartIsLineStart: Bool,
         to text: inout String,
         removed: inout [String],
         edits: inout [TranscriptEdit]
     ) {
         let source = text as NSString
         let range = NSRange(location: 0, length: source.length)
+        let matches = regex.matches(in: text, range: range)
+        guard !matches.isEmpty else { return }
         let context = FillerLiteralContext(text: text)
-        let acceptedFillerRanges = regex.matches(in: text, range: range).compactMap { match -> NSRange? in
+        let acceptedFillerRanges = matches.compactMap { match -> NSRange? in
             guard match.numberOfRanges > 1 else { return nil }
             let fillerRange = match.range(at: 1)
             guard fillerRange.location != NSNotFound else { return nil }
             guard context.isProtected(
                 fillerRange,
                 matchedText: source.substring(with: fillerRange),
-                sentenceStartIsLineStart: sentenceStartIsLineStart
+                sentenceStartIsLineStart: filler != "i mean"
             ) == false else {
                 return nil
             }
@@ -630,8 +622,19 @@ public struct RuleBasedCleanupEngine: CleanupEngine, Sendable {
         let characters = Array(text)
         var pieces: [String] = []
         var pieceStart = 0
+        var quotes = QuotedText(characters)
+        var groups: [Character] = []
 
-        for index in characters.indices where Self.clauseSeparators.contains(characters[index]) {
+        for index in characters.indices {
+            guard !quotes.contains(at: index) else { continue }
+            let character = characters[index]
+            switch character {
+            case "(": groups.append(")")
+            case "[": groups.append("]")
+            case "{": groups.append("}")
+            default: if character == groups.last { groups.removeLast() }
+            }
+            guard groups.isEmpty, Self.clauseSeparators.contains(character) else { continue }
             let next = index + 1
             guard next == characters.count || characters[next].isWhitespace else { continue }
             if characters[index] == ".", endsWithAbbreviation(characters, before: index) { continue }

@@ -3,10 +3,12 @@ import AVFoundation
 import CoreAudio
 import Foundation
 
-public enum MacAudioCaptureError: Error, LocalizedError {
+public enum MacAudioCaptureError: Error, LocalizedError, Equatable {
     case failedToCreateRecorder
     case failedToPrepareRecorder
     case failedToStartRecording
+    /// macOS has not turned the microphone on, and may still be trying.
+    case microphoneNotResponding
     case encodingFailure(details: String?)
     case microphoneStopped(deviceName: String?)
     case sessionNotFound
@@ -19,6 +21,8 @@ public enum MacAudioCaptureError: Error, LocalizedError {
             return "Failed to prepare audio recorder"
         case .failedToStartRecording:
             return "Failed to start audio recording"
+        case .microphoneNotResponding:
+            return "The microphone didn’t turn on. Wait a moment, then try again."
         case .encodingFailure(let details):
             if let details, !details.isEmpty {
                 return "Audio recording failed during encoding: \(details)"
@@ -41,16 +45,29 @@ protocol CaptureRecorder: AnyObject {
     var isRecording: Bool { get }
     var isMeteringEnabled: Bool { get set }
     func prepareToRecord() -> Bool
-    func record() -> Bool
+    /// Turns the microphone on and says whether it did. It waits for macOS to check permission,
+    /// which can take seconds, so it runs off the main thread. Nothing else may use the recorder
+    /// until it returns.
+    func startOperation() -> @Sendable () -> Bool
+    /// Called on the main thread once the microphone is on.
+    func started()
     func stop()
     func updateMeters()
     func averagePower(forChannel channelNumber: Int) -> Float
 }
 
-extension AVAudioRecorder: CaptureRecorder {}
+extension AVAudioRecorder: CaptureRecorder {
+    func startOperation() -> @Sendable () -> Bool {
+        // Handed over whole: the capture service leaves the recorder alone until this returns.
+        nonisolated(unsafe) let recorder = self
+        return { recorder.record() }
+    }
+
+    func started() {}
+}
 
 @MainActor
-public final class MacAudioCaptureService: NSObject, AudioCaptureService, @preconcurrency AVAudioRecorderDelegate {
+public final class MacAudioCaptureService: NSObject, AudioCaptureService, AVAudioRecorderDelegate {
     private var recorders: [SessionID: any CaptureRecorder] = [:]
     private var outputURLs: [SessionID: URL] = [:]
     private var recorderSessionIDs: [ObjectIdentifier: SessionID] = [:]
@@ -63,6 +80,19 @@ public final class MacAudioCaptureService: NSObject, AudioCaptureService, @preco
     private var stoppingSessionIDs: Set<SessionID> = []
     private var interruptions: [SessionID: CaptureInterruption] = [:]
     private var meteredSessionID: SessionID?
+    /// Where the microphone is turned on, one at a time.
+    private let openingQueue = DispatchQueue(label: "io.stenoapp.steno.microphone", qos: .userInteractive)
+    /// The microphone being turned on. It stays set when the wait is given up, until macOS answers.
+    private var opening: Opening?
+
+    private struct Opening {
+        let id = UUID()
+        let recorder: any CaptureRecorder
+        let url: URL
+        /// Nil once the wait was given up.
+        var waiter: CheckedContinuation<Bool?, Never>?
+        var limit: Task<Void, Never>?
+    }
 
     /// The folder recordings are written to.
     public let recordingDirectory: URL
@@ -70,6 +100,8 @@ public final class MacAudioCaptureService: NSObject, AudioCaptureService, @preco
     private let resolveInputDevice: @MainActor (String) -> AudioDeviceID?
     private let inputDeviceName: @MainActor (AudioDeviceID?) -> String?
     private let uptime: @MainActor () -> TimeInterval
+    /// Returns when a microphone that has not turned on is given up.
+    private let openingLimit: @Sendable () async throws -> Void
 
     /// The level of the recording in progress. It runs only while a capture
     /// is recording and reads 0 when none is.
@@ -118,7 +150,8 @@ public final class MacAudioCaptureService: NSObject, AudioCaptureService, @preco
         resolveInputDevice: @escaping @MainActor (String) -> AudioDeviceID? = { _ in nil },
         inputDeviceName: @escaping @MainActor (AudioDeviceID?) -> String?,
         uptime: @escaping @MainActor () -> TimeInterval,
-        inputLevelMeter: InputLevelMeter = InputLevelMeter()
+        inputLevelMeter: InputLevelMeter = InputLevelMeter(),
+        openingLimit: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(10)) }
     ) {
         self.recordingDirectory = recordingDirectory
         self.makeRecorder = makeRecorder
@@ -126,10 +159,13 @@ public final class MacAudioCaptureService: NSObject, AudioCaptureService, @preco
         self.inputDeviceName = inputDeviceName
         self.uptime = uptime
         self.inputLevelMeter = inputLevelMeter
+        self.openingLimit = openingLimit
         super.init()
     }
 
     public func beginCapture(sessionID: SessionID) async throws {
+        // Two recorders never open together, and one that is stuck is waited for only once.
+        guard opening == nil else { throw MacAudioCaptureError.microphoneNotResponding }
         let fileURL = tempAudioURL(for: sessionID)
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
@@ -157,14 +193,14 @@ public final class MacAudioCaptureService: NSObject, AudioCaptureService, @preco
 
         let recorder: any CaptureRecorder
         do {
-            recorder = try startRecorder(url: fileURL, settings: settings, deviceID: deviceID)
-        } catch where deviceID != nil {
+            recorder = try await startRecorder(url: fileURL, settings: settings, deviceID: deviceID)
+        } catch where deviceID != nil && opening == nil {
             // The chosen device could not record. The system input keeps the
             // dictation rather than losing it.
             try? FileManager.default.removeItem(at: fileURL)
             selection = .missing(id: selection.deviceID ?? "")
             deviceID = nil
-            recorder = try startRecorder(url: fileURL, settings: settings, deviceID: nil)
+            recorder = try await startRecorder(url: fileURL, settings: settings, deviceID: nil)
         }
 
         shouldCleanup = false
@@ -192,7 +228,7 @@ public final class MacAudioCaptureService: NSObject, AudioCaptureService, @preco
         url: URL,
         settings: [String: Any],
         deviceID: AudioDeviceID?
-    ) throws -> any CaptureRecorder {
+    ) async throws -> any CaptureRecorder {
         let recorder: any CaptureRecorder
         do {
             recorder = try makeRecorder(url, settings, deviceID)
@@ -210,11 +246,59 @@ public final class MacAudioCaptureService: NSObject, AudioCaptureService, @preco
             throw MacAudioCaptureError.failedToPrepareRecorder
         }
 
-        guard recorder.record() else {
+        guard let isOn = await turnOn(recorder, url: url) else {
+            throw MacAudioCaptureError.microphoneNotResponding
+        }
+        // A recorder that already stopped again recorded nothing.
+        guard isOn, recorder.isRecording else {
             recorder.stop()
             throw MacAudioCaptureError.failedToStartRecording
         }
         return recorder
+    }
+
+    /// Turns the microphone on without holding up the main thread. Nil means the wait was given
+    /// up; the recorder is then stopped and its file deleted when macOS does answer.
+    private func turnOn(_ recorder: any CaptureRecorder, url: URL) async -> Bool? {
+        let start = recorder.startOperation()
+        return await withCheckedContinuation { waiter in
+            var opening = Opening(recorder: recorder, url: url, waiter: waiter)
+            let id = opening.id
+            opening.limit = Task { [weak self, openingLimit] in
+                guard (try? await openingLimit()) != nil, let self, self.opening?.id == id else { return }
+                self.stopWaitingForMicrophone()
+            }
+            self.opening = opening
+            openingQueue.async {
+                let isOn = start()
+                DispatchQueue.main.async { self.openingFinished(isOn: isOn) }
+            }
+        }
+    }
+
+    private func openingFinished(isOn: Bool) {
+        guard let finished = opening else { return }
+        opening = nil
+        finished.limit?.cancel()
+        if isOn { finished.recorder.started() }
+        if let waiter = finished.waiter {
+            waiter.resume(returning: isOn)
+        } else {
+            finished.recorder.stop()
+            try? FileManager.default.removeItem(at: finished.url)
+        }
+    }
+
+    /// True until macOS answers, also after the wait was given up.
+    public var isTurningOnMicrophone: Bool { opening != nil }
+
+    /// Fails a start that is still waiting for the microphone, so quitting never waits for it.
+    /// New recordings are refused until macOS answers.
+    public func stopWaitingForMicrophone() {
+        guard let waiter = opening?.waiter else { return }
+        opening?.waiter = nil
+        opening?.limit?.cancel()
+        waiter.resume(returning: nil)
     }
 
     private func stopMetering(sessionID: SessionID) {
@@ -240,22 +324,25 @@ public final class MacAudioCaptureService: NSObject, AudioCaptureService, @preco
             stoppingSessionIDs.remove(sessionID)
         }
         do {
-            if let captureError = recorderErrors.removeValue(forKey: sessionID) {
-                throw captureError
-            }
             let recordedSamples: UInt64
             do {
                 recordedSamples = try await CanonicalWAVFrameStreamer.validateFinalizedCapture(
                     source: FileCanonicalWAVByteSource(url: fileURL)
                 )
             } catch {
+                if let captureError = recorderErrors[sessionID] { throw captureError }
                 if interruptions[sessionID] != nil {
                     throw MacAudioCaptureError.microphoneStopped(deviceName: deviceName)
                 }
                 throw MacAudioCaptureError.encodingFailure(details: error.localizedDescription)
             }
             if let captureError = recorderErrors[sessionID] {
-                throw captureError
+                guard recordedSamples > 0 else { throw captureError }
+                // The recorder failed partway. The words before that are in the file, so they are
+                // transcribed, with the warning a microphone that stopped gives.
+                if interruptions[sessionID] == nil {
+                    interruptions[sessionID] = CaptureInterruption(reason: .recorderStopped, deviceName: deviceName)
+                }
             }
             if interruptions[sessionID] == nil,
                let elapsedSeconds,
@@ -399,15 +486,33 @@ public final class MacAudioCaptureService: NSObject, AudioCaptureService, @preco
         )
     }
 
-    public func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
-        recorderDidFinish(recorder, successfully: flag)
+    public nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+        onMainThread(recorder) { $0.recorderDidFinish($1, successfully: flag) }
     }
 
-    public func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: (any Error)?) {
+    public nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: (any Error)?) {
+        let details = error?.localizedDescription
+        onMainThread(recorder) { $0.recorderEncodingFailed($1, details: details) }
+    }
+
+    /// The recorder reports on the main thread, or on another one when it was started there.
+    private nonisolated func onMainThread(
+        _ recorder: AVAudioRecorder,
+        _ body: @escaping @MainActor @Sendable (MacAudioCaptureService, AVAudioRecorder) -> Void
+    ) {
+        nonisolated(unsafe) let recorder = recorder
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { body(self, recorder) }
+        } else {
+            DispatchQueue.main.async { body(self, recorder) }
+        }
+    }
+
+    func recorderEncodingFailed(_ recorder: AnyObject, details: String?) {
         guard let sessionID = recorderSessionIDs[ObjectIdentifier(recorder)] else {
             return
         }
-        recorderErrors[sessionID] = .encodingFailure(details: error?.localizedDescription)
+        recorderErrors[sessionID] = .encodingFailure(details: details)
     }
 }
 #endif

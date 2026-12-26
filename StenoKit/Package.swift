@@ -31,8 +31,11 @@ let package = Package(
         ),
     ],
     targets: [
+        // Objective-C, because only it can catch the exceptions AVFAudio raises.
+        .target(name: "StenoAudioRestart"),
         .target(
             name: "StenoKit",
+            dependencies: ["StenoAudioRestart"],
             resources: [
                 .process("Resources")
             ]
@@ -55,7 +58,7 @@ let package = Package(
         ),
         .testTarget(
             name: "StenoKitTests",
-            dependencies: ["StenoKit", "StenoKitTestSupport"]
+            dependencies: ["StenoAudioRestart", "StenoKit", "StenoKitTestSupport"]
         ),
         .testTarget(
             name: "StenoBenchmarkCoreTests",

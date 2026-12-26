@@ -218,6 +218,9 @@ public struct LiveTranscriptionSnapshot: Sendable, Equatable {
     /// display window without ending the live runtime session.
     public let continuityEpoch: UInt64
     public let counters: LiveTranscriptionCounters
+    /// The words to show, from the first one spoken. The provisional text covers only the
+    /// decoder's current window.
+    public var words: LiveTranscriptWords
 
     public var provisionalText: String {
         stablePrefix + revisableTail
@@ -248,7 +251,8 @@ public struct LiveTranscriptionSnapshot: Sendable, Equatable {
         decodedAudioWatermark: UInt64? = nil,
         emittedAtMonotonicNanos: UInt64? = nil,
         continuityEpoch: UInt64 = 0,
-        counters: LiveTranscriptionCounters = LiveTranscriptionCounters()
+        counters: LiveTranscriptionCounters = LiveTranscriptionCounters(),
+        words: LiveTranscriptWords? = nil
     ) {
         self.session = session
         self.phase = phase
@@ -260,6 +264,7 @@ public struct LiveTranscriptionSnapshot: Sendable, Equatable {
         self.emittedAtMonotonicNanos = emittedAtMonotonicNanos
         self.continuityEpoch = continuityEpoch
         self.counters = counters
+        self.words = words ?? LiveTranscriptWords(recent: stablePrefix + revisableTail)
     }
 }
 

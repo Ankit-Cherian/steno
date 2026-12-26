@@ -14,8 +14,8 @@ import Foundation
 /// Term boundaries are lookarounds rather than `\b`, so terms such as `C++`, `C#`, `.NET` and
 /// `v1.2` match on their own but never inside a longer token.
 public struct LexiconMatcher: Sendable {
-    private struct Pattern: @unchecked Sendable {
-        var regex: NSRegularExpression
+    private struct Pattern: Sendable {
+        var phrase: PhraseMatchPlanner.Phrase
         var variant: String
         var preferred: String
         var rank: Int
@@ -38,9 +38,9 @@ public struct LexiconMatcher: Sendable {
                 if LexiconSafety.shouldSkipLiteralReplacement(entry: entry, variant: variant) {
                     continue
                 }
-                guard let regex = Self.regex(for: variant) else { continue }
+                guard let phrase = PhraseMatchPlanner.Phrase(variant) else { continue }
                 patterns.append(Pattern(
-                    regex: regex,
+                    phrase: phrase,
                     variant: variant,
                     preferred: preferred,
                     rank: rank,
@@ -48,9 +48,9 @@ public struct LexiconMatcher: Sendable {
                 ))
             }
 
-            if coversPreferredSpelling == false, let regex = Self.regex(for: preferred) {
+            if coversPreferredSpelling == false, let phrase = PhraseMatchPlanner.Phrase(preferred) {
                 patterns.append(Pattern(
-                    regex: regex,
+                    phrase: phrase,
                     variant: preferred,
                     preferred: preferred,
                     rank: rank,
@@ -67,11 +67,10 @@ public struct LexiconMatcher: Sendable {
         }
 
         let source = text as NSString
-        let fullRange = NSRange(location: 0, length: source.length)
         var planned: [PhraseMatchPlanner.Match<Pattern>] = []
         for pattern in patterns {
-            for match in pattern.regex.matches(in: text, range: fullRange) {
-                planned.append(PhraseMatchPlanner.Match(range: match.range, payload: pattern))
+            for range in pattern.phrase.ranges(in: text) {
+                planned.append(PhraseMatchPlanner.Match(range: range, payload: pattern))
             }
         }
 
@@ -121,18 +120,20 @@ public struct LexiconMatcher: Sendable {
     /// Usable entries sorted by precedence: app scope first, then the longest spoken form, then
     /// saved order.
     static func precedenceOrder(_ entries: [LexiconEntry]) -> [LexiconEntry] {
+        precedenceOrder(of: entries).map { entries[$0] }
+    }
+
+    /// The same order, as positions in `entries`.
+    static func precedenceOrder(of entries: [LexiconEntry]) -> [Int] {
         entries.enumerated()
             .filter { isUsable($0.element) }
+            .map { (offset: $0.offset, scope: scopeRank($0.element.scope), length: spokenLengthKey($0.element)) }
             .sorted { lhs, rhs in
-                let lhsScope = scopeRank(lhs.element.scope)
-                let rhsScope = scopeRank(rhs.element.scope)
-                if lhsScope != rhsScope { return lhsScope < rhsScope }
-                let lhsKey = spokenLengthKey(lhs.element)
-                let rhsKey = spokenLengthKey(rhs.element)
-                if lhsKey != rhsKey { return lhsKey > rhsKey }
+                if lhs.scope != rhs.scope { return lhs.scope < rhs.scope }
+                if lhs.length != rhs.length { return lhs.length > rhs.length }
                 return lhs.offset < rhs.offset
             }
-            .map(\.element)
+            .map(\.offset)
     }
 
     static func isUsable(_ entry: LexiconEntry) -> Bool {
@@ -190,9 +191,5 @@ public struct LexiconMatcher: Sendable {
 
     private static func spokenLengthKey(_ entry: LexiconEntry) -> Int {
         ([entry.term] + entry.aliases).map { normalizedSpokenForm($0).count }.max() ?? 0
-    }
-
-    private static func regex(for phrase: String) -> NSRegularExpression? {
-        PhraseMatchPlanner.regex(for: phrase)
     }
 }

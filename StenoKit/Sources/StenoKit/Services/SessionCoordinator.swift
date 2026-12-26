@@ -30,6 +30,9 @@ private enum LiveHypothesisAssemblyError: Error {
 /// longer provable. Invalid or oversized raw input remains a hard failure.
 struct LiveCumulativeHypothesisAssembler: Sendable {
     static let maximumUTF8Bytes = 16 * 1_024
+    /// Joined text starts over past this size, which keeps the cost of an update level through a
+    /// long dictation. `LiveTranscriptTrail` keeps the words on screen.
+    static let maximumJoinedUTF8Bytes = 2 * 1_024
     private static let minimumOverlapGraphemes = 24
     private static let minimumOverlapWords = 4
 
@@ -68,7 +71,7 @@ struct LiveCumulativeHypothesisAssembler: Sendable {
                 reason: .noProvableOverlap
             )
         }
-        guard candidate.utf8.count <= Self.maximumUTF8Bytes else {
+        guard candidate.utf8.count <= Self.maximumJoinedUTF8Bytes else {
             cumulativeText = rollingText
             return .replacementWindow(
                 text: rollingText,
@@ -194,7 +197,7 @@ public actor SessionCoordinator {
         }
     }
 
-    private struct CaptureStopReceipt: Sendable {
+    fileprivate struct CaptureStopReceipt: Sendable {
         var audioURL: URL
         var monotonicEndedAt: ContinuousClock.Instant
         var recordClockStopRequestedAt: ContinuousClock.Instant?
@@ -206,7 +209,7 @@ public actor SessionCoordinator {
         case failed(String)
     }
 
-    private actor CaptureStopGate {
+    fileprivate actor CaptureStopGate {
         private let captureService: any AudioCaptureService
         private let sessionID: SessionID
         private nonisolated let monotonicNow: @Sendable () -> ContinuousClock.Instant
@@ -339,7 +342,7 @@ public actor SessionCoordinator {
         var errorDescription: String? { message }
     }
 
-    private final class LiveAppendActivity: @unchecked Sendable {
+    fileprivate final class LiveAppendActivity: @unchecked Sendable {
         private let lock = NSLock()
         private var activeAppendCount = 0
 
@@ -366,7 +369,7 @@ public actor SessionCoordinator {
     }
     #endif
 
-    private struct LivePipeline: Sendable {
+    fileprivate struct LivePipeline: Sendable {
         struct PendingHypothesis: Sendable {
             var watermark: UInt64
         }
@@ -384,11 +387,12 @@ public actor SessionCoordinator {
         var hypothesisSchedulingEvaluationWatermark: UInt64 = 0
         var lastHypothesisWatermark: UInt64 = 0
         var hypothesisAssembler = LiveCumulativeHypothesisAssembler()
+        var trail = LiveTranscriptTrail()
         var failed = false
         var unavailableNotified = false
     }
 
-    private struct ActiveSession: Sendable {
+    fileprivate struct ActiveSession: Sendable {
         var appContext: AppContext
         var startedAt: Date
         var monotonicStartedAt: ContinuousClock.Instant
@@ -403,12 +407,14 @@ public actor SessionCoordinator {
         #endif
     }
 
-    private struct CapturedSession: Sendable {
+    fileprivate struct CapturedSession: Sendable {
         var active: ActiveSession
         var audioURL: URL
         var captureDurationMS: Int
         var captureInterruption: CaptureInterruption?
         var recordClockStopRequestedAt: ContinuousClock.Instant?
+        /// An earlier try failed while its text was being inserted.
+        var mayHaveInserted = false
     }
 
     private struct CleanupExecutionResult: Sendable {
@@ -448,6 +454,12 @@ public actor SessionCoordinator {
     private var cancelledEndingSessionIDs: Set<SessionID> = []
     private var completingSessionIDs: Set<SessionID> = []
     private var cancelledCompletingSessionIDs: Set<SessionID> = []
+    /// The completing recordings someone discarded, as opposed to those a runtime unload ended.
+    private var discardedCompletingSessionIDs: Set<SessionID> = []
+    /// Recordings whose transcription failed, until `takeKeptRecording` hands them over.
+    private var failedSessions: [SessionID: CapturedSession] = [:]
+    /// Dictations whose text may only be saved, because the Mac went to sleep.
+    private var withheldSessionIDs: Set<SessionID> = []
     private var isShutDown = false
     private var isShutdownComplete = false
     private var shutdownWaiters: [CheckedContinuation<Void, Never>] = []
@@ -842,6 +854,45 @@ public actor SessionCoordinator {
         return result
     }
 
+    /// Said instead of an insertion error when the Mac slept before the text could be inserted.
+    /// It says nothing about History, because the entry isn't written yet.
+    public static let sleptBeforeInserting = "Your Mac went to sleep, so the text wasn't inserted."
+
+    /// Undo restored a discarded recording. Its wait for the text begins now, not at the discard.
+    public func restoreDiscardedRecording(sessionID: SessionID) {
+        capturedSessions[sessionID]?.recordClockStopRequestedAt = ContinuousClock.now
+    }
+
+    /// Hands over a recording whose text was neither delivered nor saved. The caller owns its file from then on.
+    /// Nil when there is none.
+    public func takeKeptRecording(sessionID: SessionID) -> KeptRecording? {
+        failedSessions.removeValue(forKey: sessionID).map { KeptRecording(id: sessionID, captured: $0) }
+    }
+
+    /// Takes a kept recording back, to be completed like one that was just stopped. It need not
+    /// have been recorded by this coordinator: settings can have replaced the runtime since.
+    /// Returns false, and leaves the recording with the caller, when it can't be completed here.
+    public func resumeKeptRecording(_ kept: KeptRecording) -> Bool {
+        guard !isShutDown, kept.isAvailable, capturedSessions[kept.id] == nil else { return false }
+        var captured = kept.captured
+        // The live stream ended with the first try, and an unload may have revoked its permission
+        // to insert.
+        captured.active.livePipeline = nil
+        captured.active.commitAuthorization = InsertionCommitAuthorization()
+        captured.recordClockStopRequestedAt = ContinuousClock.now
+        commitAuthorizations[kept.id] = captured.active.commitAuthorization
+        capturedSessions[kept.id] = captured
+        return true
+    }
+
+    /// From now on this recording's text is only saved in History, as not inserted. An insertion
+    /// that has not reached its commit point is stopped; one that has keeps its real outcome.
+    public func withholdInsertion(sessionID: SessionID) {
+        guard capturedSessions[sessionID] != nil || completingSessionIDs.contains(sessionID) else { return }
+        withheldSessionIDs.insert(sessionID)
+        commitAuthorizations[sessionID]?.invalidate()
+    }
+
     /// Whether a recording whose capture has ended is still held, waiting to
     /// be completed or canceled.
     public func holdsCapturedRecording(sessionID: SessionID) -> Bool {
@@ -869,7 +920,7 @@ public actor SessionCoordinator {
         )
         let authorization = InsertionCommitAuthorization()
         let insertionService = self.insertionService
-        return await withTaskCancellationHandler {
+        var result = await withTaskCancellationHandler {
             await insertionService.insert(
                 text: text,
                 target: target,
@@ -883,6 +934,8 @@ public actor SessionCoordinator {
             // As for a dictation: a cancel before the commit point stops it.
             authorization.invalidate()
         }
+        result.landing = insertionGuard.landing(of: text)
+        return result
         #else
         return await insertionService.insert(text: text, target: target)
         #endif
@@ -907,15 +960,52 @@ public actor SessionCoordinator {
             throw SessionCoordinatorError.sessionNotFound
         }
 
-        let active = captured.active
         let audioURL = captured.audioURL
-        defer { try? FileManager.default.removeItem(at: audioURL) }
+        // Until its text is delivered or saved, the file is the only copy of what was said.
+        var keepsRecording = false
+        defer { if !keepsRecording { try? FileManager.default.removeItem(at: audioURL) } }
         completingSessionIDs.insert(sessionID)
         defer {
             completingSessionIDs.remove(sessionID)
             cancelledCompletingSessionIDs.remove(sessionID)
+            discardedCompletingSessionIDs.remove(sessionID)
+            withheldSessionIDs.remove(sessionID)
             commitAuthorizations.removeValue(forKey: sessionID)
         }
+        var progress = CompletionProgress.beforeInsertion
+        do {
+            return try await transcribeAndDeliver(
+                captured, sessionID: sessionID, languageHints: languageHints, copyReason: copyReason,
+                whenDelivered: whenDelivered, progress: &progress)
+        } catch {
+            if progress != .delivered, !Task.isCancelled, !isShutDown, !discardedCompletingSessionIDs.contains(sessionID) {
+                var failed = captured
+                if progress == .insertionStarted { failed.mayHaveInserted = true }
+                failedSessions[sessionID] = failed
+                keepsRecording = true
+            }
+            throw error
+        }
+    }
+
+    /// How far a completion got, which decides what may be done with its recording if it fails.
+    private enum CompletionProgress {
+        case beforeInsertion
+        /// Text may have reached an app, so another try must not insert it again.
+        case insertionStarted
+        /// The text is in an app, on the clipboard or in History.
+        case delivered
+    }
+
+    private func transcribeAndDeliver(
+        _ captured: CapturedSession,
+        sessionID: SessionID,
+        languageHints: [String],
+        copyReason: InsertionCopyReason?,
+        whenDelivered: (@Sendable (InsertResult) -> Void)?,
+        progress: inout CompletionProgress
+    ) async throws -> InsertResult {
+        let active = captured.active
         // The session is no longer registered, so cancel(sessionID:) cannot
         // reach its live stream. Until the engine owns finalization, any throw
         // must release that stream here, or the engine refuses every later
@@ -1037,13 +1127,24 @@ public actor SessionCoordinator {
         try checkCompletionOwnership(sessionID: sessionID)
         let insertionCommitAuthorization = active.commitAuthorization
         let insertionService = self.insertionService
+        progress = .insertionStarted
         let insertionStartedAt = ContinuousClock.now
+        let startedPrivate = active.insertionGuard?.startFieldIsSecure == true
+        let withheldResult = InsertResult(
+            status: .failed,
+            method: .none,
+            insertedText: cleanedTranscript.text,
+            errorMessage: Self.sleptBeforeInserting,
+            copyIsConcealed: startedPrivate ? true : nil
+        )
+        let isWithheld = withheldSessionIDs.contains(sessionID)
         var insertResult = await withTaskCancellationHandler {
+            if isWithheld { return withheldResult }
             if let copyReason {
                 return await insertionService.copyWithoutInserting(
                     text: cleanedTranscript.text,
                     reason: copyReason,
-                    concealed: active.insertionGuard?.startFieldIsSecure == true,
+                    concealed: startedPrivate,
                     commitAuthorization: insertionCommitAuthorization
                 )
             }
@@ -1064,17 +1165,30 @@ public actor SessionCoordinator {
             insertionCommitAuthorization.invalidate()
         }
         #else
+        progress = .insertionStarted
         let insertionStartedAt = ContinuousClock.now
         var insertResult = await insertionService.insert(
             text: cleanedTranscript.text,
             target: active.appContext
         )
         #endif
+        #if os(macOS)
+        insertResult.landing = active.editorTarget?.landing(of: insertionPayload)
+            ?? active.insertionGuard?.landing(of: insertionPayload)
+        if withheldSessionIDs.contains(sessionID), insertResult.delivery == .failed {
+            // Stopped before it wrote anything. A field found private on the way stays private.
+            let concealed = insertResult.copyIsConcealed
+            insertResult = withheldResult
+            insertResult.copyIsConcealed = concealed ?? withheldResult.copyIsConcealed
+        }
+        #endif
         let insertionFinishedAt = ContinuousClock.now
         stepObserver(.inserted)
         let insertionMS = Self.durationMilliseconds(from: insertionStartedAt, to: insertionFinishedAt)
         let insertionCommitted = insertResult.status == .inserted || insertResult.status == .copiedOnly
-        if !insertionCommitted {
+        if insertionCommitted {
+            progress = .delivered
+        } else {
             try checkCompletionOwnership(sessionID: sessionID)
         }
         insertResult.cleanupOutcome = cleanupResult.outcome
@@ -1122,6 +1236,7 @@ public actor SessionCoordinator {
         )
         do {
             try await historyStore.append(entry: entry)
+            progress = .delivered
         } catch {
             // Delivery already happened (or was attempted) exactly once. A
             // History write failure is reported alongside that outcome and
@@ -1130,7 +1245,9 @@ public actor SessionCoordinator {
             insertResult.historyWarning = error.localizedDescription
         }
         stepObserver(.historySaved)
-        if !insertionCommitted {
+        // Canceled and in neither an app nor History, it never happened. Once History has it, the
+        // ledger counts it too, so the two agree.
+        if !insertionCommitted, insertResult.historyWarning != nil {
             try checkCompletionOwnership(sessionID: sessionID)
         }
 
@@ -1148,6 +1265,9 @@ public actor SessionCoordinator {
                 insertResult.usageAnalyticsWarning = "This session’s exact usage details couldn’t be saved. Insights may show an estimate."
             }
             stepObserver(.usageRecorded)
+        }
+        if !insertionCommitted {
+            try checkCompletionOwnership(sessionID: sessionID)
         }
 
         return insertResult
@@ -1436,6 +1556,7 @@ public actor SessionCoordinator {
             }
             let reduction = candidateReducer.reduce(event)
             if reduction.outcome == .accepted {
+                current.trail.update(window: received.fullHypothesisText, watermark: received.decodedAudioWatermark)
                 current.reducer = candidateReducer
                 current.hypothesisAssembler = candidateAssembler
             } else if !replacesContinuityWindow {
@@ -1447,7 +1568,9 @@ public actor SessionCoordinator {
             activeSessions[sessionID]?.livePipeline = current
             if reduction.outcome == .accepted,
                !captureStopWasRequested(sessionID: sessionID) {
-                await liveSnapshotHandler(reduction.snapshot)
+                var shown = reduction.snapshot
+                shown.words = current.trail.words
+                await liveSnapshotHandler(shown)
             }
             // A queued preview is launched only by the pump, between its own
             // appends. Launching it here could reach the runtime while an
@@ -1972,6 +2095,9 @@ public actor SessionCoordinator {
         }
         if completingSessionIDs.contains(sessionID) {
             cancelledCompletingSessionIDs.insert(sessionID)
+            discardedCompletingSessionIDs.insert(sessionID)
+        } else {
+            withheldSessionIDs.remove(sessionID)
         }
         commitAuthorizations.removeValue(forKey: sessionID)
         if let captureStopGate {
@@ -2023,7 +2149,14 @@ public actor SessionCoordinator {
         runtimeLifecycleGeneration &+= 1
         await beginRuntimeTransition()
         await cancelAllSessions()
+        for failed in failedSessions.values {
+            try? FileManager.default.removeItem(at: failed.audioURL)
+        }
+        failedSessions.removeAll()
         await transcriptionEngine.shutdown()
+        #if os(macOS)
+        await insertionService.finishPendingClipboardRestore()
+        #endif
         endRuntimeTransition()
         isShutdownComplete = true
         let waiters = shutdownWaiters
@@ -2038,6 +2171,7 @@ public actor SessionCoordinator {
             authorization.invalidate()
         }
         commitAuthorizations.removeAll()
+        withheldSessionIDs.formIntersection(completingSessionIDs)
         let active = Array(activeSessions)
         activeSessions.removeAll()
         let captured = Array(capturedSessions)
@@ -2215,5 +2349,40 @@ public actor SessionCoordinator {
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"\s+([,.!?])"#, with: "$1", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// A finished recording Steno couldn't turn into text, with what it needs to try again. Its file
+/// belongs to whoever holds this, and is deleted by `discard`.
+public struct KeptRecording: Sendable, Identifiable {
+    public let id: SessionID
+    fileprivate let captured: SessionCoordinator.CapturedSession
+
+    fileprivate init(id: SessionID, captured: SessionCoordinator.CapturedSession) {
+        self.id = id
+        self.captured = captured
+    }
+
+    public var startedAt: Date { captured.active.startedAt }
+    public var durationMS: Int { captured.captureDurationMS }
+    /// The app the recording was meant for.
+    public var appContext: AppContext { captured.active.appContext }
+    /// It failed while its text was being inserted, so another try must not insert it.
+    public var mayHaveInserted: Bool { captured.mayHaveInserted }
+    public var isAvailable: Bool { FileManager.default.fileExists(atPath: captured.audioURL.path) }
+
+    public func discard() {
+        try? FileManager.default.removeItem(at: captured.audioURL)
+    }
+
+    /// The same recording with its file moved into `directory`, readable only by its owner.
+    public func moved(into directory: URL) throws -> KeptRecording {
+        let destination = directory.appendingPathComponent(captured.audioURL.lastPathComponent)
+        guard destination.standardizedFileURL != captured.audioURL.standardizedFileURL else { return self }
+        try FileManager.default.moveItem(at: captured.audioURL, to: destination)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+        var moved = captured
+        moved.audioURL = destination
+        return KeptRecording(id: id, captured: moved)
     }
 }

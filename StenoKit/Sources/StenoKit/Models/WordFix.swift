@@ -36,6 +36,21 @@ public struct WordFix: Sendable, Codable, Equatable {
         self.location = location
     }
 
+    /// A saved offset is trustworthy only if the complete replacement is still there.
+    /// Older fixes without an offset can be undone only for a unique match.
+    public func replacementRange(in text: String) -> Range<String.Index>? {
+        guard let location else {
+            let matches = WordFixLocator.ranges(of: replacement, in: text)
+            return matches.count == 1 ? matches[0] : nil
+        }
+        let length = replacement.utf16.count
+        guard location >= 0, location <= text.utf16.count - length,
+              let range = Range(NSRange(location: location, length: length), in: text),
+              text[range] == replacement, WordFixLocator.isWholeWord(range, in: text)
+        else { return nil }
+        return range
+    }
+
     enum CodingKeys: String, CodingKey {
         case original, replacement, occurrence, appliesToFuture, date, location
     }
@@ -126,28 +141,31 @@ public enum WordFixLocator {
     /// spaces have no visible edge between words, so there any match counts: the word is the
     /// one the person picked.
     public static func ranges(of word: String, in text: String) -> [Range<String.Index>] {
-        guard let first = word.first, let last = word.last else { return [] }
+        guard !word.isEmpty else { return [] }
         var ranges: [Range<String.Index>] = []
         var searchStart = text.startIndex
         while let range = text.range(of: word, options: .literal, range: searchStart..<text.endIndex) {
-            let beforeIndex = range.lowerBound == text.startIndex ? nil : text.index(before: range.lowerBound)
-            let before = beforeIndex.map { text[$0] }
-            let beforeFar = beforeIndex.flatMap { $0 == text.startIndex ? nil : text[text.index(before: $0)] }
-            let after = range.upperBound == text.endIndex ? nil : text[range.upperBound]
-            let afterFar = after == nil ? nil : text.index(after: range.upperBound) == text.endIndex
-                ? nil : text[text.index(after: range.upperBound)]
-            let startsWord = before.map {
-                !isWordCharacter(first) || !joinsWord($0, farSide: beforeFar) || isUnspaced(first) || isUnspaced($0)
-            } ?? true
-            let endsWord = after.map {
-                !isWordCharacter(last) || !joinsWord($0, farSide: afterFar) || isUnspaced(last) || isUnspaced($0)
-            } ?? true
-            if startsWord, endsWord {
-                ranges.append(range)
-            }
+            if isWholeWord(range, in: text) { ranges.append(range) }
             searchStart = text.index(after: range.lowerBound)
         }
         return ranges
+    }
+
+    fileprivate static func isWholeWord(_ range: Range<String.Index>, in text: String) -> Bool {
+        guard let first = text[range].first, let last = text[range].last else { return false }
+        let beforeIndex = range.lowerBound == text.startIndex ? nil : text.index(before: range.lowerBound)
+        let before = beforeIndex.map { text[$0] }
+        let beforeFar = beforeIndex.flatMap { $0 == text.startIndex ? nil : text[text.index(before: $0)] }
+        let after = range.upperBound == text.endIndex ? nil : text[range.upperBound]
+        let afterFar = after == nil ? nil : text.index(after: range.upperBound) == text.endIndex
+            ? nil : text[text.index(after: range.upperBound)]
+        let startsWord = before.map {
+            !isWordCharacter(first) || !joinsWord($0, farSide: beforeFar) || isUnspaced(first) || isUnspaced($0)
+        } ?? true
+        let endsWord = after.map {
+            !isWordCharacter(last) || !joinsWord($0, farSide: afterFar) || isUnspaced(last) || isUnspaced($0)
+        } ?? true
+        return startsWord && endsWord
     }
 
     /// The occurrence number of the match of `word` that starts at `range`, or nil when `range`
@@ -294,22 +312,8 @@ extension TranscriptEntry {
         guard var remaining = fixes, let last = remaining.popLast() else {
             throw WordFixError.nothingToUndo
         }
-        let range: Range<String.Index>
-        if let location = last.location {
-            let utf16 = cleanText.utf16
-            let end = location + last.replacement.utf16.count
-            guard location >= 0, end <= utf16.count,
-                  let start = utf16.index(utf16.startIndex, offsetBy: location).samePosition(in: cleanText),
-                  let stop = utf16.index(utf16.startIndex, offsetBy: end).samePosition(in: cleanText),
-                  cleanText[start..<stop] == last.replacement
-            else {
-                throw WordFixError.fixNoLongerApplies
-            }
-            range = start..<stop
-        } else {
-            let matches = WordFixLocator.ranges(of: last.replacement, in: cleanText)
-            guard matches.count == 1 else { throw WordFixError.fixNoLongerApplies }
-            range = matches[0]
+        guard let range = last.replacementRange(in: cleanText) else {
+            throw WordFixError.fixNoLongerApplies
         }
 
         var undone = self

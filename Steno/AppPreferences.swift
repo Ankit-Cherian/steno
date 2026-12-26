@@ -7,6 +7,9 @@ struct AppPreferences: Codable, Sendable, Equatable {
         var accent: StenoAccentStyle
         var recordHeroStyle: StenoRecordHeroStyle
         var atmosphereIntensity: Int
+        /// The color Steno draws in. Since 1.2; a file without it starts on forest, whatever its
+        /// `accent` was. The accent itself is kept for older versions, which still read it.
+        var color: StenoColor
         /// Since 1.1. Absent means numbered lines, the default.
         var showsLineNumbers: Bool?
 
@@ -16,17 +19,19 @@ struct AppPreferences: Codable, Sendable, Equatable {
             set { showsLineNumbers = newValue }
         }
 
-        /// Defaults for new preferences only (since 1.1: follow the system, cobalt accent).
+        /// Defaults for new preferences only (since 1.1: follow the system).
         /// Saved files decode through `init(from:)`, which keeps the 1.0 fallbacks.
         init(
             mode: StenoAppearanceMode = .system,
             accent: StenoAccentStyle = .dodger,
+            color: StenoColor = .forest,
             recordHeroStyle: StenoRecordHeroStyle = .pill,
             atmosphereIntensity: Int = 100,
             showsLineNumbers: Bool? = nil
         ) {
             self.mode = mode
             self.accent = accent
+            self.color = color
             self.recordHeroStyle = recordHeroStyle
             self.atmosphereIntensity = atmosphereIntensity
             self.showsLineNumbers = showsLineNumbers
@@ -39,6 +44,7 @@ struct AppPreferences: Codable, Sendable, Equatable {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             mode = try container.decodeLenientlyIfPresent(StenoAppearanceMode.self, forKey: .mode, fallback: .dark) ?? .dark
             accent = try container.decodeLenientlyIfPresent(StenoAccentStyle.self, forKey: .accent, fallback: .citron) ?? .dodger
+            color = try container.decodeLenientlyIfPresent(StenoColor.self, forKey: .color, fallback: .forest) ?? .forest
             recordHeroStyle = try container.decodeLenientlyIfPresent(
                 StenoRecordHeroStyle.self,
                 forKey: .recordHeroStyle,
@@ -95,15 +101,64 @@ struct AppPreferences: Codable, Sendable, Equatable {
         /// The Paste Last Dictation shortcut as `GlobalShortcut` text. Nil
         /// means unassigned, the default.
         var pasteLastShortcut: String?
+        /// Captions of the live words at the bottom of the screen. Nil means off.
+        var captions: Bool?
+        /// Where the overlay was dragged to, by display. Changed by moving it, not in Settings. Nil
+        /// means the top center everywhere.
+        var overlayPlaces: [String: OverlayPlace]?
+        /// How large the overlay was made, in the same way. Nil means its usual size.
+        var overlaySize: OverlaySize?
+        /// The display the overlay was dragged over to, by its own identifier. Nil means it goes
+        /// where the front app is.
+        var overlayDisplay: String?
 
         init(
             inputDeviceID: String? = nil,
             afterInserting: String? = nil,
-            pasteLastShortcut: String? = nil
+            pasteLastShortcut: String? = nil,
+            captions: Bool? = nil,
+            overlayPlaces: [String: OverlayPlace]? = nil,
+            overlaySize: OverlaySize? = nil,
+            overlayDisplay: String? = nil
         ) {
             self.inputDeviceID = inputDeviceID
             self.afterInserting = afterInserting
             self.pasteLastShortcut = pasteLastShortcut
+            self.captions = captions
+            self.overlayPlaces = overlayPlaces
+            self.overlaySize = overlaySize
+            self.overlayDisplay = overlayDisplay
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            inputDeviceID = try container.decodeIfPresent(String.self, forKey: .inputDeviceID)
+            afterInserting = try container.decodeIfPresent(String.self, forKey: .afterInserting)
+            pasteLastShortcut = try container.decodeIfPresent(String.self, forKey: .pasteLastShortcut)
+            captions = try container.decodeIfPresent(Bool.self, forKey: .captions)
+            // A place that can't be read is dropped rather than resetting this section.
+            let places = (try? container.decodeIfPresent(LossyDictionary<OverlayPlace>.self, forKey: .overlayPlaces)) ?? nil
+            overlayPlaces = places.flatMap { $0.values.isEmpty ? nil : $0.values }
+            overlaySize = (try? container.decodeIfPresent(OverlaySize.self, forKey: .overlaySize)) ?? nil
+            overlayDisplay = (try? container.decodeIfPresent(String.self, forKey: .overlayDisplay)) ?? nil
+        }
+
+        /// What moving and pulling the overlay changed. Nil means nothing.
+        var overlayArrangement: OverlayArrangement? {
+            get {
+                overlayPlaces == nil && overlaySize == nil && overlayDisplay == nil ? nil
+                    : OverlayArrangement(places: overlayPlaces ?? [:], size: overlaySize ?? OverlaySize(), display: overlayDisplay)
+            }
+            set {
+                overlayPlaces = newValue.flatMap { $0.places.isEmpty ? nil : $0.places }
+                overlaySize = newValue.flatMap { $0.size == OverlaySize() ? nil : $0.size }
+                overlayDisplay = newValue?.display
+            }
+        }
+
+        var showsCaptions: Bool {
+            get { captions ?? false }
+            set { captions = newValue ? true : nil }
         }
 
         var successNoticeStyle: SuccessNoticeStyle {

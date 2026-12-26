@@ -41,12 +41,11 @@ final class InsertionTrace: Sendable {
 
     private func line(for result: InsertResult, hasTarget: Bool) -> String {
         let total = Self.milliseconds(from: startedAt, to: .now)
-        let outcome: String
-        switch result.status {
-        case .inserted: outcome = "inserted"
-        case .copiedOnly: outcome = result.pasteAttempted == true ? "pasted" : "copied"
-        case .failed: outcome = "failed"
-        case .noSpeech: outcome = "no speech"
+        let outcome: String = switch result.delivery {
+        case .pasteSent: "paste sent"
+        case .notPasted: "not pasted"
+        case .noSpeech: "no speech"
+        case .inserted, .sent, .copied, .unconfirmed, .failed: result.delivery.rawValue
         }
         let cause = result.copyReason.map { " (\($0.rawValue))" } ?? ""
         let recorded = steps.withLock { $0 }

@@ -17,28 +17,71 @@ enum PhraseMatchPlanner {
     private static let wordCharacter = "[[\\p{L}\\p{N}_]--\(unspaced)]"
     private static let tokenJoiner = #"[.@/]"#
 
-    /// A case-insensitive pattern for `phrase` with lookaround boundaries rather than `\b`, so
+    /// A phrase to look for, whatever its case, with boundaries of its own rather than `\b`, so
     /// phrases such as `C++`, `C#`, `.NET`, `v1.2` or `;sig` match on their own but never inside a
     /// longer token, an email address or a path. Whitespace inside the phrase matches any run of
-    /// whitespace. Returns nil for a blank phrase.
+    /// whitespace.
     ///
     /// Chinese, Japanese, Thai and the other scripts written without spaces have no visible edge
     /// between words, so a phrase that starts or ends in one of them matches next to any letter
     /// on that side, as Fix a Word finds the word. It never ends before a combining mark, which
     /// belongs to the letter before it.
-    static func regex(for phrase: String) -> NSRegularExpression? {
-        let parts = phrase.split(whereSeparator: \.isWhitespace).map {
-            NSRegularExpression.escapedPattern(for: String($0))
+    ///
+    /// The boundaries are patterns shared by every phrase. Built into each one, they took most of
+    /// the time a long list of corrections added to a dictation.
+    struct Phrase: Sendable {
+        private let words: NSRegularExpression
+        private let start: NSRegularExpression
+        private let end: NSRegularExpression
+
+        /// Nil for a blank phrase.
+        init?(_ phrase: String) {
+            let parts = phrase.split(whereSeparator: \.isWhitespace).map {
+                NSRegularExpression.escapedPattern(for: String($0))
+            }
+            guard parts.isEmpty == false, let first = phrase.first(where: { !$0.isWhitespace }),
+                  let last = phrase.last(where: { !$0.isWhitespace }),
+                  let words = try? NSRegularExpression(pattern: parts.joined(separator: #"\s+"#), options: [.caseInsensitive])
+            else { return nil }
+            self.words = words
+            start = WordFixLocator.isUnspaced(first) ? PhraseMatchPlanner.unspacedStart : PhraseMatchPlanner.start
+            end = WordFixLocator.isUnspaced(last) ? PhraseMatchPlanner.unspacedEnd : PhraseMatchPlanner.end
         }
-        guard parts.isEmpty == false, let first = phrase.first(where: { !$0.isWhitespace }),
-              let last = phrase.last(where: { !$0.isWhitespace }) else { return nil }
-        let body = parts.joined(separator: #"\s+"#)
-        let start = WordFixLocator.isUnspaced(first) ? "" : "(?<!\(wordCharacter))"
-        let end = WordFixLocator.isUnspaced(last) ? #"(?!\p{M})"# : "(?!\(wordCharacter))"
-        let pattern = start + "(?<![\\p{L}\\p{N}]\(tokenJoiner))"
-            + body
-            + end + "(?!\(tokenJoiner)[\\p{L}\\p{N}])"
-        return try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+
+        /// Where the phrase stands on its own in `text`, in order and never overlapping.
+        func ranges(in text: String) -> [NSRange] {
+            let source = text as NSString
+            var found: [NSRange] = []
+            var from = 0
+            while from < source.length,
+                  let match = words.firstMatch(in: text, range: NSRange(location: from, length: source.length - from))?.range {
+                if holds(start, at: match.location, in: text), holds(end, at: NSMaxRange(match), in: text) {
+                    found.append(match)
+                    from = NSMaxRange(match)
+                } else {
+                    // The next match can begin inside this one.
+                    from = match.location + (UTF16.isLeadSurrogate(source.character(at: match.location)) ? 2 : 1)
+                }
+            }
+            return found
+        }
+
+        private func holds(_ boundary: NSRegularExpression, at location: Int, in text: String) -> Bool {
+            boundary.firstMatch(in: text, options: [.anchored, .withTransparentBounds, .withoutAnchoringBounds],
+                                range: NSRange(location: location, length: 0)) != nil
+        }
+    }
+
+    private static let start = boundary("(?<!\(wordCharacter))" + joinedBefore)
+    private static let unspacedStart = boundary(joinedBefore)
+    private static let end = boundary("(?!\(wordCharacter))" + joinedAfter)
+    private static let unspacedEnd = boundary(#"(?!\p{M})"# + joinedAfter)
+    private static let joinedBefore = "(?<![\\p{L}\\p{N}]\(tokenJoiner))"
+    private static let joinedAfter = "(?!\(tokenJoiner)[\\p{L}\\p{N}])"
+
+    private static func boundary(_ pattern: String) -> NSRegularExpression {
+        // A fixed pattern, so it either always compiles or never does.
+        try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
     }
 
     /// Keeps a set of non-overlapping matches: the longer match wins, then the one that starts

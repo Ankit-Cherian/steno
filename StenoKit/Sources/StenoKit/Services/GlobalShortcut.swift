@@ -104,6 +104,18 @@ public struct GlobalShortcut: Sendable, Hashable {
         return chords
     }()
 
+    /// The key that types this shortcut's letter on a layout, so ⌃⌥V is the V key on Dvorak too.
+    /// `character` gives what a key types there, with Command when `withCommand` is true: some
+    /// layouts change while Command is down. The saved key stands for a key that is no letter and
+    /// for a layout without that letter.
+    func keyCode(character: (_ keyCode: UInt16, _ withCommand: Bool) -> String?) -> UInt16 {
+        guard let letter else { return keyCode }
+        let withCommand = modifiers.contains(.command)
+        func types(_ code: UInt16) -> Bool { character(code, withCommand)?.lowercased() == String(letter) }
+        if types(keyCode) { return keyCode }
+        return (UInt16(0)..<128).first(where: types) ?? keyCode
+    }
+
     /// The lowercase letter this shortcut's key types on an ANSI layout, or nil for any other key.
     public var letter: Character? {
         Self.letterKeys[keyCode]?.lowercased().first
@@ -154,6 +166,8 @@ public struct GlobalShortcutFilter: Sendable, Equatable {
     public var shortcut: GlobalShortcut? {
         didSet { if shortcut != oldValue { heldKeyCode = nil } }
     }
+    /// The key the shortcut is on with the current keyboard layout, or nil for its own key.
+    public var layoutKeyCode: UInt16?
     private var heldKeyCode: UInt16?
 
     public init(shortcut: GlobalShortcut?) {
@@ -170,7 +184,7 @@ public struct GlobalShortcutFilter: Sendable, Equatable {
             if isRepeat, heldKeyCode == keyCode {
                 return Decision(swallow: true, fire: false)
             }
-            guard shortcut.keyCode == keyCode, shortcut.modifiers == modifiers else {
+            guard (layoutKeyCode ?? shortcut.keyCode) == keyCode, shortcut.modifiers == modifiers else {
                 return .pass
             }
             if isRepeat {

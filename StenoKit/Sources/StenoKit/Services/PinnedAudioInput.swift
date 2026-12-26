@@ -3,6 +3,7 @@ import Accelerate
 import AVFoundation
 import CoreAudio
 import Foundation
+import StenoAudioRestart
 
 enum PinnedAudioInputError: Error {
     case inputUnavailable
@@ -10,46 +11,135 @@ enum PinnedAudioInputError: Error {
     case noInputFormat
 }
 
+/// The audio engine calls `PinnedAudioInput` makes, so a test can change the hardware under it.
+@MainActor
+protocol AudioInputEngine: AnyObject {
+    var isRunning: Bool { get }
+    /// Records from this device instead of the system input.
+    func select(_ deviceID: AudioDeviceID) throws
+    var inputFormat: AVAudioFormat { get }
+    func installTap(format: AVAudioFormat, block: @escaping AVAudioNodeTapBlock)
+    func removeTap()
+    /// Turns the microphone on. It waits for macOS, so it may run on any thread; the engine is
+    /// left alone until it returns.
+    func startOperation() -> @Sendable () throws -> Void
+    func stop()
+    /// Starts again after the hardware changed: the same device, in whatever format it has now.
+    /// Any failure is thrown, including those the audio system reports as an exception.
+    func restart(_ deviceID: AudioDeviceID?, block: @escaping AVAudioNodeTapBlock) throws
+    /// Called after the audio hardware changed, which stops the engine.
+    var onConfigurationChange: (@MainActor () -> Void)? { get set }
+}
+
+@MainActor
+private final class SystemAudioInputEngine: AudioInputEngine {
+    private static let bufferSize: AVAudioFrameCount = 1_024
+    private var engine = AVAudioEngine()
+    private var observer: NSObjectProtocol?
+
+    var isRunning: Bool { engine.isRunning }
+    var inputFormat: AVAudioFormat { engine.inputNode.outputFormat(forBus: 0) }
+
+    var onConfigurationChange: (@MainActor () -> Void)? {
+        didSet { observeEngine() }
+    }
+
+    /// The notification comes from inside the engine, which must not be released or replaced until
+    /// that call has returned, so the change is handled on the main queue's next turn.
+    private func observeEngine() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        guard onConfigurationChange != nil else { return }
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in
+            DispatchQueue.main.async { self?.onConfigurationChange?() }
+        }
+    }
+
+    func select(_ deviceID: AudioDeviceID) throws {
+        guard let unit = engine.inputNode.audioUnit else {
+            throw PinnedAudioInputError.inputUnavailable
+        }
+        var device = deviceID
+        let status = AudioUnitSetProperty(
+            unit,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &device,
+            UInt32(MemoryLayout<AudioDeviceID>.size)
+        )
+        guard status == noErr else { throw PinnedAudioInputError.deviceUnavailable }
+    }
+
+    func installTap(format: AVAudioFormat, block: @escaping AVAudioNodeTapBlock) {
+        engine.inputNode.installTap(onBus: 0, bufferSize: Self.bufferSize, format: format, block: block)
+        engine.prepare()
+    }
+
+    func removeTap() { engine.inputNode.removeTap(onBus: 0) }
+    func startOperation() -> @Sendable () throws -> Void {
+        let engine = engine
+        return { try engine.start() }
+    }
+    func stop() { engine.stop() }
+
+    /// A new engine, because the old one can go on reporting the format from before the change.
+    func restart(_ deviceID: AudioDeviceID?, block: @escaping AVAudioNodeTapBlock) throws {
+        var error: NSError?
+        guard let restarted = StenoStartInputEngine(
+            deviceID ?? AudioDeviceID(kAudioObjectUnknown), Self.bufferSize, block, &error
+        ) else { throw error ?? PinnedAudioInputError.inputUnavailable }
+        engine = restarted
+        observeEngine()
+    }
+}
+
 /// An audio engine input that records from one device, or from the system
 /// input when no device is given. Unlike `AVAudioRecorder`, which always
 /// records from the system input, it can follow a microphone chosen in Steno
 /// without changing the system setting.
 ///
-/// The input reports when it ends by itself: the device was disconnected or
-/// its configuration changed, which stops the engine.
+/// Any change to the audio hardware, such as headphones connecting, stops the
+/// engine. While the device is still there the input starts again and goes on.
+/// It reports that it ended by itself only when the device is gone or the
+/// engine can't be started again.
 @MainActor
 final class PinnedAudioInput {
-    private let engine = AVAudioEngine()
+    /// A device that changes more often than this within `restartWindow` ends the input instead of
+    /// restarting it forever. Changes spread over a long recording don't add up.
+    static let maximumRestarts = 8
+    static let restartWindow: Duration = .seconds(10)
+
+    private let engine: any AudioInputEngine
+    private let isAlive: @MainActor (AudioDeviceID) -> Bool
     private let deviceID: AudioDeviceID?
+    private var tap: AVAudioNodeTapBlock?
+    private let now: @MainActor () -> ContinuousClock.Instant
+    private var recentRestarts: [ContinuousClock.Instant] = []
     private var hasTap = false
-    private var configurationObserver: NSObjectProtocol?
     private var aliveListener: AudioObjectPropertyListenerBlock?
     private(set) var isRunning = false
 
     var onEndedByItself: (@MainActor () -> Void)?
 
-    init(deviceID: AudioDeviceID?) {
+    init(
+        deviceID: AudioDeviceID?,
+        engine: (any AudioInputEngine)? = nil,
+        isAlive: @escaping @MainActor (AudioDeviceID) -> Bool = { AudioInputDevices.isAlive($0) },
+        now: @escaping @MainActor () -> ContinuousClock.Instant = { .now }
+    ) {
         self.deviceID = deviceID
+        self.engine = engine ?? SystemAudioInputEngine()
+        self.isAlive = isAlive
+        self.now = now
     }
 
     /// Selects the device and returns the format its taps deliver.
     func prepareFormat() throws -> AVAudioFormat {
-        if let deviceID {
-            guard let unit = engine.inputNode.audioUnit else {
-                throw PinnedAudioInputError.inputUnavailable
-            }
-            var device = deviceID
-            let status = AudioUnitSetProperty(
-                unit,
-                kAudioOutputUnitProperty_CurrentDevice,
-                kAudioUnitScope_Global,
-                0,
-                &device,
-                UInt32(MemoryLayout<AudioDeviceID>.size)
-            )
-            guard status == noErr else { throw PinnedAudioInputError.deviceUnavailable }
-        }
-        let format = engine.inputNode.outputFormat(forBus: 0)
+        if let deviceID { try engine.select(deviceID) }
+        let format = engine.inputFormat
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw PinnedAudioInputError.noInputFormat
         }
@@ -59,25 +149,57 @@ final class PinnedAudioInput {
     /// Installs the block that receives each buffer. The block runs on an
     /// audio thread, so it must be built outside the main actor.
     func install(tap: @escaping AVAudioNodeTapBlock, format: AVAudioFormat) {
-        engine.inputNode.installTap(onBus: 0, bufferSize: 1_024, format: format, block: tap)
+        self.tap = tap
+        engine.installTap(format: format, block: tap)
         hasTap = true
-        engine.prepare()
     }
 
     func start() throws {
-        try engine.start()
+        try startOperation()()
+        started()
+    }
+
+    /// Turns the microphone on, from any thread. Call `started()` once it returns.
+    func startOperation() -> @Sendable () throws -> Void { engine.startOperation() }
+
+    func started() {
         isRunning = true
         observeEnd()
+        // The hardware can change while the microphone is still turning on.
+        if !engine.isRunning { configurationChanged() }
     }
 
     func stop() {
         stopObserving()
         if hasTap {
-            engine.inputNode.removeTap(onBus: 0)
+            engine.removeTap()
             hasTap = false
         }
+        tap = nil
         engine.stop()
         isRunning = false
+    }
+
+    /// The hardware changed. The microphone's format can be different now, so the engine is made again.
+    /// If it can't be, the input ends here and what was recorded is kept.
+    private func configurationChanged() {
+        guard isRunning, !engine.isRunning else { return }
+        if let deviceID, !isAlive(deviceID) {
+            endedByItself()
+            return
+        }
+        let time = now()
+        recentRestarts.removeAll { time - $0 > Self.restartWindow }
+        guard let tap, recentRestarts.count < Self.maximumRestarts else {
+            endedByItself()
+            return
+        }
+        recentRestarts.append(time)
+        do {
+            try engine.restart(deviceID, block: tap)
+        } catch {
+            endedByItself()
+        }
     }
 
     private func endedByItself() {
@@ -87,13 +209,7 @@ final class PinnedAudioInput {
     }
 
     private func observeEnd() {
-        configurationObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange,
-            object: engine,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.endedByItself() }
-        }
+        engine.onConfigurationChange = { [weak self] in self?.configurationChanged() }
         guard let deviceID else { return }
         var address = Self.aliveAddress
         let block = Self.makeAliveListener(deviceID: deviceID) { [weak self] in
@@ -105,10 +221,7 @@ final class PinnedAudioInput {
     }
 
     private func stopObserving() {
-        if let configurationObserver {
-            NotificationCenter.default.removeObserver(configurationObserver)
-            self.configurationObserver = nil
-        }
+        engine.onConfigurationChange = nil
         if let aliveListener, let deviceID {
             var address = Self.aliveAddress
             AudioObjectRemovePropertyListenerBlock(deviceID, &address, DispatchQueue.main, aliveListener)
@@ -147,15 +260,20 @@ final class AudioPowerReading: @unchecked Sendable {
         lock.withLock { latest = decibels }
     }
 
-    /// The RMS power of the first channel in dBFS; -160 for digital silence.
+    /// The RMS power of the loudest channel in dBFS; -160 for digital silence. An audio interface
+    /// can carry the microphone on any of its inputs.
     static func decibels(of buffer: AVAudioPCMBuffer) -> Float? {
         let frames = Int(buffer.frameLength)
-        guard frames > 0, let channel = buffer.floatChannelData?[0] else { return nil }
+        guard frames > 0, let channels = buffer.floatChannelData else { return nil }
         let stride = buffer.stride
-        var rms: Float = 0
-        vDSP_rmsqv(channel, stride, &rms, vDSP_Length(frames))
-        guard rms.isFinite, rms > 0 else { return -160 }
-        return max(20 * log10(rms), -160)
+        var loudest: Float = 0
+        for channel in 0..<Int(buffer.format.channelCount) {
+            var rms: Float = 0
+            vDSP_rmsqv(channels[channel], stride, &rms, vDSP_Length(frames))
+            if rms.isFinite { loudest = max(loudest, rms) }
+        }
+        guard loudest > 0 else { return -160 }
+        return max(20 * log10(loudest), -160)
     }
 }
 
@@ -203,7 +321,15 @@ final class CanonicalWAVFileWriter: @unchecked Sendable {
     }
 
     private func convertAndWrite(_ buffer: AVAudioPCMBuffer?, endOfStream: Bool) {
-        guard let file, let converter else { return }
+        guard let file else { return }
+        if let buffer, let current = converter, buffer.format != current.inputFormat {
+            // The microphone changed its format mid-recording. What the old converter still holds
+            // comes first.
+            convertAndWrite(nil, endOfStream: true)
+            converter = AVAudioConverter(from: buffer.format, to: outputFormat)
+            converter?.downmix = true
+        }
+        guard let converter else { return }
         let inputFrames = Double(buffer?.frameLength ?? 0)
         let ratio = outputFormat.sampleRate / converter.inputFormat.sampleRate
         let capacity = AVAudioFrameCount((inputFrames * ratio).rounded(.up)) + 256
@@ -257,11 +383,11 @@ final class PinnedDeviceCaptureRecorder: CaptureRecorder {
     /// the device was disconnected. What was recorded stays in the file.
     var onStoppedByItself: (@MainActor (PinnedDeviceCaptureRecorder) -> Void)?
 
-    init(url: URL, settings: [String: Any], deviceID: AudioDeviceID) {
+    init(url: URL, settings: [String: Any], deviceID: AudioDeviceID, input: PinnedAudioInput? = nil) {
         self.url = url
         self.settings = settings
-        self.input = PinnedAudioInput(deviceID: deviceID)
-        input.onEndedByItself = { [weak self] in
+        self.input = input ?? PinnedAudioInput(deviceID: deviceID)
+        self.input.onEndedByItself = { [weak self] in
             guard let self, self.isRecording else { return }
             self.isRecording = false
             self.writer?.finish()
@@ -282,15 +408,15 @@ final class PinnedDeviceCaptureRecorder: CaptureRecorder {
         }
     }
 
-    func record() -> Bool {
-        guard writer != nil else { return false }
-        do {
-            try input.start()
-            isRecording = true
-            return true
-        } catch {
-            return false
-        }
+    func startOperation() -> @Sendable () -> Bool {
+        guard writer != nil else { return { false } }
+        let start = input.startOperation()
+        return { (try? start()) != nil }
+    }
+
+    func started() {
+        isRecording = true
+        input.started()
     }
 
     func stop() {

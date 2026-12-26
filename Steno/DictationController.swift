@@ -46,8 +46,17 @@ protocol DictationSessionCoordinating: Sendable {
     /// As `insertText(_:into:)`, for text that was meant for a secure field:
     /// `concealed` marks every copy of it as concealed.
     func insertText(_ text: String, into target: AppContext, concealed: Bool) async -> InsertResult
+    /// Undo restored this discarded recording: the time its text takes counts from now.
+    func restoreDiscardedRecording(sessionID: SessionID) async
+    /// From now on this recording's text is only saved in History: it is never inserted or copied,
+    /// even when its transcription is already running.
+    func withholdInsertion(sessionID: SessionID) async
     /// Whether a recording whose capture has ended is still held.
     func holdsCapturedRecording(sessionID: SessionID) async -> Bool
+    /// The recording of a transcription that failed, which the caller then owns.
+    func takeKeptRecording(sessionID: SessionID) async -> KeptRecording?
+    /// Takes a kept recording back to complete it again. False leaves it with the caller.
+    func resumeKeptRecording(_ kept: KeptRecording) async -> Bool
     func cancel(sessionID: SessionID) async
     func setHandsFreeEnabled(_ enabled: Bool) async
     func unloadTranscriptionRuntime() async
@@ -119,6 +128,11 @@ extension DictationSessionCoordinating {
     }
 
     func holdsCapturedRecording(sessionID: SessionID) async -> Bool { true }
+    func takeKeptRecording(sessionID: SessionID) async -> KeptRecording? { nil }
+    func resumeKeptRecording(_ kept: KeptRecording) async -> Bool { false }
+
+    func withholdInsertion(sessionID: SessionID) async {}
+    func restoreDiscardedRecording(sessionID: SessionID) async {}
 
     func insertText(_ text: String, into target: AppContext) async -> InsertResult {
         InsertResult(status: .failed, method: .none, insertedText: text, errorMessage: "Insertion is unavailable.")
@@ -140,7 +154,7 @@ private struct RecoverableDictation: Equatable {
     let concealed: Bool
 }
 
-/// A long recording kept after a discard so Undo can still insert it.
+/// A recording kept after a discard so Undo can still insert it.
 private struct HeldDiscard {
     let id: UUID
     let sessionID: SessionID
@@ -157,6 +171,17 @@ private struct HeldDiscard {
     /// The overlay dismissal generation while it shows the discarded
     /// recording, so ending the window early hides only that overlay.
     var overlayGeneration: UInt64 = 0
+}
+
+/// A stopped dictation that is being transcribed.
+private struct CompletingDictation {
+    let coordinator: any DictationSessionCoordinating
+    /// Nil until capture has closed.
+    var sessionID: SessionID?
+    /// The Mac went to sleep, so the text goes to History and nowhere else.
+    var savesOnly = false
+    /// It is being tried again after such a sleep or a failed insertion, so its text is copied, never inserted.
+    var neverInserts = false
 }
 
 protocol UsageAnalyticsStoreServicing: UsageAnalyticsRecording {
@@ -193,7 +218,7 @@ private enum CaptureHandoffRequest: Equatable {
 
 private enum PromptCaptureStopResult: Sendable {
     case unavailable
-    case startFailed(message: String)
+    case startFailed(CaptureStartFailure)
     case stopped(PressToTalkCaptureStopCapability)
     case failed(PressToTalkCaptureStopCapability, message: String)
 }
@@ -229,7 +254,14 @@ private final class CoordinatorStartSignal {
 /// instead of a missing session.
 private struct CaptureStartFailure: Error, LocalizedError, Sendable {
     let message: String
+    /// macOS never turned the microphone on.
+    let microphoneNeverAnswered: Bool
     var errorDescription: String? { message }
+
+    init(_ error: any Error) {
+        message = error.localizedDescription
+        microphoneNeverAnswered = error as? MacAudioCaptureError == .microphoneNotResponding
+    }
 }
 
 private final class CaptureStartHandoff: @unchecked Sendable {
@@ -237,8 +269,9 @@ private final class CaptureStartHandoff: @unchecked Sendable {
     private var capability: PressToTalkCaptureStopCapability?
     private var pendingRequest: CaptureHandoffRequest?
     private var publicationFinished = false
+    private var captureHasStarted = false
     private var stopCapabilityClaimed = false
-    private var startFailureMessage: String?
+    private var recordedStartFailure: CaptureStartFailure?
     private var stopWaiters: [CheckedContinuation<PressToTalkCaptureStopCapability?, Never>] = []
 
     func publish(
@@ -246,6 +279,7 @@ private final class CaptureStartHandoff: @unchecked Sendable {
     ) -> CaptureHandoffRequest? {
         var waiters: [CheckedContinuation<PressToTalkCaptureStopCapability?, Never>] = []
         let request = lock.withLock {
+            captureHasStarted = true
             guard self.capability == nil else { return pendingRequest }
             self.capability = capability
             if pendingRequest == .stop, !stopWaiters.isEmpty {
@@ -261,6 +295,9 @@ private final class CaptureStartHandoff: @unchecked Sendable {
         }
         return request
     }
+
+    /// Stays true once capture has started, whoever took the capability.
+    var microphoneIsOn: Bool { lock.withLock { captureHasStarted } }
 
     func request(_ request: CaptureHandoffRequest) -> PressToTalkCaptureStopCapability? {
         var cancelledStopWaiters: [CheckedContinuation<PressToTalkCaptureStopCapability?, Never>] = []
@@ -312,12 +349,12 @@ private final class CaptureStartHandoff: @unchecked Sendable {
     /// Keeps the reason capture failed to start for a stop that is already
     /// waiting on this handoff. Record it before `finishPublication`.
     func recordStartFailure(_ error: Error) {
-        let message = error.localizedDescription
-        lock.withLock { startFailureMessage = message }
+        let failure = CaptureStartFailure(error)
+        lock.withLock { recordedStartFailure = failure }
     }
 
-    var startFailure: String? {
-        lock.withLock { startFailureMessage }
+    var startFailure: CaptureStartFailure? {
+        lock.withLock { recordedStartFailure }
     }
 
     func finishPublication() {
@@ -369,7 +406,20 @@ final class DictationController: ObservableObject {
     @Published var lastTranscript: String = ""
     @Published var lastError: String = ""
     @Published var isRecording: Bool = false
-    @Published var handsFreeOn: Bool = false
+    @Published var handsFreeOn: Bool = false {
+        didSet {
+            guard handsFreeOn != oldValue else { return }
+            updateHandsFreeEscape()
+        }
+    }
+    /// The dictation the overlay says "Starting microphone…" for, or nil. Set only by
+    /// `showStartingMicrophone`. It ends when recording starts, and with its session.
+    private var startingMicrophone: RecordingMode? {
+        didSet {
+            guard startingMicrophone != oldValue else { return }
+            updateHandsFreeEscape()
+        }
+    }
     @Published var recentEntries: [TranscriptEntry] = []
     @Published var hotkeyRegistrationMessage: String = ""
     @Published var launchAtLoginWarning: String = ""
@@ -381,6 +431,7 @@ final class DictationController: ObservableObject {
             let deviceID = preferences.recording.inputDeviceID
             captureService.preferredInputDeviceID = deviceID
             microphone.savedChoiceChanged(deviceID)
+            if preferences.dictation.modelPath != oldValue.dictation.modelPath { refreshSpeechModelAvailability() }
         }
     }
     @Published var microphonePermissionStatus: PermissionDiagnostics.AccessStatus = .unknown
@@ -391,6 +442,9 @@ final class DictationController: ObservableObject {
     var recordingElapsed: TimeInterval = 0
     @Published var recordingStartedAt: Date?
     @Published var hasBootstrapped = false
+    /// The chosen speech model's file is not there. Read by `refreshSpeechModelAvailability`.
+    @Published private(set) var speechModelIsMissing = false
+    private var speechModelCheck: Task<Void, Never>?
     @Published var activeModelDownloadID: WhisperModelID?
     @Published var modelDownloadMessage: String = ""
     /// The model message reports a failure and uses the error color role.
@@ -405,8 +459,28 @@ final class DictationController: ObservableObject {
     @Published var settingsSaveError: String = ""
     /// True while a discarded recording can still be restored with Undo.
     @Published private(set) var canUndoDiscard = false
-    /// Why the Paste Last Dictation shortcut isn't working, or empty.
-    @Published private(set) var pasteLastShortcutMessage = ""
+    /// Recordings that couldn't be transcribed and can be tried again.
+    @Published private(set) var keptRecordings: [KeptRecordingSummary] = []
+    /// A bad saved shortcut needs a different key. A failed registration can recover.
+    @Published private(set) var pasteLastShortcutTapProblem: String?
+    private var pasteLastShortcutProblem: String?
+
+    var pasteLastShortcutMessage: String {
+        pasteLastShortcutProblem ?? pasteLastShortcutTapProblem ?? ""
+    }
+
+    var availablePasteShortcut: GlobalShortcut? {
+        guard inputMonitoringPermissionStatus != .denied, pasteLastShortcutMessage.isEmpty else { return nil }
+        return hotkey.pasteLastShortcut
+    }
+
+    var shortcutRegistrationProblem: String {
+        hotkeyRegistrationMessage.isEmpty ? (pasteLastShortcutTapProblem ?? "") : hotkeyRegistrationMessage
+    }
+    /// True while a recording that began with live words and captions both off is in progress.
+    var recordsWithoutLiveWords: Bool { isRecording && !recordingHasLiveWords }
+    /// Set as a recording starts, before `isRecording` publishes.
+    private var recordingHasLiveWords = false
     /// The app the recording in progress will write into, for the Library's recording plate.
     /// Nil when nothing is recording or the app is unknown.
     @Published private(set) var recordingTargetAppName: String?
@@ -431,7 +505,11 @@ final class DictationController: ObservableObject {
         }
 
         init(_ snapshot: LiveTranscriptionSnapshot) {
-            self.init(stable: snapshot.stablePrefix, tail: snapshot.revisableTail)
+            // The stage shows the last few lines, so the newest settled words are enough.
+            let text = snapshot.words.settled.suffix(2).joined() + snapshot.words.recent
+            let tail = snapshot.revisableTail
+            let settled = text.hasSuffix(tail) ? text.count - tail.count : 0
+            self.init(stable: String(text.prefix(settled)), tail: String(text.dropFirst(settled)))
         }
     }
 
@@ -456,6 +534,7 @@ final class DictationController: ObservableObject {
     private let legacyHistoryURL: URL
     /// Where this copy keeps temporary capture and transcript files.
     private let temporaryDirectory: URL
+    let keptRecordingsDirectory: URL?
     private let hotkey: any HotkeyService
     private let overlay: WaveformOverlayPresenter
     private let mediaInterruption: MediaInterruptionService
@@ -491,12 +570,15 @@ final class DictationController: ObservableObject {
     /// The time the length limit is checked against. Tests move it to reach the
     /// warning and the limit without waiting for them.
     var recordingLimitClock: @MainActor () -> Date = { Date() }
-    /// Discarding a recording longer than this keeps it for Undo.
+    /// Discarding an Option recording longer than this keeps it for Undo. A hands-free one is
+    /// kept however short it is, because Escape can be pressed by habit.
     var undoDiscardMinimumRecording: TimeInterval = 30
     /// How long a discarded recording can be restored.
     var undoDiscardWindow: Duration = .seconds(5)
     /// Waits out the Undo window. Tests replace it to end the window when they choose.
     var undoDiscardWait: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// Replaces closing the menu bar panel, for tests. Returns whether it was open.
+    var closeMenuPanel: (@MainActor () -> Bool)?
     /// Replaces how a result that is not shown is spoken, for tests. Left nil, the overlay
     /// speaks it, such as a successful insertion with After inserting set to Show nothing.
     var announce: (@MainActor (String) -> Void)?
@@ -516,6 +598,15 @@ final class DictationController: ObservableObject {
     /// The app the active recording is meant for, captured at key-down.
     private var activeSessionContext: AppContext?
     private var heldDiscard: HeldDiscard?
+    private var kept: KeptRecordings {
+        didSet { keptRecordings = kept.items.map(KeptRecordingSummary.init) }
+    }
+    /// The kept recording being tried again, which quitting would lose too.
+    private var retryingRecordingID: SessionID?
+    /// The kept recording the overlay last offered to try again.
+    private var overlayRecordingID: SessionID?
+    /// How many recordings quitting now would delete without their text.
+    var recordingsLostByQuitting: Int { kept.items.count + (retryingRecordingID == nil ? 0 : 1) }
     /// The latest dictation when History couldn't save it, so Copy and Paste
     /// Last Dictation still find it.
     private var unsavedLastDictation: RecoverableDictation?
@@ -523,8 +614,6 @@ final class DictationController: ObservableObject {
     var hasUnsavedLastDictation: Bool { unsavedLastDictation != nil }
     /// The result the overlay shows, for its Copy button.
     private var lastResult: RecoverableDictation?
-    private var pasteLastShortcutProblem: String?
-    private var pasteLastShortcutTapProblem: String?
     private var deferredMediaTokens: [MediaInterruptionToken] = []
     private var mediaReleaseTasks: [UUID: Task<Void, Never>] = [:]
     private var captureTerminationBarriers: [UUID: Task<Void, Never>] = [:]
@@ -533,8 +622,13 @@ final class DictationController: ObservableObject {
     /// still be waiting for a media Pause to be answered, and quitting has to wait for it so
     /// the Pause it is about to own is resumed.
     private var stoppedStartTasks: [UUID: Task<Void, Never>] = [:]
+    /// Stopped dictations by their completion task, so a Mac going to sleep can keep their text
+    /// from being inserted. Paste Last Dictation is not one: its text is in History already.
+    private var completingDictations: [UUID: CompletingDictation] = [:]
     private var activeCoordinatorStart: CoordinatorStartSignal?
-    private var activeSessionGeneration: UUID?
+    private var activeSessionGeneration: UUID? {
+        didSet { if activeSessionGeneration == nil { startingMicrophone = nil } }
+    }
     private var pendingLiveSnapshots: [SessionID: LiveTranscriptionSnapshot] = [:]
     private var pendingLiveUnavailableSessionIDs: Set<SessionID> = []
     private var sessionCleanupStartGate = SessionCleanupStartGate()
@@ -597,9 +691,11 @@ final class DictationController: ObservableObject {
         permissionStatusReader: @escaping @MainActor () -> PermissionStatusSnapshot = { .current() },
         isOptionHeld: (@MainActor () -> Bool)? = nil,
         inputLevelMeter: InputLevelMeter? = nil,
+        captureService: MacAudioCaptureService? = nil,
         makeMicrophoneTester: (@MainActor (_ isDictationActive: @escaping @MainActor () -> Bool) -> any MicrophoneTesting)? = nil,
         audioInputDevices: (@MainActor () -> [AudioInputDevice])? = nil,
         audioComponentWarmup: (@Sendable () async -> Duration)? = nil,
+        keptRecordingsDirectory: URL? = nil,
         launchConfiguration: LaunchConfiguration = .current
     ) {
         // First, before the shortcut monitor starts: the first recording would otherwise load
@@ -614,9 +710,14 @@ final class DictationController: ObservableObject {
             }
         }
         let storage = launchConfiguration.storage
-        let captureService = MacAudioCaptureService(recordingDirectory: storage.temporaryDirectory)
+        let captureService = captureService ?? MacAudioCaptureService(recordingDirectory: storage.temporaryDirectory)
         self.temporaryDirectory = storage.temporaryDirectory
         self.captureService = captureService
+        // Only the app itself uses its real folder. Tests name their own, and previews have none.
+        let keptDirectory = keptRecordingsDirectory
+            ?? (systemIntegrationsEnabled && !isIsolatedPreview ? storage.keptRecordingsDirectory : nil)
+        self.keptRecordingsDirectory = keptDirectory
+        self.kept = KeptRecordings(folder: keptDirectory.map(KeptRecordingFolder.init))
         self.inputLevelMeter = inputLevelMeter ?? captureService.inputLevelMeter
         self.isIsolatedPreview = isIsolatedPreview
         self.systemIntegrationsEnabled = systemIntegrationsEnabled
@@ -679,7 +780,10 @@ final class DictationController: ObservableObject {
             let usesSystemAudio = systemIntegrationsEnabled
             self.microphone = MicrophoneSettingsModel(
                 tester: makeMicrophoneTester.map { $0({ dictationActivity.isActive() }) }
-                    ?? (usesSystemAudio ? MacMicrophoneTester(isDictationActive: { dictationActivity.isActive() }) : nil),
+                    ?? (usesSystemAudio ? MacMicrophoneTester(
+                        isDictationActive: { dictationActivity.isActive() },
+                        isMicrophoneAllowed: { PermissionDiagnostics.microphoneStatus() == .granted }
+                    ) : nil),
                 listDevices: audioInputDevices ?? { usesSystemAudio ? AudioInputDevices.list() : [] },
                 observesDeviceChanges: usesSystemAudio && audioInputDevices == nil
             )
@@ -724,6 +828,12 @@ final class DictationController: ObservableObject {
         hotkey.onRegistrationStatusChanged = { [weak self] status in
             self?.handleHotkeyRegistrationStatus(status)
         }
+        hotkey.onHandsFreeEscape = { [weak self] in
+            self?.discardHandsFreeWithEscape()
+        }
+        hotkey.onHandsFreeEscapeAvailabilityChanged = { [weak self] isAvailable in
+            self?.overlay.setEscapeDiscards(isAvailable)
+        }
         hotkey.onPasteLastShortcut = { [weak self] in
             self?.pasteLastDictation()
         }
@@ -734,7 +844,6 @@ final class DictationController: ObservableObject {
             } else {
                 self.pasteLastShortcutTapProblem = nil
             }
-            self.updatePasteLastShortcutMessage()
         }
         // The hands-free key registers once saved preferences load, so a
         // saved Disabled never registers the built-in default at launch.
@@ -753,6 +862,7 @@ final class DictationController: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.refreshPermissionStatuses(reinstallHotkeysOnlyIfChanged: true)
+                self?.refreshSpeechModelAvailability()
             }
         }
 
@@ -800,6 +910,9 @@ final class DictationController: ObservableObject {
         }
     }
 
+    /// The longest quitting waits for a media player to answer a Pause and be resumed.
+    private static let mediaQuitLimit: Duration = .seconds(3)
+
     /// Idempotent shutdown: stops hotkeys, cancels in-flight work, releases media,
     /// hides the overlay, and invalidates timers. Triggered by willTerminateNotification.
     @MainActor
@@ -845,6 +958,9 @@ final class DictationController: ObservableObject {
         let sessionGeneration = activeSessionGeneration
         let pendingStart = activeStartTask
         activeStartTask = nil
+        // Quitting never waits for a microphone that macOS has not turned on.
+        captureService.stopWaitingForMicrophone()
+        startingMicrophone = nil
         let stoppedStarts = Array(stoppedStartTasks.values)
         let captureStopCapability = currentCaptureStopCapability
             ?? activeCaptureStartHandoff?.request(.cancel)
@@ -872,6 +988,7 @@ final class DictationController: ObservableObject {
         self.coordinator = nil
         recordingTimer?.invalidate()
         recordingTimer = nil
+        kept.quit()
         let heldDiscard = self.heldDiscard
         self.heldDiscard = nil
         heldDiscard?.expiryTask?.cancel()
@@ -903,11 +1020,15 @@ final class DictationController: ObservableObject {
             for release in Array(mediaReleaseTasks.values) {
                 await release.value
             }
+            // A quick release leaves a Pause with nobody waiting on it. If the player did stop,
+            // it still has to be started again.
+            await mediaInterruption.settle(within: Self.mediaQuitLimit)
             await waitForRuntimeRebuilds()
             await coordinator?.shutdown()
             let engine = retainedTranscriptionEngine?.engine
             retainedTranscriptionEngine = nil
             await engine?.shutdown()
+            await preferencesWriter.finishPendingWrites()
         }
     }
 
@@ -943,6 +1064,12 @@ final class DictationController: ObservableObject {
         isRecording = state == .recordingPressToTalk || state == .recordingHandsFree
         handsFreeOn = state == .recordingHandsFree
         recordingElapsed = isRecording ? 72 : 0
+    }
+
+    /// Lists recordings waiting to be tried again in an isolated preview.
+    func stageIsolatedPreviewKeptRecordings(_ recordings: [KeptRecordingSummary]) {
+        guard isIsolatedPreview else { return }
+        keptRecordings = recordings
     }
 
     /// Shows a destination and live words on the recording plate of an isolated preview.
@@ -1050,7 +1177,9 @@ final class DictationController: ObservableObject {
             // backup engine's transcript files behind. They hold the user's
             // speech and text, and no session can own them at launch.
             let temporaryDirectory = temporaryDirectory
+            let keptRecordingsDirectory = keptRecordingsDirectory
             Task.detached(priority: .utility) {
+                if let keptRecordingsDirectory { KeptRecordingFolder.removeLeftovers(in: keptRecordingsDirectory) }
                 MacAudioCaptureService.removeStaleRecordings(in: temporaryDirectory)
                 WhisperCLITranscriptionEngine.removeStaleOutputFiles(in: temporaryDirectory)
             }
@@ -1076,12 +1205,27 @@ final class DictationController: ObservableObject {
         await refreshHistory()
         await refreshUsageAnalytics()
         overlay.prepareWindow()
+        refreshSpeechModelAvailability()
         hasBootstrapped = true
+    }
+
+    /// Looks for the speech model's file away from the main thread: it can be on a slow volume, and
+    /// the window reads the answer on every redraw.
+    func refreshSpeechModelAvailability() {
+        guard !isIsolatedPreview else { return }
+        let path = preferences.dictation.modelPath
+        speechModelCheck?.cancel()
+        speechModelCheck = Task { [weak self] in
+            let isMissing = await Task.detached { !FileManager.default.fileExists(atPath: path) }.value
+            guard !Task.isCancelled, let self else { return }
+            if self.speechModelIsMissing != isMissing { self.speechModelIsMissing = isMissing }
+        }
     }
 
     func savePreferences() {
         guard !isIsolatedPreview else { status = "Preview settings updated."; return }
         var snapshot = preferences
+        let savedLogin = savedLaunchAtLoginPreference
         snapshot.normalize()
         snapshot.general.launchAtLoginEnabled = applyLaunchAtLoginChange(
             requestedPreference: snapshot.general.launchAtLoginEnabled,
@@ -1091,7 +1235,12 @@ final class DictationController: ObservableObject {
         let write = preferencesWriter.enqueue(snapshot)
 
         Task {
-            guard await persistSettings(snapshot, write: write, savedFrom: .general) else { return }
+            guard await persistSettings(snapshot, write: write, savedFrom: .general) else {
+                if preferences == snapshot {
+                    preferences.general.launchAtLoginEnabled = restoreLoginItem(to: savedLogin, from: snapshot)
+                }
+                return
+            }
             await rebuildRuntimeOrDefer()
         }
     }
@@ -1112,8 +1261,10 @@ final class DictationController: ObservableObject {
         }
         let previous = preferences
         var snapshot = draft
-        // Dictations update this count; a draft opened earlier must not roll it back.
+        // Dictations update this count, and moving the overlay its place and size; a draft opened earlier
+        // must not roll them back.
         snapshot.general.successNoticesShown = previous.general.successNoticesShown
+        snapshot.recording.overlayArrangement = previous.recording.overlayArrangement
         snapshot.normalize()
         snapshot.general.launchAtLoginEnabled = applyLaunchAtLoginChange(
             requestedPreference: snapshot.general.launchAtLoginEnabled,
@@ -1125,7 +1276,11 @@ final class DictationController: ObservableObject {
         return Task {
             guard await persistSettings(snapshot, write: write, savedFrom: section) else {
                 if preferences == snapshot {
-                    applyPreferencesLocally(previous)
+                    var restored = previous
+                    restored.general.launchAtLoginEnabled = restoreLoginItem(
+                        to: previous.general.launchAtLoginEnabled, from: snapshot
+                    )
+                    applyPreferencesLocally(restored)
                 }
                 return false
             }
@@ -1269,6 +1424,7 @@ final class DictationController: ObservableObject {
             snapshot.normalize()
 
             activeModelDownloadID = nil
+            refreshSpeechModelAvailability()
             guard await commitModelSelection(
                 snapshot,
                 failurePrefix: "Downloaded \(title), but couldn't switch to it."
@@ -1316,6 +1472,7 @@ final class DictationController: ObservableObject {
                 reportModelError(failure)
                 return
             }
+            refreshSpeechModelAvailability()
             let message = switchedTo.map { "Removed \(title) and switched to \($0)." } ?? "Removed \(title)."
             showModelMessage(message)
             status = message
@@ -1368,10 +1525,9 @@ final class DictationController: ObservableObject {
         SettingsRecovery.section(for: .init(
             microphone: microphonePermissionStatus,
             accessibility: accessibilityPermissionStatus,
-            inputMonitoring: inputMonitoringPermissionStatus,
             lastError: lastError,
             lastErrorTarget: lastErrorTarget,
-            hotkeyMessage: hotkeyRegistrationMessage
+            hotkeyMessage: shortcutRegistrationProblem
         ))
     }
 
@@ -1474,18 +1630,22 @@ final class DictationController: ObservableObject {
         microphonePermissionStatus = current.microphone
         accessibilityPermissionStatus = current.accessibility
         inputMonitoringPermissionStatus = current.inputMonitoring
+        if current.microphone == .granted, lastError == Self.microphoneAccessOffError {
+            lastError = ""
+            if status == Self.microphoneAccessOffStatus { status = "Ready" }
+        }
 
         let shortcutAccessChanged = previousShortcutAccess != (current.accessibility, current.inputMonitoring)
-        if reinstallHotkeysOnlyIfChanged, !shortcutAccessChanged, hotkeyRegistrationMessage.isEmpty {
+        if reinstallHotkeysOnlyIfChanged, !shortcutAccessChanged, shortcutRegistrationProblem.isEmpty {
             return
         }
 
         // If permissions changed while app was running, reinstall monitors/hotkeys.
         if recordingStateMachine.state == .idle {
             hotkey.stop()
-            hotkey.start()
             hotkey.isOptionPressToTalkEnabled = preferences.hotkeys.optionPressToTalkEnabled
             hotkey.globalToggleKeyCode = preferences.hotkeys.handsFreeGlobalKeyCode
+            hotkey.start()
         }
     }
 
@@ -1512,6 +1672,7 @@ final class DictationController: ObservableObject {
         showsFinishingNoticeOnConfirmation = false
         if sessionCleanupStartGate.deferPressToTalkStart() {
             status = "Finishing the previous recording. Hold Option to start when ready."
+            showStartingMicrophone(for: .pressToTalk) { $0.sessionCleanupStartGate.deferredMode == .pressToTalk }
             return
         }
         let isFinishingPreviousSession = recordingStateMachine.state == .transcribing
@@ -1532,6 +1693,7 @@ final class DictationController: ObservableObject {
         DictationLatency.note("option up")
         if sessionCleanupStartGate.cancelDeferredPressToTalkStart() {
             status = "Option released before the previous recording finished."
+            if startingMicrophone != nil { showMicrophoneWasNotOn() }
             return
         }
         let transition = recordingStateMachine.handleOptionKeyUp()
@@ -1587,7 +1749,10 @@ final class DictationController: ObservableObject {
         let confirmation = pressToTalkConfirmation
         pressToTalkConfirmation = nil
         defer { confirmation?.release() }
-        if sessionCleanupStartGate.cancelDeferredPressToTalkStart() { return }
+        if sessionCleanupStartGate.cancelDeferredPressToTalkStart() {
+            if startingMicrophone != nil { hideStartingMicrophone() }
+            return
+        }
         let transition = recordingStateMachine.handleOptionShortcut()
         guard case .cancel(let mode) = transition else { return }
         let wasPresented = confirmation?.isConfirmed == true
@@ -1640,10 +1805,13 @@ final class DictationController: ObservableObject {
             status = startsLater
                 ? "Finishing the previous recording. Hands-free will start when ready."
                 : "Deferred hands-free start canceled."
-            if startsLater {
-                overlay.show(state: .busy(.handsFreeDeferred))
-            } else {
+            if !startsLater {
                 dictationStartedInWindow = false
+                if startingMicrophone != nil { showMicrophoneWasNotOn() }
+            } else if captureService.isTurningOnMicrophone {
+                showStartingMicrophone(for: .handsFree) { $0.sessionCleanupStartGate.deferredMode == .handsFree }
+            } else {
+                overlay.show(state: .busy(.handsFreeDeferred))
             }
             return
         }
@@ -1664,9 +1832,13 @@ final class DictationController: ObservableObject {
     /// The overlay's buttons. Copy copies the result the overlay shows; Undo restores a
     /// discarded recording; the microphone result opens System Settings.
     private func wireOverlayHooks() {
-        overlay.appearance = .grove
         overlay.onCopyResult = { [weak self] in self?.copyShownResult() }
         overlay.onUndoDiscard = { [weak self] in self?.undoDiscard() }
+        overlay.onTryAgain = { [weak self] in
+            guard let self, let id = overlayRecordingID else { return }
+            retryRecording(id, from: .overlay)
+        }
+        overlay.onArrangementChanged = { [weak self] in self?.saveOverlayArrangement($0) }
         overlay.onOpenSettings = { [weak self] result in
             guard let self, !self.isIsolatedPreview, self.systemIntegrationsEnabled else { return }
             if result == .microphoneAccessOff {
@@ -1678,7 +1850,72 @@ final class DictationController: ObservableObject {
     func cancelActiveRecording() {
         guard !isIsolatedPreview else { return }
         guard !isTearingDown else { return }
+        if startingMicrophone != nil, sessionCleanupStartGate.cancelDeferredStart() {
+            // Called off while it waited for an earlier microphone to close.
+            dictationStartedInWindow = false
+            hideStartingMicrophone()
+            return
+        }
         apply(transition: recordingStateMachine.handleCancel())
+    }
+
+    /// Whether this dictation's microphone is on. The handoff is gone once its start has finished.
+    private var microphoneIsOn: Bool { activeCaptureStartHandoff?.microphoneIsOn ?? true }
+
+    private func updateHandsFreeEscape() {
+        guard !isIsolatedPreview else { return }
+        hotkey.discardsHandsFreeWithEscape = handsFreeOn || startingMicrophone == .handsFree
+    }
+
+    /// Says "Starting microphone…" if the microphone still isn't on when the overlay is due: once
+    /// an Option press proves to be a dictation, or just as long after the hands-free key.
+    private func showStartingMicrophone(
+        for mode: RecordingMode,
+        while isWaiting: @escaping @MainActor (DictationController) -> Bool
+    ) {
+        let press = mode == .pressToTalk ? pressToTalkConfirmation : nil
+        Task { @MainActor [weak self] in
+            if let press {
+                guard await press.wait() else { return }
+            } else {
+                try? await Task.sleep(for: .seconds(PressToTalkKeyFilter.defaultConfirmationDelay))
+            }
+            guard let self, !isTearingDown, isWaiting(self) else { return }
+            invalidatePendingOverlayDismissal()
+            startingMicrophone = mode
+            status = "Starting microphone…"
+            lastError = ""
+            overlay.pinNextSessionToDisplay(containing: captureStartTargetDisplayPoint())
+            overlay.show(state: .busy(.microphoneStarting))
+        }
+    }
+
+    private func hideStartingMicrophone() {
+        startingMicrophone = nil
+        status = "Recording canceled."
+        overlay.hide()
+    }
+
+    /// The dictation ended before there was a microphone to hear it.
+    private func showMicrophoneWasNotOn() {
+        startingMicrophone = nil
+        status = Self.microphoneWasNotOn
+        lastError = ""
+        showOverlay(.failure(message: Self.microphoneWasNotOn))
+    }
+
+    /// Escape during a hands-free recording. An open menu bar panel closes first and keeps the
+    /// recording; otherwise it does what the overlay's × does.
+    private func discardHandsFreeWithEscape() {
+        let isStarting = startingMicrophone == .handsFree
+        guard !isIsolatedPreview, !isTearingDown,
+              isStarting || handsFreeOn && recordingStateMachine.state == .recordingHandsFree else { return }
+        if closeMenuPanel?() ?? menuBar.closePanelIfOpen() { return }
+        if isStarting {
+            cancelActiveRecording()
+            return
+        }
+        overlay.discardRecording()
     }
 
     /// Registers the saved Paste Last Dictation shortcut unless it can't be
@@ -1705,11 +1942,6 @@ final class DictationController: ObservableObject {
             pasteLastShortcutTapProblem = nil
         }
         hotkey.pasteLastShortcut = shortcut
-        updatePasteLastShortcutMessage()
-    }
-
-    private func updatePasteLastShortcutMessage() {
-        pasteLastShortcutMessage = pasteLastShortcutProblem ?? pasteLastShortcutTapProblem ?? ""
     }
 
     /// Copies the most recent dictation to the clipboard.
@@ -1788,11 +2020,16 @@ final class DictationController: ObservableObject {
         if recordingStateMachine.state == .transcribing {
             recordingStateMachine.markTranscriptionCompleted()
         }
-        switch result.status {
+        switch result.delivery {
         case .inserted:
             status = "Last dictation inserted."
-        case .copiedOnly:
-            status = copiedOnlyStatusMessage(for: result)
+        case .sent:
+            status = "Last dictation typed."
+        case .pasteSent, .notPasted, .copied:
+            status = clipboardStatus(for: result)
+        case .unconfirmed:
+            status = DictationResultPresentation.unconfirmed
+            lastError = result.errorMessage ?? ""
         case .failed, .noSpeech:
             status = "Last dictation couldn't be inserted."
             lastError = result.errorMessage ?? ""
@@ -1924,7 +2161,7 @@ final class DictationController: ObservableObject {
     /// dictation. With `appliesToFuture`, the word is also corrected in every later dictation and
     /// the correction is saved with the other word corrections. A common word throws
     /// `WordFixError.commonWord` until the call is repeated with `confirmingCommonWord`. Insights
-    /// is not touched.
+    /// takes the new word count.
     @discardableResult
     func applyWordFix(
         entryID: UUID,
@@ -1956,6 +2193,7 @@ final class DictationController: ObservableObject {
             expectingText: expectingText
         )
         await refreshHistory()
+        recountCorrectedWords()
         status = "Word fixed."
         if appliesToFuture, let correction = fixed.futureCorrectionForLastFix() {
             await saveWordCorrection(correction)
@@ -1972,8 +2210,15 @@ final class DictationController: ObservableObject {
         }
         let undone = try await historyStore.undoLastWordFix(entryID: entryID, expectingFixCount: expectingFixCount)
         await refreshHistory()
+        recountCorrectedWords()
         status = "Fix undone."
         return undone
+    }
+
+    /// Brings Insights in line with a corrected dictation without holding up the correction. If the
+    /// usage file can't be written now, the next look at Insights or the next launch does it.
+    private func recountCorrectedWords() {
+        Task { await refreshUsageAnalytics(forceHistoryReconciliation: true) }
     }
 
     /// Copies a saved dictation's text, including its fixes.
@@ -2069,19 +2314,8 @@ final class DictationController: ObservableObject {
     /// text is offered for copying instead of being inserted again.
     private func presentHistorySaveFailure(for result: InsertResult) {
         status = "\(status) It couldn't be saved to History."
-        let message: String
-        switch result.status {
-        case .inserted:
-            message = "This transcript was inserted but couldn't be saved to History."
-        case .copiedOnly where result.pasteAttempted == true:
-            message = "This transcript was pasted but couldn't be saved to History."
-        case .copiedOnly:
-            message = "This transcript was copied but couldn't be saved to History."
-        case .failed, .noSpeech:
-            message = "This transcript couldn't be inserted or saved to History."
-        }
         storageNotice = StorageRecoveryNotice(
-            message: message,
+            message: status,
             fileURL: nil,
             recoverableText: result.insertedText.isEmpty ? nil : result.insertedText,
             recoverableTextIsConcealed: result.copyIsConcealed
@@ -2153,6 +2387,10 @@ final class DictationController: ObservableObject {
     func refreshHistory() async {
         guard !isIsolatedPreview else { return }
         recentEntries = await historyStore.recent(limit: 1_000)
+        // The file reads again and its dictations are back, so the message about it is no longer true.
+        if let notice = storageNotice, await historyStore.hasRecovered(from: notice), storageNotice == notice {
+            storageNotice = nil
+        }
     }
 
     /// Deletes every saved transcript. Insights totals are kept, as they are
@@ -2288,6 +2526,10 @@ final class DictationController: ObservableObject {
         case .start(let mode):
             DictationLatency.began()
             startSession(mode: mode)
+        case .stop(let mode) where startingMicrophone != nil && !microphoneIsOn:
+            recordingStateMachine.markTranscriptionFailed()
+            cancelSession(mode: mode, keepsOverlay: true)
+            showMicrophoneWasNotOn()
         case .stop(let mode):
             DictationLatency.stopped()
             stopSession(mode: mode)
@@ -2353,12 +2595,17 @@ final class DictationController: ObservableObject {
         activeSessionGeneration = generation
         let captureHandoff = CaptureStartHandoff()
         activeCaptureStartHandoff = captureHandoff
+        showStartingMicrophone(for: mode) {
+            $0.activeSessionGeneration == generation && !captureHandoff.microphoneIsOn
+        }
         let startOptions = SessionStartOptions(
             controllerGeneration: generation,
-            livePreviewEnabled: preferences.dictation.showLiveTranscriptWhileRecording,
+            livePreviewEnabled: preferences.dictation.showLiveTranscriptWhileRecording || preferences.recording.showsCaptions,
             nearbyContextEnabled: preferences.dictation.useNearbyTextForContinuation,
             languageHints: ["en-US"]
         )
+
+        recordingHasLiveWords = startOptions.livePreviewEnabled
 
         let shouldPauseMedia = (mode == .handsFree && preferences.media.pauseDuringHandsFree)
                             || (mode == .pressToTalk && preferences.media.pauseDuringPressToTalk)
@@ -2479,6 +2726,7 @@ final class DictationController: ObservableObject {
                 {
                     await markStartFailed(
                         error: CancellationError(),
+                        mode: mode,
                         generation: generation
                     )
                 }
@@ -2499,7 +2747,7 @@ final class DictationController: ObservableObject {
                     )
                 }
 
-                await markStartFailed(error: error, generation: generation)
+                await markStartFailed(error: error, mode: mode, generation: generation)
             }
 
             if activeSessionGeneration == generation {
@@ -2517,14 +2765,16 @@ final class DictationController: ObservableObject {
     /// Review settings opens Permissions, where access can be turned back on.
     /// An Option press says so only once it proves to be a dictation, so
     /// Option keyboard shortcuts stay silent.
+    private static let microphoneAccessOffStatus = "Microphone access is off."
+    nonisolated static let microphoneAccessOffError = "Microphone access is off. Turn it on for Steno in System Settings > Privacy & Security > Microphone."
+
     private func refuseSessionWithoutMicrophoneAccess(mode: RecordingMode) {
         recordingStateMachine.markTranscriptionFailed()
         microphonePermissionStatus = .denied
         let present: @MainActor () -> Void = { [weak self] in
             guard let self, !self.isTearingDown else { return }
-            let message = "Microphone access is off. Turn it on for Steno in System Settings > Privacy & Security > Microphone."
-            self.status = "Microphone access is off."
-            self.lastError = message
+            self.status = Self.microphoneAccessOffStatus
+            self.lastError = Self.microphoneAccessOffError
             self.showOverlay(.result(.microphoneAccessOff, showsWords: true))
         }
         showWhenPressIsDictation(mode: mode, present)
@@ -2585,6 +2835,7 @@ final class DictationController: ObservableObject {
         // without delaying the start.
         microphone.dictationStarted(using: captureService.lastInputSelection)
         handsFreeOn = mode == .handsFree
+        startingMicrophone = nil
         menuBar.updateIcon(isRecording: true, handsFreeOn: mode == .handsFree)
         activeRecordingMode = mode
         if mode == .pressToTalk { watchForMissedOptionRelease(generation: generation) }
@@ -2593,7 +2844,7 @@ final class DictationController: ObservableObject {
         recordingTargetAppName = Self.displayName(of: activeSessionContext)
         recordingLimitStopsAt = nil
         recordingTimer?.invalidate()
-        recordingTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self,
                       self.isRecording,
@@ -2602,16 +2853,20 @@ final class DictationController: ObservableObject {
                 self.enforceRecordingDurationLimit()
             }
         }
+        // The common modes, so the length limit is still checked while a menu is open or a window
+        // is dragged.
+        RunLoop.main.add(timer, forMode: .common)
+        recordingTimer = timer
         overlay.setLiveTranscriptEnabled(preferences.dictation.showLiveTranscriptWhileRecording)
+        overlay.setCaptionsEnabled(preferences.recording.showsCaptions)
         overlay.pinNextSessionToDisplay(containing: captureStartTargetDisplayPoint())
         defer { DictationLatency.mark("listening shown") }
         overlay.show(state: .listening(handsFree: mode == .handsFree, elapsedSeconds: 0))
     }
 
     /// A recording that reaches the length limit stops normally, so its audio
-    /// is transcribed rather than lost. The warning always comes first, and
-    /// the stop at least its full lead after it: a check that runs late, past
-    /// the limit, warns and moves the stop back rather than stopping unannounced.
+    /// is transcribed rather than lost. The warning always comes first. The stop
+    /// comes at the limit, or a full warning lead after a check that ran late.
     private func enforceRecordingDurationLimit() {
         guard let recordingStartedAt else { return }
         let elapsed = recordingLimitClock().timeIntervalSince(recordingStartedAt)
@@ -2620,10 +2875,7 @@ final class DictationController: ObservableObject {
             return
         }
         guard recordingDurationLimit.action(forElapsed: elapsed) != .none else { return }
-        let stopsAt = max(
-            TimeInterval(recordingDurationLimit.maximumSeconds),
-            elapsed + TimeInterval(recordingDurationLimit.warningLeadSeconds)
-        )
+        let stopsAt = recordingDurationLimit.stopTime(warnedAt: elapsed)
         recordingLimitStopsAt = stopsAt
         status = "Recording stops automatically in one minute."
         overlay.showRecordingLimitWarning(limitSeconds: Int(stopsAt.rounded(.up)))
@@ -2631,7 +2883,7 @@ final class DictationController: ObservableObject {
 
     private func cancelSession(mode: RecordingMode, keepsOverlay: Bool = false) {
         if let recordingStartedAt,
-           Date().timeIntervalSince(recordingStartedAt) > undoDiscardMinimumRecording,
+           mode == .handsFree || Date().timeIntervalSince(recordingStartedAt) > undoDiscardMinimumRecording,
            holdDiscardedSession(mode: mode) {
             return
         }
@@ -2709,6 +2961,8 @@ final class DictationController: ObservableObject {
                     recordingStateMachine.handleHandsFreeToggle()
                 }
                 apply(transition: transition)
+                // A start refused here showed why, over "Starting microphone…".
+                if activeSessionGeneration == nil { startingMicrophone = nil }
             }
             if pastesLast { pasteLastDictation() }
             cleanupTask = nil
@@ -2719,11 +2973,10 @@ final class DictationController: ObservableObject {
     /// Discards a long recording the way a cancel does, except that the
     /// captured audio is kept for `undoDiscardWindow` so Undo can still
     /// insert it. Capture closes now and media is released as for any
-    /// discard. Returns false, before any side effect, when the session is
-    /// not fully started, so the caller cancels it as usual.
+    /// discard. Returns false, before any side effect, when the microphone's
+    /// start has not reached the controller, so the caller cancels as usual.
     private func holdDiscardedSession(mode: RecordingMode) -> Bool {
-        guard activeStartTask == nil,
-              let sessionCoordinator = coordinator,
+        guard let sessionCoordinator = coordinator,
               let capability = currentCaptureStopCapability,
               let sessionID = currentSessionID,
               capability.sessionID == sessionID else { return false }
@@ -2744,6 +2997,20 @@ final class DictationController: ObservableObject {
                 return false
             }
         }
+        // Words can already be recorded while the start is still looking up the focused field or
+        // waiting for a media Pause. As for Stop, capture closes now, and a Pause still unanswered
+        // stays with the start task, which releases it.
+        let pendingStart = activeStartTask
+        activeStartTask = nil
+        trackStoppedStart(pendingStart)
+        let coordinatorStart = activeCoordinatorStart
+        activeCoordinatorStart = nil
+        installCaptureTerminationBarrier(
+            Task { _ = await captureStop.value },
+            for: activeSessionGeneration,
+            pendingStart: pendingStart
+        )
+        pendingStart?.cancel()
         activeSessionGeneration = nil
         currentCaptureStopCapability = nil
         activeCaptureStartHandoff = nil
@@ -2796,6 +3063,7 @@ final class DictationController: ObservableObject {
         cleanupTask = Task {
             var parked = false
             if await captureStop.value {
+                await coordinatorStart?.wait()
                 do {
                     try await sessionCoordinator.endPressToTalkCapture(sessionID: sessionID)
                     parked = true
@@ -2862,8 +3130,88 @@ final class DictationController: ObservableObject {
         heldDiscard = nil
         canUndoDiscard = false
 
-        let copyReason: InsertionCopyReason? =
-            appContextProvider().bundleIdentifier == held.context.bundleIdentifier ? nil : .appChanged
+        let session = held.sessionID
+        let coordinator = held.coordinator
+        completeWithoutRecording(
+            sessionID: session, coordinator: coordinator, context: held.context,
+            copyReason: copyReasonAfterWaiting(for: held.context),
+            goneStatus: "The discarded recording is no longer available.",
+            claim: {
+                guard await coordinator.holdsCapturedRecording(sessionID: session) else { return false }
+                await coordinator.restoreDiscardedRecording(sessionID: session)
+                return true
+            }
+        )
+    }
+
+    /// Where Try Again was pressed.
+    enum RetrySource {
+        /// The overlay, right after the failure: the text goes where Undo would put it.
+        case overlay
+        /// Steno's window or the menu bar panel, any time later: the text is copied and saved in
+        /// History, never inserted.
+        case window
+    }
+
+    /// Transcribes a kept recording again. Does nothing while a dictation is being recorded or
+    /// transcribed, so a second press can't start it twice. If this try fails too, the recording
+    /// is still kept.
+    func retryRecording(_ id: SessionID, from source: RetrySource) {
+        guard !isIsolatedPreview, !isTearingDown, keptRecordings.contains(where: { $0.id == id }) else { return }
+        guard let coordinator else {
+            status = "Runtime not ready yet."
+            return
+        }
+        guard recordingStateMachine.beginWorkWithoutRecording(),
+              let item = kept.take(id) else { return }
+        retryingRecordingID = id
+        let context = item.recording.appContext
+        completeWithoutRecording(
+            sessionID: id, coordinator: coordinator, context: context,
+            copyReason: source == .window || item.neverInserts ? .other : copyReasonAfterWaiting(for: context),
+            goneStatus: "That recording is no longer available.",
+            claim: { [self] in
+                if await coordinator.resumeKeptRecording(item.recording) { return true }
+                retryEnded(id)
+                if !isTearingDown, item.recording.isAvailable { kept.keep(item) } else { item.recording.discard() }
+                return false
+            },
+            neverInserts: item.neverInserts
+        )
+    }
+
+    /// Call it in the step where a try's recording is known to have its text, to be kept again or
+    /// to be gone, so quitting counts it once until then and not after. A canceled try can end
+    /// while another recording is being tried.
+    private func retryEnded(_ id: SessionID) {
+        if retryingRecordingID == id { retryingRecordingID = nil }
+    }
+
+    /// Deletes a kept recording.
+    func discardKeptRecording(_ id: SessionID) {
+        guard !isIsolatedPreview else { return }
+        kept.discard(id)
+        if overlayRecordingID == id { overlayRecordingID = nil }
+    }
+
+    /// Text that comes after a wait goes into the app it was meant for only if that app is still
+    /// in front.
+    private func copyReasonAfterWaiting(for context: AppContext) -> InsertionCopyReason? {
+        appContextProvider().bundleIdentifier == context.bundleIdentifier ? nil : .appChanged
+    }
+
+    /// Transcribes and delivers a recording made earlier, for Undo and Try Again. The state
+    /// machine is already transcribing. `claim` hands the recording to the coordinator, or
+    /// returns false when it is gone.
+    private func completeWithoutRecording(
+        sessionID: SessionID,
+        coordinator: any DictationSessionCoordinating,
+        context: AppContext,
+        copyReason: InsertionCopyReason?,
+        goneStatus: String,
+        claim: @escaping @MainActor () async -> Bool,
+        neverInserts: Bool = false
+    ) {
         invalidatePendingOverlayDismissal()
         status = "Transcribing..."
         lastError = ""
@@ -2871,15 +3219,16 @@ final class DictationController: ObservableObject {
 
         let taskID = UUID()
         completionTaskID = taskID
+        completingDictations[taskID] = CompletingDictation(
+            coordinator: coordinator, sessionID: sessionID, neverInserts: neverInserts)
         let task = Task {
-            // The recording can be dropped before Undo reaches it, for
-            // example by a runtime unload. Nothing was transcribed, so this
-            // is not a transcription failure.
-            guard await held.coordinator.holdsCapturedRecording(sessionID: held.sessionID) else {
+            // The recording can be dropped before this reaches it, for example by a runtime
+            // unload. Nothing was transcribed, so this is not a transcription failure.
+            guard await claim() else {
                 if !isTearingDown, completionTaskID == taskID {
                     invalidatePendingOverlayDismissal()
                     overlay.hide()
-                    status = "The discarded recording is no longer available."
+                    status = goneStatus
                     lastError = ""
                     recordingStateMachine.markTranscriptionFailed()
                     await applyDeferredRebuildIfNeeded()
@@ -2888,11 +3237,12 @@ final class DictationController: ObservableObject {
                 return
             }
             do {
-                let result = try await held.coordinator.completePressToTalk(
-                    sessionID: held.sessionID,
+                let result = try await coordinator.completePressToTalk(
+                    sessionID: sessionID,
                     languageHints: ["en-US"],
                     copyingBecause: copyReason
                 )
+                retryEnded(sessionID)
                 // As for Stop: a cancel that came after the text was committed
                 // still reports what happened; any other cancel shows nothing.
                 let insertionCommitted = result.status == .inserted || result.status == .copiedOnly
@@ -2906,21 +3256,45 @@ final class DictationController: ObservableObject {
                    acceptsCancelledCommit || recordingStateMachine.state == .transcribing {
                     await finishDictation(
                         result,
-                        context: held.context,
+                        context: context,
                         taskID: taskID,
                         acceptsCancelledCommit: acceptsCancelledCommit
                     )
                 }
             } catch {
-                await held.coordinator.cancel(sessionID: held.sessionID)
+                let keptID = await keepFailedRecording(sessionID: sessionID, coordinator: coordinator, taskID: taskID)
+                await coordinator.cancel(sessionID: sessionID)
                 if !Task.isCancelled, !isTearingDown, completionTaskID == taskID {
-                    await presentTranscriptionFailure(error)
+                    await presentTranscriptionFailure(error, keptRecordingID: keptID)
                 }
             }
             await finishCompletionTask(id: taskID)
         }
         completionTask = task
         completionTasks[taskID] = task
+    }
+
+    /// Keeps the recording of a failed transcription, unless it was discarded or Steno is
+    /// quitting. Returns its ID when it was kept.
+    private func keepFailedRecording(
+        sessionID: SessionID,
+        coordinator: any DictationSessionCoordinating,
+        taskID: UUID,
+        microphoneWasOn: Bool = true
+    ) async -> SessionID? {
+        let failed = await coordinator.takeKeptRecording(sessionID: sessionID)
+        retryEnded(sessionID)
+        guard let recording = failed else { return nil }
+        guard !Task.isCancelled, !isTearingDown, microphoneWasOn, recording.isAvailable else {
+            recording.discard()
+            return nil
+        }
+        let dictation = completingDictations[taskID]
+        kept.keep(KeptRecordings.Item(
+            recording: recording,
+            neverInserts: recording.mayHaveInserted || dictation?.savesOnly == true || dictation?.neverInserts == true
+        ))
+        return sessionID
     }
 
     /// Ends the Undo window. The held recording is canceled, which deletes
@@ -2955,6 +3329,7 @@ final class DictationController: ObservableObject {
         activeCoordinatorStart = nil
         let sessionCoordinator = coordinator
         let captureHandoff = activeCaptureStartHandoff
+        let microphoneWasOn = microphoneIsOn
         let captureStopCapability = currentCaptureStopCapability
             ?? captureHandoff?.request(.stop)
         captureStopCapability?.markStopRequested()
@@ -2967,7 +3342,7 @@ final class DictationController: ObservableObject {
             }
             guard let capability else {
                 if let startFailure = captureHandoff?.startFailure {
-                    return .startFailed(message: startFailure)
+                    return .startFailed(startFailure)
                 }
                 return .unavailable
             }
@@ -3020,7 +3395,10 @@ final class DictationController: ObservableObject {
 
         let taskID = UUID()
         completionTaskID = taskID
-        let task = Task {
+        if let sessionCoordinator {
+            completingDictations[taskID] = CompletingDictation(coordinator: sessionCoordinator)
+        }
+        let task = Task { [self] in
             guard !isTearingDown,
                   completionTaskID == taskID
             else {
@@ -3059,8 +3437,8 @@ final class DictationController: ObservableObject {
                 switch captureStopResult {
                 case .unavailable:
                     break
-                case .startFailed(let message):
-                    throw CaptureStartFailure(message: message)
+                case .startFailed(let failure):
+                    throw failure
                 case .stopped(let capability):
                     if resolvedSessionID == nil {
                         resolvedSessionID = capability.sessionID
@@ -3095,6 +3473,10 @@ final class DictationController: ObservableObject {
                 }
 
                 status = "Transcribing..."
+                completingDictations[taskID]?.sessionID = activeSessionID
+                if completingDictations[taskID]?.savesOnly == true {
+                    await sessionCoordinator.withholdInsertion(sessionID: activeSessionID)
+                }
                 let result = try await sessionCoordinator.completePressToTalk(
                     sessionID: activeSessionID,
                     languageHints: ["en-US"],
@@ -3125,10 +3507,15 @@ final class DictationController: ObservableObject {
                     result,
                     context: sessionContext,
                     taskID: taskID,
-                    acceptsCancelledCommit: acceptsCancelledCommit
+                    acceptsCancelledCommit: acceptsCancelledCommit,
+                    microphoneWasOn: microphoneWasOn
                 )
             } catch {
+                var keptID: SessionID?
                 if let resolvedSessionID, !captureCancelledAfterStopFailure {
+                    keptID = await keepFailedRecording(
+                        sessionID: resolvedSessionID, coordinator: sessionCoordinator, taskID: taskID,
+                        microphoneWasOn: microphoneWasOn)
                     await sessionCoordinator.cancel(sessionID: resolvedSessionID)
                 }
                 if !releasedMedia {
@@ -3139,7 +3526,7 @@ final class DictationController: ObservableObject {
                    !isTearingDown,
                    completionTaskID == taskID
                 {
-                    await presentTranscriptionFailure(error)
+                    await presentTranscriptionFailure(error, microphoneWasOn: microphoneWasOn, keptRecordingID: keptID)
                 }
             }
             await finishCompletionTask(id: taskID)
@@ -3154,23 +3541,33 @@ final class DictationController: ObservableObject {
         _ result: InsertResult,
         context: AppContext?,
         taskID: UUID,
-        acceptsCancelledCommit: Bool = false
+        acceptsCancelledCommit: Bool = false,
+        microphoneWasOn: Bool = true
     ) async {
-        switch result.status {
-        case .inserted:
-            lastTranscript = result.insertedText
-            status = "Transcript inserted."
+        let delivery = result.delivery
+        let heardNothing = delivery == .noSpeech && !microphoneWasOn
+        if delivery != .noSpeech { lastTranscript = result.insertedText }
+        switch delivery {
+        case .inserted, .sent:
+            status = delivery == .inserted ? "Transcript inserted." : "Transcript typed."
             lastError = ""
-        case .copiedOnly:
-            lastTranscript = result.insertedText
-            status = copiedOnlyStatusMessage(for: result)
+        case .pasteSent, .notPasted, .copied:
+            status = clipboardStatus(for: result)
             if let reason = result.errorMessage {
                 reportError(reason, fixedIn: .output)
             } else {
                 lastError = ""
             }
+        case .unconfirmed:
+            status = DictationResultPresentation.unconfirmed
+            lastError = result.errorMessage ?? ""
+        case .failed where result.errorMessage == SessionCoordinator.sleptBeforeInserting:
+            // A failed save adds its own sentence below.
+            status = result.historyWarning == nil
+                ? "Your Mac went to sleep, so the dictation is in History only."
+                : SessionCoordinator.sleptBeforeInserting
+            lastError = ""
         case .failed:
-            lastTranscript = result.insertedText
             status = "Transcript ready but insertion failed."
             let reason = result.errorMessage ?? "Insertion chain exhausted."
             reportError(reason, fixedIn: .output)
@@ -3185,6 +3582,8 @@ final class DictationController: ObservableObject {
         }
         if resultShownForTaskID == taskID {
             resultShownForTaskID = nil
+        } else if heardNothing {
+            showMicrophoneWasNotOn()
         } else {
             presentResult(result, context: context, countsTowardSuccessNotices: true)
         }
@@ -3193,13 +3592,12 @@ final class DictationController: ObservableObject {
             status = "\(status) \(fallbackWarning)"
         }
 
-        if let captureWarning = result.captureWarning {
+        if let captureWarning = result.captureWarning, !heardNothing {
             presentCaptureWarning(captureWarning, for: result.status)
         }
 
-        if let analyticsWarning = result.usageAnalyticsWarning {
-            usageAnalyticsWriteWarning = analyticsWarning
-        }
+        // A later dictation that saved its numbers ends the warning about an earlier one.
+        usageAnalyticsWriteWarning = result.usageAnalyticsWarning ?? ""
 
         if result.historyWarning != nil {
             presentHistorySaveFailure(for: result)
@@ -3241,18 +3639,27 @@ final class DictationController: ObservableObject {
     }
 
     /// Transcription or recording failed; nothing was inserted.
-    private func presentTranscriptionFailure(_ error: Error) async {
+    private func presentTranscriptionFailure(
+        _ error: Error,
+        microphoneWasOn: Bool = true,
+        keptRecordingID: SessionID? = nil
+    ) async {
+        overlayRecordingID = keptRecordingID
         let isRecordingFailure = error is CaptureStartFailure
             || error is PromptCaptureStopError
-        if isRecordingFailure {
+        if !microphoneWasOn, !(error is CaptureStartFailure) {
+            // A recording stopped as the microphone turned on can be an empty file.
+            showMicrophoneWasNotOn()
+        } else if isRecordingFailure {
             status = "Recording failed"
             lastError = error.localizedDescription
-            showOverlay(.failure(message: error is CaptureStartFailure ? Self.recordingDidNotStart : Self.recordingDidNotFinish))
+            showOverlay(.failure(message: (error as? CaptureStartFailure).map(Self.startFailureLine) ?? Self.recordingDidNotFinish))
         } else {
-            status = "Transcription failed"
+            status = keptRecordingID == nil ? "Transcription failed" : "Transcription failed. Recording kept."
             reportError(error.localizedDescription, fixedIn: .engine)
             let modelIsMissing = !speechModelExists(preferences.dictation.modelPath)
-            showOverlay(.result(modelIsMissing ? .speechModelMissing : .transcriptionFailed, showsWords: true))
+            showOverlay(.result(modelIsMissing ? .speechModelMissing : .transcriptionFailed(recordingKept: keptRecordingID != nil), showsWords: true))
+            refreshSpeechModelAvailability()
         }
         recordingStateMachine.markTranscriptionFailed()
         await applyDeferredRebuildIfNeeded()
@@ -3264,6 +3671,12 @@ final class DictationController: ObservableObject {
     /// what happened. It says these instead; the system's message goes to the window's error.
     static let recordingDidNotStart = "Couldn’t start recording."
     static let recordingDidNotFinish = "Couldn’t finish recording."
+    static let microphoneNotResponding = "Microphone didn’t turn on. Try again."
+    static let microphoneWasNotOn = "The microphone wasn’t on yet. Nothing was recorded."
+
+    private static func startFailureLine(_ failure: CaptureStartFailure) -> String {
+        failure.microphoneNeverAnswered ? microphoneNotResponding : recordingDidNotStart
+    }
 
     /// Shows the overlay result for a finished insertion under the After
     /// inserting rule. Nothing recognized as speech shows "No speech
@@ -3280,7 +3693,8 @@ final class DictationController: ObservableObject {
             : RecoverableDictation(text: result.insertedText, concealed: result.copyIsConcealed == true)
         guard let overlayResult = DictationResultPresentation.overlayResult(
             for: result,
-            appName: Self.displayName(of: context)
+            appName: Self.displayName(of: context),
+            hasHistoryEntry: unsavedLastDictation == nil
         ) else {
             // The island has one line: the full warning, which names the microphone, goes to the
             // window's status and error.
@@ -3294,7 +3708,7 @@ final class DictationController: ObservableObject {
         )
         switch presentation {
         case .overlay(let state):
-            showOverlay(state, insertedWords: DictationResultPresentation.overlayWords(for: result, state: state))
+            showOverlay(state, insertedWords: DictationResultPresentation.overlayWords(for: result, state: state), landing: result.landing)
             if countsTowardSuccessNotices, DictationResultPresentation.isSuccessNoticeWithWords(state) {
                 recordSuccessNoticeShown()
             }
@@ -3330,10 +3744,27 @@ final class DictationController: ObservableObject {
         _ = preferencesWriter.enqueueSuccessNoticeCount(shown + 1, fallback: snapshot)
     }
 
+    /// Keeps where the overlay was moved to and how large it was made.
+    private func saveOverlayArrangement(_ arrangement: OverlayArrangement) {
+        let old = preferences.recording.overlayArrangement
+        preferences.recording.overlayArrangement = arrangement
+        let kept = preferences.recording.overlayArrangement
+        guard kept != old else { return }
+        guard !isIsolatedPreview else { return }
+        // Like the count above: a place that wasn't written is lost at the next launch, no more.
+        _ = preferencesWriter.enqueueOverlayArrangement(kept, fallback: preferences)
+    }
+
+    /// Puts the overlay back at the top center at its usual size, at once.
+    func resetOverlay() {
+        overlay.arrangement = OverlayArrangement()
+        saveOverlayArrangement(OverlayArrangement())
+    }
+
     /// Shows `state`. The overlay times it and holds it while the pointer rests on it; the
     /// controller only chooses the state and asks the overlay to finish it afterwards.
-    private func showOverlay(_ state: OverlayState, insertedWords: String? = nil) {
-        overlay.show(state: state, insertedWords: insertedWords)
+    private func showOverlay(_ state: OverlayState, insertedWords: String? = nil, landing: InsertionLanding? = nil) {
+        overlay.show(state: state, insertedWords: insertedWords, landing: landing)
         dismissOverlaySoon()
     }
 
@@ -3499,7 +3930,7 @@ final class DictationController: ObservableObject {
         }
     }
 
-    private func markStartFailed(error: Error, generation: UUID) async {
+    private func markStartFailed(error: Error, mode: RecordingMode, generation: UUID) async {
         guard activeSessionGeneration == generation, !isTearingDown else { return }
         activeStartTask = nil
         activeSessionGeneration = nil
@@ -3520,7 +3951,11 @@ final class DictationController: ObservableObject {
         recordingStateMachine.markTranscriptionFailed()
         status = "Failed to start"
         lastError = error.localizedDescription
-        showOverlay(.failure(message: Self.recordingDidNotStart))
+        // Option shortcuts stay silent while the microphone does not answer.
+        showWhenPressIsDictation(mode: mode) { [weak self] in
+            guard let self, !isTearingDown, recordingStateMachine.state == .idle else { return }
+            showOverlay(.failure(message: Self.startFailureLine(CaptureStartFailure(error))))
+        }
         await applyDeferredRebuildIfNeeded()
         await applyDeferredMemoryPressureUnloadIfNeeded()
         let deferredMediaTokens = self.deferredMediaTokens
@@ -3565,6 +4000,7 @@ final class DictationController: ObservableObject {
 
     private func finishCompletionTask(id: UUID) async {
         completionTasks.removeValue(forKey: id)
+        completingDictations.removeValue(forKey: id)
         if completionTaskID == id {
             completionTask = nil
             completionTaskID = nil
@@ -3606,6 +4042,8 @@ final class DictationController: ObservableObject {
         applyDockVisibility(showDockIcon: newValue.general.showDockIcon)
         applyOverlayAppearance(for: newValue.appearance)
         overlay.setLiveTranscriptEnabled(newValue.dictation.showLiveTranscriptWhileRecording)
+        overlay.setCaptionsEnabled(newValue.recording.showsCaptions)
+        overlay.arrangement = newValue.recording.overlayArrangement ?? OverlayArrangement()
         // With Hold Option to talk off, Option's release is no longer
         // reported, so the recording in progress stops here and is transcribed.
         if endsOptionRecording {
@@ -3772,9 +4210,7 @@ final class DictationController: ObservableObject {
         guard !isTearingDown, !isRuntimeUnloadingForSystemEvent else { return }
         isRuntimeUnloadingForSystemEvent = true
         defer { isRuntimeUnloadingForSystemEvent = false }
-        if recordingStateMachine.state != .idle {
-            cancelActiveRecording()
-        }
+        await finishDictationBeforeSleep()
         // Unloading drops parked recordings, so a discarded one can no longer
         // be restored. Say so before it happens.
         await cleanupTask?.value
@@ -3785,8 +4221,37 @@ final class DictationController: ObservableObject {
             await completion.value
         }
         await waitForRuntimeRebuilds()
+        guard recordingStateMachine.state == .idle else {
+            // Finishing took until after wake, and a new dictation has begun. Unloading would end
+            // it, so that waits until it is done.
+            pendingMemoryPressureRuntimeUnload = true
+            return
+        }
         await coordinator?.unloadTranscriptionRuntime()
         await applyDeferredRebuildIfNeeded(allowDuringSystemEvent: true)
+    }
+
+    /// Closes the microphone before the Mac sleeps and keeps what was said. Transcription finishes
+    /// before sleep or on wake, and its text goes only to History: by then another app or field
+    /// can be in front.
+    private func finishDictationBeforeSleep() async {
+        guard recordingStateMachine.state != .idle else { return }
+        if let confirmation = pressToTalkConfirmation, !confirmation.isConfirmed {
+            // Option may still turn out to be part of a keyboard shortcut.
+            pressToTalkDiscarded()
+            return
+        }
+        stopRecording()
+        // Nothing was recorded: the microphone had not turned on yet.
+        guard recordingStateMachine.state != .idle else { return }
+        guard let completionTaskID, let completing = completingDictations[completionTaskID] else {
+            cancelActiveRecording()
+            return
+        }
+        completingDictations[completionTaskID]?.savesOnly = true
+        if let sessionID = completing.sessionID {
+            await completing.coordinator.withholdInsertion(sessionID: sessionID)
+        }
     }
 
     private func requestRetainedRuntimeUnloadForMemoryPressure() async {
@@ -3840,6 +4305,16 @@ final class DictationController: ObservableObject {
         )
         showLaunchAtLoginNotice(outcome.notice, requestedPreference: requestedPreference)
         return outcome.preference
+    }
+
+    /// After a save that failed, puts macOS's login item back to match the settings that are still
+    /// saved. Returns what macOS reports.
+    private func restoreLoginItem(to saved: Bool, from snapshot: AppPreferences) -> Bool {
+        guard snapshot.general.launchAtLoginEnabled != saved else { return saved }
+        return applyLaunchAtLoginChange(
+            requestedPreference: saved,
+            previousPreference: snapshot.general.launchAtLoginEnabled
+        )
     }
 
     /// Reads the login item from macOS, which the user can change in System
@@ -3919,12 +4394,8 @@ final class DictationController: ObservableObject {
         AppContext.classified(bundleIdentifier: bundleID, appName: StenoDesign.appDisplayName(for: bundleID))
     }
 
-    private func copiedOnlyStatusMessage(for result: InsertResult) -> String {
-        if result.pasteAttempted == true {
-            // Steno restores the previous clipboard shortly after pasting, so
-            // this must not suggest pasting again.
-            return "Transcript pasted."
-        }
+    private func clipboardStatus(for result: InsertResult) -> String {
+        if result.delivery == .pasteSent { return DictationResultPresentation.pasteAnnouncement() + "." }
         switch result.copyReason {
         case .secureField:
             return "Secure text field—final text copied instead of typed."
@@ -3937,15 +4408,13 @@ final class DictationController: ObservableObject {
         case .accessibilityOff:
             return "Transcript copied. Auto-paste unavailable until Accessibility is re-granted for this Steno build."
         case .clipboardChanged:
-            // Another app's text is on the clipboard now, so Cmd+V would paste that.
-            return "Not pasted: the clipboard changed first. The transcript is in History."
+            return DictationResultPresentation.clipboardChanged
         case .noTextField, .other, nil:
             return "Transcript copied to clipboard. Paste with Cmd+V."
         }
     }
 
     private func applyOverlayAppearance(for appearance: AppPreferences.Appearance) {
-        let theme = StenoDesign.theme(for: appearance)
         let panelAppearance: NSAppearance?
         switch appearance.mode {
         case .system: panelAppearance = nil
@@ -3953,7 +4422,7 @@ final class DictationController: ObservableObject {
         case .dark: panelAppearance = NSAppearance(named: .darkAqua)
         }
         overlay.updateAppearance(panelAppearance)
-        overlay.updateAccentColor(NSColor(theme.accent), glowColor: NSColor(theme.accentGlow))
+        overlay.color = appearance.color
     }
 
     /// Selects a display from content-free frontmost-window geometry captured at
@@ -4139,6 +4608,13 @@ struct SessionCleanupStartGate {
 
     mutating func cancelDeferredPressToTalkStart() -> Bool {
         guard isCleanupInProgress, deferredMode == .pressToTalk else { return false }
+        deferredMode = nil
+        return true
+    }
+
+    /// Calls off the waiting start, whichever key asked for it.
+    mutating func cancelDeferredStart() -> Bool {
+        guard isCleanupInProgress, deferredMode != nil else { return false }
         deferredMode = nil
         return true
     }
