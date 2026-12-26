@@ -71,23 +71,26 @@ public enum WarmRuntimeBenchmarkRunner {
         retained: RetainedWhisperTranscriptionEngine,
         identity: BenchmarkArtifactIdentity
     ) async throws -> WarmRuntimeBenchmarkArtifact {
-        emitProgress("cli-comparison")
-        var cliTimings: [Double] = []
-        var cliDurations: [Int?] = []
-        var cliTranscripts: [RawTranscript] = []
-
-        for index in 0..<configuration.comparisonIterations {
-            let benchmarkCase = cases[index % cases.count]
-            let measurement = try await measure {
-                try await cli.transcribe(
-                    audioURL: benchmarkCase.audioURL,
-                    request: benchmarkCase.request
-                )
+        func compare(_ engine: any TranscriptionEngine) async throws -> (
+            latency: WarmRuntimeLatencySummary, transcripts: [RawTranscript]
+        ) {
+            var timings: [Double] = []
+            var durations: [Int?] = []
+            var transcripts: [RawTranscript] = []
+            for index in 0..<configuration.comparisonIterations {
+                let recording = cases[index % cases.count]
+                let measurement = try await measure {
+                    try await engine.transcribe(audioURL: recording.audioURL, request: recording.request)
+                }
+                timings.append(measurement.elapsedMS)
+                durations.append(recording.audioDurationMS)
+                transcripts.append(measurement.value)
             }
-            cliTimings.append(measurement.elapsedMS)
-            cliDurations.append(benchmarkCase.audioDurationMS)
-            cliTranscripts.append(measurement.value)
+            return (WarmRuntimeDistribution.summarize(milliseconds: timings, audioDurationMilliseconds: durations), transcripts)
         }
+
+        emitProgress("cli-comparison")
+        let baseline = try await compare(cli)
 
         emitProgress("retained-cold-load")
         let coldCase = cases[0]
@@ -104,22 +107,7 @@ public enum WarmRuntimeBenchmarkRunner {
         ) != nil else {
             throw WarmRuntimeBenchmarkError.helperProcessNotFound
         }
-        var warmTimings: [Double] = []
-        var warmDurations: [Int?] = []
-        var warmTranscripts: [RawTranscript] = []
-
-        for index in 0..<configuration.comparisonIterations {
-            let benchmarkCase = cases[index % cases.count]
-            let measurement = try await measure {
-                try await retained.transcribe(
-                    audioURL: benchmarkCase.audioURL,
-                    request: benchmarkCase.request
-                )
-            }
-            warmTimings.append(measurement.elapsedMS)
-            warmDurations.append(benchmarkCase.audioDurationMS)
-            warmTranscripts.append(measurement.value)
-        }
+        let warm = try await compare(retained)
 
         emitProgress("retained-resource-series")
         await retained.unloadRetainedResources()
@@ -192,11 +180,11 @@ public enum WarmRuntimeBenchmarkRunner {
             )
         }
         let cliRepeatability = try WarmRuntimeRepeatabilitySummary.measure(
-            reference: cliTranscripts[0],
+            reference: baseline.transcripts[0],
             repetitions: cliIdenticalAudioRepetitions
         )
         let retainedRepeatability = try WarmRuntimeRepeatabilitySummary.measure(
-            reference: cliTranscripts[0],
+            reference: baseline.transcripts[0],
             repetitions: retainedIdenticalAudioRepetitions
         )
 
@@ -235,10 +223,7 @@ public enum WarmRuntimeBenchmarkRunner {
             identity: identity,
             configuration: configurationSummary,
             sampleCount: manifest.samples.count,
-            cli: WarmRuntimeDistribution.summarize(
-                milliseconds: cliTimings,
-                audioDurationMilliseconds: cliDurations
-            ),
+            cli: baseline.latency,
             retainedModelLoad: WarmRuntimeDistribution.summarize(
                 milliseconds: [modelLoadMeasurement.elapsedMS],
                 audioDurationMilliseconds: [nil]
@@ -247,14 +232,11 @@ public enum WarmRuntimeBenchmarkRunner {
                 milliseconds: [coldInferenceMeasurement.elapsedMS],
                 audioDurationMilliseconds: [coldCase.audioDurationMS]
             ),
-            retainedWarm: WarmRuntimeDistribution.summarize(
-                milliseconds: warmTimings,
-                audioDurationMilliseconds: warmDurations
-            ),
+            retainedWarm: warm.latency,
             coordinatorProxy: coordinatorProxy,
             parity: WarmRuntimeParitySummary.compare(
-                baseline: cliTranscripts,
-                retained: warmTranscripts
+                baseline: baseline.transcripts,
+                retained: warm.transcripts
             ),
             cliRepeatability: cliRepeatability,
             retainedRepeatability: retainedRepeatability,
@@ -281,9 +263,6 @@ public enum WarmRuntimeBenchmarkRunner {
         configuration: WarmRuntimeBenchmarkConfiguration
     ) async -> [WarmRuntimeBenchmarkCase] {
         let manifestURL = URL(fileURLWithPath: configuration.manifestPath)
-        let manifestDirectory = manifestURL.hasDirectoryPath
-            ? manifestURL
-            : manifestURL.deletingLastPathComponent()
         let lexiconService = PersonalLexiconService(entries: configuration.lexicon.entries)
         var cases: [WarmRuntimeBenchmarkCase] = []
         cases.reserveCapacity(manifest.samples.count)
@@ -291,13 +270,11 @@ public enum WarmRuntimeBenchmarkRunner {
         for sample in manifest.samples {
             let appContext = sample.appContextPreset?.appContext ?? .unknown
             let hotTerms = await lexiconService.hotTerms(for: appContext, limit: 8)
-            let audioURL = sample.audioPath.hasPrefix("/")
-                ? URL(fileURLWithPath: sample.audioPath)
-                : manifestDirectory.appendingPathComponent(sample.audioPath)
+            let audioURL = sample.audioURL(relativeTo: manifestURL)
             cases.append(
                 WarmRuntimeBenchmarkCase(
                     audioURL: audioURL,
-                    audioDurationMS: sample.audioDurationMS,
+                    audioDurationMS: BenchmarkRunner.measuredDurationMS(at: audioURL),
                     appContext: appContext,
                     request: TranscriptionRequest(
                         languageHints: [sample.languageHint ?? configuration.language],
@@ -652,33 +629,24 @@ private enum WarmRuntimeCoordinatorProxy {
 
         for index in 0..<iterations {
             let benchmarkCase = cases[index % cases.count]
-            let captureService = WarmBenchmarkAudioCaptureService(sourceAudioURL: benchmarkCase.audioURL)
-            let recorder = WarmCoordinatorTimingRecorder()
-            let historyURL = URL(fileURLWithPath: NSTemporaryDirectory())
-                .appendingPathComponent("steno-warm-benchmark-history-\(UUID().uuidString).json")
-            let insertionService = WarmTimedInsertionService(
-                base: InsertionService(
-                    transports: [ClosureInsertionTransport(method: .direct) { _, _ in }]
-                ),
-                recorder: recorder
-            )
-            let historyStore = WarmTimedHistoryStore(
-                base: HistoryStore(
-                    storageURL: historyURL
-                ),
-                recorder: recorder
-            )
-            let coordinator = SessionCoordinator(
-                captureService: captureService,
-                transcriptionEngine: WarmTimedTranscriptionEngine(base: engine, recorder: recorder),
-                cleanupEngine: WarmTimedCleanupEngine(base: RuleBasedCleanupEngine(), recorder: recorder),
-                insertionService: insertionService,
-                historyStore: historyStore,
-                lexiconService: PersonalLexiconService(entries: lexicon.entries),
-                styleProfileService: StyleProfileService(globalProfile: profile)
-            )
+            let observation = try await BenchmarkReplay.run(source: benchmarkCase.audioURL) { captureService in
+                let recorder = WarmCoordinatorTimingRecorder()
+                let insertionService = WarmTimedInsertionService(
+                    base: InsertionService(
+                        transports: [ClosureInsertionTransport(method: .direct) { _, _ in }]
+                    ),
+                    recorder: recorder
+                )
+                let coordinator = SessionCoordinator(
+                    captureService: captureService,
+                    transcriptionEngine: WarmTimedTranscriptionEngine(base: engine, recorder: recorder),
+                    cleanupEngine: WarmTimedCleanupEngine(base: RuleBasedCleanupEngine(), recorder: recorder),
+                    insertionService: insertionService,
+                    historyStore: WarmTimedHistoryStore(base: captureService.history, recorder: recorder),
+                    lexiconService: PersonalLexiconService(entries: lexicon.entries),
+                    styleProfileService: StyleProfileService(globalProfile: profile)
+                )
 
-            do {
                 let sessionID = try await coordinator.startPressToTalk(appContext: benchmarkCase.appContext)
                 let started = ContinuousClock.now
                 await recorder.begin(at: started)
@@ -689,15 +657,9 @@ private enum WarmRuntimeCoordinatorProxy {
                 await recorder.recordCoordinatorReturn(
                     WarmRuntimeBenchmarkRunner.elapsedMilliseconds(from: started, to: .now)
                 )
-                observations.append(await recorder.snapshot())
-            } catch {
-                await captureService.cleanup()
-                try? FileManager.default.removeItem(at: historyURL)
-                throw error
+                return await recorder.snapshot()
             }
-
-            await captureService.cleanup()
-            try? FileManager.default.removeItem(at: historyURL)
+            observations.append(observation)
         }
         return summarize(observations)
     }
@@ -731,41 +693,6 @@ private struct WarmCoordinatorObservation: Sendable {
     var historyMS: Double?
     var stopToInsertionCompletionMS: Double?
     var coordinatorReturnMS: Double?
-}
-
-private actor WarmBenchmarkAudioCaptureService: AudioCaptureService {
-    private let sourceAudioURL: URL
-    private var temporaryDirectories: [URL] = []
-
-    init(sourceAudioURL: URL) {
-        self.sourceAudioURL = sourceAudioURL
-    }
-
-    func beginCapture(sessionID: SessionID) async throws {
-        _ = sessionID
-    }
-
-    func endCapture(sessionID: SessionID) async throws -> URL {
-        _ = sessionID
-        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("steno-warm-benchmark-audio-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        temporaryDirectories.append(directory)
-        let copiedURL = directory.appendingPathComponent(sourceAudioURL.lastPathComponent)
-        try FileManager.default.copyItem(at: sourceAudioURL, to: copiedURL)
-        return copiedURL
-    }
-
-    func cancelCapture(sessionID: SessionID) async {
-        _ = sessionID
-    }
-
-    func cleanup() {
-        for directory in temporaryDirectories {
-            try? FileManager.default.removeItem(at: directory)
-        }
-        temporaryDirectories.removeAll()
-    }
 }
 
 private actor WarmCoordinatorTimingRecorder {

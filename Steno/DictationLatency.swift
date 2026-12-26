@@ -42,9 +42,9 @@ enum DictationLatency {
     @MainActor
     static func tourStep(_ name: String) {
         let t = MainThreadWatch.self
-        logger.notice("tour total cpu \(t.tourCPU, privacy: .public) ms, \(t.tourInstructionsM, privacy: .public) Minstr, \(t.tourOver16, privacy: .public) over 16, \(t.tourOver50, privacy: .public) over 50, max \(t.tourMaxCPU, privacy: .public) ms")
-        sink.withLock { $0 }?("tour total cpu \(t.tourCPU) ms, \(t.tourInstructionsM) Minstr, \(t.tourOver16) over 16, \(t.tourOver50) over 50, max \(t.tourMaxCPU) ms", ProcessInfo.processInfo.systemUptime)
-        t.tourCPU = 0; t.tourInstructionsM = 0; t.tourOver16 = 0; t.tourOver50 = 0; t.tourMaxCPU = 0
+        logger.notice("tour total cpu \(t.tourCPU, privacy: .public) ms, \(t.tourInstructionsM, privacy: .public) Minstr, \(t.tourOver16, privacy: .public) over 16, \(t.tourOver50, privacy: .public) over 50, max \(t.tourMaxCPU, privacy: .public) ms, \(t.tourOver8, privacy: .public) over 8")
+        sink.withLock { $0 }?("tour total cpu \(t.tourCPU) ms, \(t.tourInstructionsM) Minstr, \(t.tourOver16) over 16, \(t.tourOver50) over 50, max \(t.tourMaxCPU) ms, \(t.tourOver8) over 8", ProcessInfo.processInfo.systemUptime)
+        t.tourCPU = 0; t.tourInstructionsM = 0; t.tourOver8 = 0; t.tourOver16 = 0; t.tourOver50 = 0; t.tourMaxCPU = 0
         logger.notice("\(name, privacy: .public)")
     }
 
@@ -75,7 +75,7 @@ enum DictationLatency {
         /// Instructions retired by this process so far. Unlike time, the count does not grow when
         /// the machine is busy with other work, so two builds can be compared on a loaded Mac.
         /// Everything the main thread did since the last tour step, whatever the stretch length.
-        static var tourCPU = 0, tourInstructionsM = 0, tourOver16 = 0, tourOver50 = 0, tourMaxCPU = 0
+        static var tourCPU = 0, tourInstructionsM = 0, tourOver8 = 0, tourOver16 = 0, tourOver50 = 0, tourMaxCPU = 0
         /// The tour's own work inside the current busy stretch, taken off its totals.
         static var uncountedInstructions: UInt64 = 0, uncountedCPU: UInt64 = 0
 
@@ -117,6 +117,8 @@ enum DictationLatency {
                         let instructionsM = Int((retired &- min(uncountedInstructions, retired)) / 1_000_000)
                         tourCPU += cpu
                         tourInstructionsM += instructionsM
+                        // A frame lasts 8 ms on a 120 Hz display and 16 ms at 60 Hz.
+                        if spent &- min(uncountedCPU, spent) >= 8_333_333 { tourOver8 += 1 }
                         if cpu >= 16 { tourOver16 += 1 }
                         if cpu >= 50 { tourOver50 += 1 }
                         tourMaxCPU = max(tourMaxCPU, cpu)
