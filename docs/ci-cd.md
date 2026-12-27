@@ -67,6 +67,8 @@ A new commit, or a newer main, needs a new test. If the change touches a file th
 
 Merge with `land.py`, not with GitHub's button. GitHub enforces only that the three checks passed and that the branch contains the newest main. `land.py merge` also requires the saved test result, the answer about security findings, and a main without an unexplained failure. `mac-tests` is the maintainer's own statement, and GitHub can't check it. That is why a release never relies on it.
 
+GitHub also asks for one approving review, and nobody can approve their own pull request. The repository's owner is the only exception to that rule, and `land.py` uses it only for the owner's own changes. Someone else's change still needs the review. The three checks have no exception.
+
 Never run someone else's change on your own Mac. Read all of it, then let GitHub run it:
 
 ```bash

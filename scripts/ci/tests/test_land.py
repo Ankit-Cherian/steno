@@ -164,7 +164,7 @@ class LandTests(unittest.TestCase):
         self.assertEqual(self.state(), 'success')
         [command] = self.merge()
         self.assertEqual(command[-2:], ['--match-head-commit', self.head])
-        self.assertNotIn('--admin', command)
+        self.assertIn('--admin', command, 'nobody can approve their own pull request')
 
     def test_only_a_clean_commit_ahead_of_main_is_tested(self):
         self.write('new.swift', '')
@@ -366,7 +366,8 @@ class LandTests(unittest.TestCase):
         self.refuse('still running', 'post', 1, from_github=True)
         running['status'] = 'completed'
         self.call('post', 1, from_github=True)
-        self.assertEqual(len(self.merge()), 1)
+        [command] = self.merge()
+        self.assertNotIn('--admin', command, "someone else's change still needs a review")
 
     def test_a_green_retry_does_not_excuse_someone_elses_failed_run(self):
         self.pull(1, login='someone', repository='someone/project')
