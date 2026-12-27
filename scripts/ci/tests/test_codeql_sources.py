@@ -54,14 +54,16 @@ class ScannedSourcesTests(Fixture):
                             'output': f'src/library.dir/{name}.o'})
         (self.build / 'compile_commands.json').write_text(json.dumps(entries))
 
-    def check(self, language, sources, databases=None, database=None):
+    def check(self, language, sources, databases=None, database=None, beside=()):
         with zipfile.ZipFile(self.database / 'src.zip', 'w') as archive:
             for path in sources:
                 archive.writestr(f'{self.root}/{path}'.lstrip('/'), '')
+            for path in beside:
+                archive.writestr(f'{self.root.parent}/{path}'.lstrip('/'), '')
             archive.writestr('Applications/Xcode.app/Header.h', '')
         return subprocess.run([sys.executable, str(CI / 'check-codeql-sources.py'), '--language', language, '--root', str(self.root),
                                '--databases', databases or json.dumps({database or language: str(self.database)}), '--build', str(self.build)],
-                              capture_output=True, text=True)
+                              cwd=self.root.parent, capture_output=True, text=True)
 
     def test_complete_scans_pass(self):
         result = self.check('swift', self.SWIFT)
@@ -107,6 +109,15 @@ class ScannedSourcesTests(Fixture):
             missing = self.check('cpp-source', [name for name in sources if name != gone], database='cpp')
             self.assertEqual(missing.returncode, 1)
             self.assertIn(gone, missing.stderr)
+
+    def test_the_scan_without_a_build_reads_nothing_else_in_the_checkout(self):
+        # CodeQL's own action once read the whole engine, 663 files, and failed on some of them.
+        result = self.check('cpp-source', LIST.read_text().split(), database='cpp', beside=('vendor/whisper.cpp/ggml/src/ggml-cuda/gla.cu', 'vendor/x.cpp'))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('read 2 files that Steno does not ship, such as vendor/whisper.cpp', result.stderr)
+        result = self.check('cpp-source', [*LIST.read_text().split(), 'engine/src/extra.cpp'], database='cpp')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('read 1 files that Steno does not ship, such as repo/engine/src/extra.cpp', result.stderr)
 
 
 class StagedSourcesTests(Fixture):

@@ -129,6 +129,12 @@ class SarifGateTests(unittest.TestCase):
             with self.assertRaises(GATE.ScanError):
                 GATE.inspect_sarif(self.document, CATEGORY)
 
+    def test_an_execution_error_says_what_went_wrong(self):
+        self.run['invocations'] = [{'executionSuccessful': True, 'toolExecutionNotifications': [
+            {'level': 'error', 'message': {'text': 'Extraction failed in engine/src/a.cpp'}}]}]
+        with self.assertRaisesRegex(GATE.ScanError, 'Extraction failed in engine/src/a.cpp'):
+            GATE.inspect_sarif(self.document, CATEGORY)
+
     def test_missing_or_malformed_file_fails(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

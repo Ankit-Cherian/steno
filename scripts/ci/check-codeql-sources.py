@@ -72,22 +72,30 @@ def unlisted(sources):
     return shipped - set(LIST.read_text().split())
 
 
+def strays(database, root, expected):
+    """Files that the scan read in the checkout, the scanned folder included, beyond the expected ones."""
+    checkout = Path.cwd().resolve()
+    listed = {(root / name).relative_to(checkout).as_posix() for name in expected}
+    return database_sources(database, checkout) - listed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--language', required=True, choices=('swift', 'cpp', 'cpp-source'),
                         help='cpp-source is the C++ scan without a build')
-    parser.add_argument('--databases', required=True, help='the db-locations output of codeql-action/analyze')
+    parser.add_argument('--databases', required=True, help='JSON with the database folder of each language, as codeql-action/analyze reports it')
     parser.add_argument('--root', type=Path, default=Path('.'))
     parser.add_argument('--build', type=Path, help='the CMake build directory, for cpp')
     args = parser.parse_args()
     try:
         root = args.root.resolve(strict=True)
         database = Path(json.loads(args.databases)[args.language.removesuffix('-source')])
-        extra = set()
+        extra = stray = set()
         if args.language == 'swift':
             expected = expected_swift(root)
         elif args.language == 'cpp-source':
             expected = set(LIST.read_text().split())
+            stray = strays(database, root, expected)
         else:
             if args.build is None:
                 raise ValueError('--build is required for cpp')
@@ -108,6 +116,9 @@ def main():
         print(f'Error: Steno ships {len(extra)} files that {LIST.name} leaves out, so pull requests would not scan them:', file=sys.stderr)
         for path in sorted(extra):
             print(f'  {path}', file=sys.stderr)
+        return 1
+    if stray:
+        print(f'Error: the {args.language} scan read {len(stray)} files that Steno does not ship, such as {min(stray)}.', file=sys.stderr)
         return 1
     print(f'The {args.language} scan read all {len(expected)} expected sources.')
     return 0

@@ -325,19 +325,33 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertEqual(job['runs-on'], 'ubuntu-24.04-arm')
         self.assertNotIn('permissions', job)
         runs = [step.get('run', '') for step in job['steps']]
-        uses = [str(step.get('uses', '')) for step in job['steps']]
         stage = runs.index('python3 scripts/ci/stage-cpp-scan.py --engine vendor/whisper.cpp --output build/cpp-source')
-        init = next(index for index, use in enumerate(uses) if use.startswith('github/codeql-action/init@'))
-        self.assertLess(stage, init)
-        self.assertEqual(job['steps'][init]['with'], {'languages': 'c-cpp', 'build-mode': 'none', 'queries': 'security-extended',
-                                                      'source-root': 'build/cpp-source'})
-        analyze = next(step for step in job['steps'] if step.get('id') == 'analyze')
-        self.assertEqual(analyze['with'], {'category': '/language:c-cpp-source', 'output': 'build/codeql-results', 'upload': 'never'})
+        # The scan action's mode without a build reads the whole checkout, so only the scanner is taken from it.
+        actions = [str(step['uses']).split('@')[0] for step in job['steps'] if 'codeql-action' in str(step.get('uses', ''))]
+        self.assertEqual(actions, ['github/codeql-action/setup-codeql'])
+        scan = next(index for index, step in enumerate(job['steps']) if step.get('name') == 'Scan')
+        self.assertLess(stage, scan)
+        self.assertEqual(job['steps'][scan]['env'], {'CODEQL': '${{ steps.codeql.outputs.codeql-path }}'})
+        with tempfile.TemporaryDirectory() as directory:
+            scanner = Path(directory) / 'codeql'
+            scanner.write_text('#!/bin/sh\necho "$@" >> "$RUNNER_TEMP/calls"\n[ "$2" != "$FAIL" ]\n')
+            scanner.chmod(0o755)
+            for fail, count in (('', 2), ('create', 1), ('analyze', 2)):
+                (Path(directory) / 'calls').write_text('')
+                result = subprocess.run(['bash', '-e', '-c', runs[scan]], cwd=directory,
+                                        env={**os.environ, 'CODEQL': str(scanner), 'RUNNER_TEMP': directory, 'FAIL': fail})
+                self.assertEqual(result.returncode == 0, not fail)
+                calls = (Path(directory) / 'calls').read_text().splitlines()
+                self.assertEqual(len(calls), count)
+        for option in ('--language=cpp', '--build-mode=none', '--source-root=build/cpp-source'):
+            self.assertIn(option, calls[0].split())
+        for option in ('codeql/cpp-queries:codeql-suites/cpp-security-extended.qls', '--sarif-category=/language:c-cpp-source',
+                       '--output=build/codeql-results/cpp.sarif'):
+            self.assertIn(option, calls[1].split())
 
     def test_each_scan_proves_which_sources_it_read(self):
         workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/security.yml').read_text())
-        for job, language, before, build in (('native-swift', 'swift', [], []), ('native-cpp', 'cpp', [], ['--build', 'vendor/whisper.cpp/build-steno']),
-                                             ('cpp-source', 'cpp-source', ['--root', 'build/cpp-source'], [])):
+        for job, language, build in (('native-swift', 'swift', []), ('native-cpp', 'cpp', ['--build', 'vendor/whisper.cpp/build-steno'])):
             with self.subTest(job=job):
                 steps = workflow['jobs'][job]['steps']
                 analyze = [index for index, step in enumerate(steps) if step.get('id') == 'analyze']
@@ -348,7 +362,14 @@ class WorkflowPolicyTests(unittest.TestCase):
                 command = check['run'].replace('"$DATABASES"', "'locations'")
                 for status in (0, 1):
                     self.assertEqual(self.run_with_fake_python(command, status),
-                                     ['scripts/ci/check-codeql-sources.py', '--language', language, *before, '--databases', 'locations', *build])
+                                     ['scripts/ci/check-codeql-sources.py', '--language', language, '--databases', 'locations', *build])
+        steps = workflow['jobs']['cpp-source']['steps']
+        check = steps[next(index for index, step in enumerate(steps) if step.get('name') == 'Scan') + 1]
+        command = check['run'].replace('$RUNNER_TEMP', '/temporary')
+        for status in (0, 1):
+            self.assertEqual(self.run_with_fake_python(command, status),
+                             ['scripts/ci/check-codeql-sources.py', '--language', 'cpp-source', '--root', 'build/cpp-source',
+                              '--databases', '{"cpp": "/temporary/cpp-source-database"}'])
 
     def test_only_pull_request_runs_can_be_cancelled_by_a_newer_run(self):
         for path, prefix in (('ci.yml', 'ci-'), ('security.yml', 'security-')):

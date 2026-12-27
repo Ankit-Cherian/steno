@@ -231,7 +231,9 @@ def inspect_sarif(document, category, records=None):
                 raise ScanError('CodeQL reported an unsuccessful invocation')
             for notification in invocation.get('toolExecutionNotifications', []):
                 if object_value(notification, 'notification').get('level') == 'error':
-                    raise ScanError('CodeQL reported an execution error')
+                    message = notification.get('message')
+                    text = message.get('text') if isinstance(message, dict) else None
+                    raise ScanError(f'CodeQL reported an execution error: {str(text)[:2000]}')
         extensions = array_value(tool.get('extensions', []), 'tool.extensions')
         components = [driver] + extensions
         rule_maps = []
