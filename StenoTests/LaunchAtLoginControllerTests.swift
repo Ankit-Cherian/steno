@@ -35,7 +35,7 @@ private final class LaunchAtLoginFixture {
 
     init(saved: AppPreferences? = nil) async {
         if let saved {
-            await AppPreferencesStore(storageURL: preferencesURL).save(saved)
+            #expect((try? await AppPreferencesStore(storageURL: preferencesURL).save(saved).get()) != nil)
         }
         let clipboard = MemoryClipboardService()
         controller = DictationController(
@@ -189,8 +189,8 @@ struct LaunchAtLoginFailedSaveTests {
         } else {
             controller.preferences = draft
             controller.savePreferences()
-            for _ in 0..<400 where login.status != .notRegistered || login.calls.isEmpty {
-                try? await Task.sleep(for: .milliseconds(10))
+            _ = await eventuallyOnMain {
+                !login.calls.isEmpty && login.status == .notRegistered && !controller.preferences.general.launchAtLoginEnabled
             }
         }
         let after = controller.preferences.general.launchAtLoginEnabled

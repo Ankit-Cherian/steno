@@ -76,11 +76,11 @@ struct MacHotkeyMonitorPasteLastShortcutTests {
         // key, which the event tap swallows before any key monitor sees it.
         let pressedAt = ProcessInfo.processInfo.systemUptime
         monitor.receive(.modifiersChanged([.option]), at: pressedAt)
-        try? await Task.sleep(for: .milliseconds(300))
+        #expect(await eventuallyOnMain { observed.actions() == ["start", "confirm"] })
         monitor.receive(.modifiersChanged([.option, .command]), at: pressedAt + 0.3)
         monitor.receivePasteLastShortcut()
         monitor.receive(.modifiersChanged([]), at: pressedAt + 0.5)
-        try? await Task.sleep(for: .milliseconds(100))
+        await mainQueueToDrain()
 
         #expect(!observed.actions().contains("stop"))
         #expect(observed.actions().last == "discard")
@@ -101,10 +101,10 @@ struct MacHotkeyMonitorPasteLastShortcutTests {
 
         let pressedAt = ProcessInfo.processInfo.systemUptime
         monitor.receive(.modifiersChanged([.option]), at: pressedAt)
-        try? await Task.sleep(for: .milliseconds(300))
+        #expect(await eventuallyOnMain { order == ["start", "confirm"] })
         monitor.receive(.modifiersChanged([.option, .command]), at: pressedAt + 0.3)
         monitor.receivePasteLastShortcut()
-        try? await Task.sleep(for: .milliseconds(100))
+        await mainQueueToDrain()
 
         #expect(order == ["start", "confirm", "discard", "paste"])
     }
@@ -122,7 +122,7 @@ struct MacHotkeyMonitorPasteLastShortcutTests {
         monitor.receive(.modifiersChanged([.command, .option]), at: now + 0.01)
         monitor.receivePasteLastShortcut()
         monitor.receive(.modifiersChanged([]), at: now + 0.2)
-        try? await Task.sleep(for: .milliseconds(100))
+        await mainQueueToDrain()
 
         #expect(observed.actions().isEmpty)
         #expect(observed.pastes() == 1)
@@ -208,7 +208,7 @@ struct MacHotkeyMonitorRecoveryTests {
         monitor.start()
         try tap.disable(.tapDisabledByTimeout)
         monitor.stop()
-        try? await Task.sleep(for: .milliseconds(250))
+        await mainQueueToDrain()
         #expect(tap.enableRequests == 0)
     }
 }

@@ -26,7 +26,7 @@ struct AppPreferencesStoreIsolationTests {
         let second = AppPreferencesStore(storageURL: secondURL)
         var preferences = AppPreferences.default
         preferences.hotkeys.handsFreeGlobalKeyCode = 107
-        await first.save(preferences)
+        try await first.save(preferences).get()
         let loadedFirst = await first.load()
         let loadedSecond = await second.load()
         #expect(loadedFirst.hotkeys.handsFreeGlobalKeyCode == 107)

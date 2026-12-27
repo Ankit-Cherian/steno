@@ -134,3 +134,14 @@ func pipelineOutputPreservesRawIdentityAndLanguageConfiguration() async {
     #expect(pipelineOutput.runtime.identity == identity)
     #expect(pipelineOutput.whisperConfiguration == whisperConfiguration)
 }
+
+/// A search that never ends would hang the whole test run, so the hundredth folder asked about says yes.
+@Test("The search for a repository ends at the root of the disk", arguments: ["/", "/manifest.json", "/no/such/folder/manifest.json"])
+func repositorySearchEnds(path: String) {
+    var foldersAsked = 0
+    let root = BenchmarkArtifactIdentity.repositoryRoot(startingAt: URL(fileURLWithPath: path)) { _ in
+        foldersAsked += 1
+        return foldersAsked == 100
+    }
+    #expect(root == nil, "still looking after \(foldersAsked) folders")
+}

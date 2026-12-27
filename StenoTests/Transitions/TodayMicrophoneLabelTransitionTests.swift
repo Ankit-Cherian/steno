@@ -26,7 +26,7 @@ struct TodayMicrophoneLabelTransitionTests {
     private func freshWindow(_ connected: [AudioInputDevice]) async throws -> NSBitmapImageRep {
         let (controller, host) = today { connected }
         defer { host.close(); controller.teardown() }
-        #expect(await host.settle(timeout: .seconds(10)) { host.node(identifier: "today.start") != nil })
+        #expect(await host.settle { host.node(identifier: "today.start") != nil })
         return try #require(host.bitmap())
     }
 
@@ -35,7 +35,7 @@ struct TodayMicrophoneLabelTransitionTests {
         let connected = TestInput([Self.builtIn])
         let (controller, host) = today { connected.value }
         defer { host.close(); controller.teardown() }
-        #expect(await host.settle(timeout: .seconds(10)) { host.node(identifier: "today.start") != nil }, "no stage: \(host.names())")
+        #expect(await host.settle { host.node(identifier: "today.start") != nil }, "no stage: \(host.names())")
         let atStart = try #require(host.bitmap())
 
         // A USB microphone is plugged in and macOS makes it the system input.

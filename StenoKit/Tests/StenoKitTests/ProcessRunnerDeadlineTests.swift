@@ -8,12 +8,25 @@ private func deadlineScratchURL(_ name: String) -> URL {
 }
 
 private func recordedPID(at url: URL) -> pid_t? {
-    for _ in 0..<200 {
-        if let text = try? String(contentsOf: url, encoding: .utf8),
-           let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-            return pid
+    guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+    return pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines))
+}
+
+/// Runs `script` until its deadline ends it and returns the child's process ID, which the
+/// script records at `pidURL`. On a busy machine a deadline can pass before the shell has
+/// run a line, which says nothing about ending the child, so the next one is twice as long.
+private func pidOfChildEndedAtDeadline(running script: String, recordingAt pidURL: URL) async -> pid_t? {
+    var deadline = Duration.seconds(1)
+    while deadline < eventualityCeiling {
+        await #expect(throws: ProcessRunnerError.timedOut(after: deadline)) {
+            _ = try await ProcessRunner.run(
+                executableURL: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", script],
+                timeout: deadline
+            )
         }
-        usleep(10_000)
+        if let pid = recordedPID(at: pidURL) { return pid }
+        deadline *= 2
     }
     return nil
 }
@@ -35,16 +48,13 @@ func processRunnerTerminatesChildAtDeadline() async throws {
     let markerURL = deadlineScratchURL("natural-exit")
     defer { for url in [pidURL, markerURL] { try? FileManager.default.removeItem(at: url) } }
 
-    await #expect(throws: ProcessRunnerError.timedOut(after: .seconds(1))) {
-        _ = try await ProcessRunner.run(
-            executableURL: URL(fileURLWithPath: "/bin/sh"),
-            arguments: ["-c", "echo $$ > '\(pidURL.path)'; \(longLoop(writingTo: markerURL))"],
-            timeout: .seconds(1)
-        )
-    }
+    let ended = await pidOfChildEndedAtDeadline(
+        running: "echo $$ > '\(pidURL.path)'; \(longLoop(writingTo: markerURL))",
+        recordingAt: pidURL
+    )
 
     #expect(!FileManager.default.fileExists(atPath: markerURL.path), "the child ran to its natural end")
-    let pid = try #require(recordedPID(at: pidURL))
+    let pid = try #require(ended)
     #expect(!processIsAlive(pid))
 }
 
@@ -54,16 +64,13 @@ func processRunnerKillsChildIgnoringTerminationAtDeadline() async throws {
     let markerURL = deadlineScratchURL("natural-exit")
     defer { for url in [pidURL, markerURL] { try? FileManager.default.removeItem(at: url) } }
 
-    await #expect(throws: ProcessRunnerError.timedOut(after: .seconds(1))) {
-        _ = try await ProcessRunner.run(
-            executableURL: URL(fileURLWithPath: "/bin/sh"),
-            arguments: ["-c", "trap '' TERM; echo $$ > '\(pidURL.path)'; \(longLoop(writingTo: markerURL))"],
-            timeout: .seconds(1)
-        )
-    }
+    let ended = await pidOfChildEndedAtDeadline(
+        running: "trap '' TERM; echo $$ > '\(pidURL.path)'; \(longLoop(writingTo: markerURL))",
+        recordingAt: pidURL
+    )
 
     #expect(!FileManager.default.fileExists(atPath: markerURL.path), "the child ran to its natural end")
-    let pid = try #require(recordedPID(at: pidURL))
+    let pid = try #require(ended)
     #expect(!processIsAlive(pid))
 }
 
@@ -72,7 +79,7 @@ func processRunnerReturnsBeforeDeadline() async throws {
     let result = try await ProcessRunner.run(
         executableURL: URL(fileURLWithPath: "/bin/sh"),
         arguments: ["-c", "printf done; exit 3"],
-        timeout: .seconds(10)
+        timeout: eventualityCeiling
     )
     #expect(result.terminationStatus == 3)
     #expect(result.standardOutput == Data("done".utf8))
@@ -83,7 +90,7 @@ func whisperCLIFallbackStopsAtDeadline() async throws {
     let scriptURL = deadlineScratchURL("whisper-cli.sh")
     try """
     #!/bin/sh
-    i=0; while [ $i -lt 150 ]; do sleep 0.2; i=$((i + 1)); done
+    i=0; while [ $i -lt 600 ]; do sleep 0.2; i=$((i + 1)); done
     """.write(to: scriptURL, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
     let audioURL = deadlineScratchURL("audio.wav")

@@ -85,6 +85,20 @@ struct QuillAppearanceDefaultsTests {
         #expect(try JSONDecoder().decode(AppPreferences.Appearance.self, from: unknown).color == .forest)
     }
 
+    @Test("The overlay takes the saved color", arguments: StenoColor.allCases)
+    @MainActor
+    func overlayTakesTheColor(color: StenoColor) {
+        let overlay = WaveformOverlayPresenter(observeAccessibilityChanges: false)
+        let controller = makeTestDictationController(hotkey: ConfirmingHotkey(), overlay: overlay)
+        defer { controller.teardown() }
+        // Another color first, so that the one it starts with proves nothing.
+        for next in [StenoColor.allCases.first { $0 != color }!, color] {
+            controller.preferences.appearance.color = next
+            controller.savePreferences()
+            #expect(overlay.color == next)
+        }
+    }
+
     @Test("Explicit choices round-trip unchanged", arguments: StenoAppearanceMode.allCases, StenoAccentStyle.allCases)
     func explicitChoicesRoundTrip(mode: StenoAppearanceMode, accent: StenoAccentStyle) throws {
         let saved = AppPreferences.Appearance(mode: mode, accent: accent)

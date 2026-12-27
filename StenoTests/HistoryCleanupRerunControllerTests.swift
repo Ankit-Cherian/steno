@@ -83,13 +83,14 @@ func controllerRerunAndRestore() async throws {
 
     controller.status = ""
     controller.retryCleanup(for: notes)
-    #expect(await waitUntil { await stored(notes)?.originalCleanText != nil })
+    #expect(await waitUntil { controller.status == "Cleanup re-run with current rules." })
     #expect(await stored(notes)?.cleanText == "Open Steno now")
     #expect(await stored(notes)?.originalCleanText == "open stenoh now")
 
     let rerun = try #require(await stored(notes))
     controller.restoreOriginalCleanup(for: rerun)
-    #expect(await waitUntil { await stored(notes)?.originalCleanText == nil })
+    #expect(await waitUntil { controller.status == "Original cleanup restored." })
+    #expect(await stored(notes)?.originalCleanText == nil)
     #expect(await stored(notes)?.cleanText == "open stenoh now")
     #expect(controller.lastError.isEmpty)
 }

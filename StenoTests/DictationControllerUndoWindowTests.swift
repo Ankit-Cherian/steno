@@ -124,8 +124,10 @@ struct HandsFreeEscapeControllerTests {
         }
         try #require(await undoWindowEventually { await harness.capture.startedCount() == 1 })
         try #require(await undoWindowEventually { @MainActor in controller.recordingLifecycleState == .recordingHandsFree })
-        // Escape is taken once the microphone has said it is on, a moment after the start.
-        #expect(await undoWindowEventually { @MainActor in harness.hotkey.discardsHandsFreeWithEscape })
+        // On a slow Mac Escape is taken before the microphone is on, with no words yet to keep.
+        #expect(await undoWindowEventually { @MainActor in
+            controller.isRecording && harness.hotkey.discardsHandsFreeWithEscape
+        })
         try await Task.sleep(for: .milliseconds(20))
 
         harness.hotkey.onHandsFreeEscape?()
@@ -153,7 +155,10 @@ struct HandsFreeEscapeControllerTests {
         case .mediaPause: harness.media.holdsBegin = true
         }
         controller.toggleHandsFree()
-        try #require(await undoWindowEventually { @MainActor in harness.hotkey.discardsHandsFreeWithEscape })
+        // On a slow Mac Escape is taken before the microphone is on, with no words yet to keep.
+        try #require(await undoWindowEventually { @MainActor in
+            controller.isRecording && harness.hotkey.discardsHandsFreeWithEscape
+        })
         if slow == .mediaPause {
             try #require(await undoWindowEventually { @MainActor in harness.media.begun.count == 1 })
         }
@@ -185,9 +190,9 @@ struct HandsFreeEscapeControllerTests {
         let harness = try UndoWindowHarness(shippedMinimum: true)
         defer { harness.removeDirectory() }
         let controller = harness.controller
-        var undoIsOver = false
+        let undoIsOver = TestInput(false)
         controller.undoDiscardWait = { _ in
-            while !undoIsOver, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+            while !undoIsOver.value, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
         }
         harness.media.holdsBegin = true
         controller.toggleHandsFree()
@@ -197,7 +202,7 @@ struct HandsFreeEscapeControllerTests {
         try #require(await undoWindowEventually { await harness.capture.endedURLs().count == 1 })
         let audio = try #require(await harness.capture.endedURLs().first)
         #expect(FileManager.default.fileExists(atPath: audio.path))
-        undoIsOver = true
+        undoIsOver.value = true
         #expect(await undoWindowEventually { @MainActor in !controller.canUndoDiscard })
         #expect(await undoWindowEventually { !FileManager.default.fileExists(atPath: audio.path) })
 
@@ -233,7 +238,9 @@ struct HandsFreeEscapeControllerTests {
         let harness = try UndoWindowHarness(shippedMinimum: true)
         defer { harness.removeDirectory() }
         harness.controller.toggleHandsFree()
-        try #require(await undoWindowEventually { @MainActor in harness.hotkey.discardsHandsFreeWithEscape })
+        try #require(await undoWindowEventually { @MainActor in
+            harness.controller.isRecording && harness.hotkey.discardsHandsFreeWithEscape
+        })
         try await Task.sleep(for: .milliseconds(20))
         harness.controller.stopRecording()
         #expect(!harness.hotkey.discardsHandsFreeWithEscape)

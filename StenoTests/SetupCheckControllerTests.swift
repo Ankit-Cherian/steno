@@ -39,6 +39,39 @@ struct SetupCheckControllerTests {
         #expect(controller.recentEntries.isEmpty)
     }
 
+    @Test("A main engine that can't start is reported even though the backup tool works")
+    func brokenMainEngineIsReported() async throws {
+        let files = FileManager.default.temporaryDirectory
+            .appendingPathComponent("StenoSetupCheckTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: files) }
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        func write(_ name: String, _ text: String) throws -> String {
+            let url = files.appendingPathComponent(name)
+            try Data(text.utf8).write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            return url.path
+        }
+        _ = try write("steno-whisper-runtime", "#!/bin/sh\nexit 1\n")
+        let controller = makeTestDictationController(hotkey: CountingHotkeyService(), coordinator: WarmRuntimeCoordinator())
+        defer { controller.teardown() }
+        var draft = controller.preferences
+        draft.dictation.modelPath = try write("ggml-small.en.bin", "model")
+        draft.dictation.whisperCLIPath = try write("whisper-cli", """
+        #!/bin/sh
+        while [ "$#" -gt 0 ]; do
+          [ "$1" = "-of" ] && base="$2"
+          shift
+        done
+        printf 'hello\\n' > "$base.txt"
+        """)
+
+        let stages = await controller.runSetupCheck(preferences: draft)
+
+        try #require(stages.map(\.title) == ["Microphone access", "Speech model", "Main engine", "Fallback tool"])
+        #expect(stages[2].outcome == .failed, "the main engine is broken, and the check says: \(stages[2].detail)")
+        #expect(stages[3].outcome == .passed, "\(stages[3].detail)")
+    }
+
     @Test("The check waits for a dictation in progress instead of competing with it")
     func checkRefusesDuringDictation() async {
         let controller = makeTestDictationController(

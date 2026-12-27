@@ -280,7 +280,7 @@ func balancedRankerPreservesDelimitedYouKnow() {
 
 @Test("Candidate generator emits deterministic, deduplicated candidate set")
 func candidateGeneratorDeterministicDeduped() async throws {
-    let raw = RawTranscript(text: "Like, I'd like to ship this, you know.")
+    let raw = dictatedTranscript("Like, I'd like to ship this, you know.")
     let profile = StyleProfile(
         name: "Generator",
         tone: .natural,

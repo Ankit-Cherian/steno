@@ -336,20 +336,9 @@ private actor MediaSleepGate {
         }
     }
 
-    /// Waits until the service has reached `minimumCount` sleeps. Without a
-    /// timeout it waits up to the hang-guard ceiling.
-    func waitUntilCount(
-        _ minimumCount: Int,
-        timeoutMilliseconds: Int? = nil
-    ) async -> Bool {
-        guard let timeoutMilliseconds else {
-            return await eventually { await self.waitCount >= minimumCount }
-        }
-        for _ in 0..<timeoutMilliseconds {
-            if waitCount >= minimumCount { return true }
-            try? await Task.sleep(nanoseconds: 1_000_000)
-        }
-        return waitCount >= minimumCount
+    /// Waits until the service has reached `minimumCount` sleeps.
+    func waitUntilCount(_ minimumCount: Int) async -> Bool {
+        await eventually { await self.waitCount >= minimumCount }
     }
 
     func open() {
@@ -6661,7 +6650,7 @@ func mediaRemoteProbeRunnerIgnoresLateCallbacks() async {
     // Release queued callbacks after timeout to validate late callbacks are ignored.
     callbackQueue.resume()
     resumedCallbackQueue = true
-    try? await Task.sleep(nanoseconds: 50_000_000)
+    await withCheckedContinuation { ran in callbackQueue.async { ran.resume() } }
 }
 
 @MainActor
@@ -6811,16 +6800,23 @@ private func runDictation(
     verificationPassesBeforeRelease: Int
 ) async {
     let sleepGate = MediaSleepGate()
+    let ladder = CompletionProbe()
     let service = MacMediaInterruptionService(
         driver: driver,
         verificationDelays: MacMediaInterruptionService.defaultVerificationDelays,
         resumeVerificationDelays: [0],
-        sleep: { _ in await sleepGate.wait() }
+        sleep: { _ in await sleepGate.wait() },
+        afterPauseTransitionFinalization: { ladder.didComplete = true }
     )
 
     let token = await service.beginInterruption()
     for pass in 0..<verificationPassesBeforeRelease {
-        guard await sleepGate.waitUntilCount(pass + 1, timeoutMilliseconds: 200) else { break }
+        // The ladder either reaches its next pass or has settled the matter without one.
+        #expect(await eventuallyOnMain {
+            if ladder.didComplete { return true }
+            return await sleepGate.waitCount > pass
+        })
+        guard !ladder.didComplete else { break }
         await sleepGate.open()
     }
     await sleepGate.openPermanently()

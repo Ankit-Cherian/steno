@@ -344,7 +344,7 @@ private actor LiveCoordinatorEngine: LiveTranscriptionEngine {
         if finishShouldThrow {
             throw NSError(domain: "LiveCoordinatorEngine.finish", code: 2)
         }
-        return RawTranscript(text: finalText)
+        return dictatedTranscript(finalText)
     }
 
     func cancelLiveTranscription(session: LiveTranscriptionSession) async {
@@ -366,7 +366,7 @@ private actor LiveCoordinatorEngine: LiveTranscriptionEngine {
         _ = audioURL
         requests.append(request)
         transcribeCalls += 1
-        return RawTranscript(text: finalText)
+        return dictatedTranscript(finalText)
     }
 
     func releaseBlockedHypothesis() {
@@ -601,6 +601,8 @@ private actor CoordinatorBlockingClipboard: ClipboardService {
         self.firstCopyGate = firstCopyGate
     }
 
+    func setConcealedString(_ text: String) async throws { try await setString(text) }
+
     func setString(_ text: String) async throws {
         copiedTexts.append(text)
         if copiedTexts.count == 1 {
@@ -761,6 +763,7 @@ private final class CoordinatorAXClient: MacAccessibilityClient, @unchecked Send
     // Called by the independent blocking-test executor. The held AX call may
     // occupy the cooperative pool, so readiness cannot depend on Task.sleep.
     func waitUntilCaptureBlocked(timeout: TimeInterval = 120) -> Bool {
+        expectOwnThreadForBlocking()
         captureCondition.lock()
         defer { captureCondition.unlock() }
         let deadline = Date().addingTimeInterval(timeout)
@@ -823,10 +826,52 @@ func makeCoordinatorWAV(
     return url
 }
 
+/// Adds samples to a WAV being read, and then its header's new lengths, as a recorder does.
+private func appendCoordinatorSamples(_ count: Int, silent: Bool = false, to url: URL) throws {
+    let file = try FileHandle(forUpdating: url)
+    defer { try? file.close() }
+    let size = try file.seekToEnd()
+    let added = Data((0..<count).flatMap { _ in [UInt8(0x00), silent ? 0x00 : 0x10] })
+    try file.write(contentsOf: added)
+    for (offset, header) in [(UInt64(4), UInt64(8)), (40, 44)] {
+        try file.seek(toOffset: offset)
+        try file.write(contentsOf: withUnsafeBytes(of: UInt32(size + UInt64(added.count) - header).littleEndian) { Data($0) })
+    }
+}
+
+/// Waits until `count` previews have been requested, adding enough audio for one more after each.
+/// Audio read while an answer is on its way is covered by a single later request, so a slow
+/// machine would otherwise ask for fewer. A later request also means the earlier answer was handled.
+private func previewsWereRequested(
+    _ count: Int,
+    from engine: LiveCoordinatorEngine,
+    addingAudioTo url: URL,
+    silent: Bool = false
+) async throws -> Bool {
+    for calls in 1...count {
+        if calls > 1 { try appendCoordinatorSamples(3_200, silent: silent, to: url) }
+        guard await eventually({ await engine.hypothesisCalls >= calls }) else { return false }
+    }
+    return true
+}
+
 private func waitUntil(
     condition: @escaping @Sendable () async -> Bool
 ) async -> Bool {
     await eventually(condition)
+}
+
+/// Lets go of the test's coordinator and waits until nothing else holds it. A coordinator's
+/// tasks hold it while they run, so by then each of them has done all it was going to do.
+private func hasFinishedAllWork(_ coordinator: inout SessionCoordinator?) async -> Bool {
+    let last = WeakCoordinator(coordinator)
+    coordinator = nil
+    return await eventually { last.coordinator == nil }
+}
+
+private final class WeakCoordinator: @unchecked Sendable {
+    private(set) weak var coordinator: SessionCoordinator?
+    init(_ coordinator: SessionCoordinator?) { self.coordinator = coordinator }
 }
 
 @Test("Cumulative hypothesis assembler stitches a strong rolling-window overlap")
@@ -963,6 +1008,7 @@ func liveCoordinatorRollsPreviewWindowWithoutBecomingUnavailable() async throws 
         options: SessionStartOptions(livePreviewEnabled: true)
     )
 
+    #expect(try await previewsWereRequested(7, from: engine, addingAudioTo: url))
     #expect(await waitUntil {
         await snapshots.snapshots.contains { $0.displayText == newestWindow }
     })
@@ -994,8 +1040,8 @@ func liveCoordinatorRollsPreviewWindowWithoutBecomingUnavailable() async throws 
 
 @Test("Words spoken before the preview window stay in the live words and out of the inserted text")
 func liveCoordinatorKeepsWordsPastTheWindow() async throws {
-    let seconds = 40
-    let url = try makeCoordinatorWAV(sampleCount: seconds * 16_000)
+    let step = 8 * 16_000
+    let url = try makeCoordinatorWAV(sampleCount: step)
     defer { try? FileManager.default.removeItem(at: url) }
     // Two words a second, heard through the last 12 seconds.
     let hear: @Sendable (UInt64) -> String = { watermark in
@@ -1020,9 +1066,14 @@ func liveCoordinatorKeepsWordsPastTheWindow() async throws {
         appContext: .unknown,
         options: SessionStartOptions(livePreviewEnabled: true)
     )
-    #expect(await waitUntil {
-        await snapshots.snapshots.contains { ($0.decodedAudioWatermark ?? 0) >= 38 * 16_000 }
-    })
+    // The recording grows only as fast as it is heard. If it ran more than a window ahead of a
+    // slow answer, the words in between would never have been in one.
+    for heard in stride(from: step, through: 5 * step, by: step) {
+        if heard > step { try appendCoordinatorSamples(step, to: url) }
+        #expect(await waitUntil {
+            await snapshots.snapshots.contains { ($0.decodedAudioWatermark ?? 0) > UInt64(heard - 3_200) }
+        })
+    }
     for snapshot in await snapshots.snapshots {
         let end = max(1, Int((snapshot.decodedAudioWatermark ?? 0) / 8_000))
         #expect(snapshot.words.text == (0..<end).map { "word\($0)" }.joined(separator: " "))
@@ -1260,10 +1311,15 @@ func captureAcknowledgementOrdering() async throws {
 private final class BlockingAXTestExecutor: TaskExecutor {
     static let shared = BlockingAXTestExecutor()
 
+    private static let mark = DispatchSpecificKey<Bool>()
+    static var runsThisCode: Bool { DispatchQueue.getSpecific(key: mark) == true }
+
     private let queue = DispatchQueue(
         label: "StenoKitTests.blockingAX",
         attributes: .concurrent
     )
+
+    private init() { queue.setSpecific(key: Self.mark, value: true) }
 
     func enqueue(_ job: consuming ExecutorJob) {
         let job = UnownedJob(job)
@@ -1271,6 +1327,13 @@ private final class BlockingAXTestExecutor: TaskExecutor {
             job.runSynchronously(on: self.asUnownedTaskExecutor())
         }
     }
+}
+
+/// All tests share a few threads. Holding one of those can stop the whole run, though not every time,
+/// so holding one is itself a failure.
+private func expectOwnThreadForBlocking() {
+    guard #available(macOS 15.0, *) else { return }
+    #expect(BlockingAXTestExecutor.runsThisCode, "blocks a thread that all tests share; run this with runBlockingAXScenario")
 }
 
 private func runBlockingAXScenario(
@@ -1495,7 +1558,7 @@ func liveCoordinatorSuppressesSilencePreview() async throws {
         speechEvidenceSequence: [.noSpeechDetected]
     )
     let snapshots = SnapshotRecorder()
-    let coordinator = SessionCoordinator(
+    var coordinator: SessionCoordinator! = SessionCoordinator(
         captureService: LiveCoordinatorCapture(url: url, trace: trace),
         transcriptionEngine: engine,
         cleanupEngine: CoordinatorCleanup(),
@@ -1510,10 +1573,11 @@ func liveCoordinatorSuppressesSilencePreview() async throws {
         appContext: .unknown,
         options: SessionStartOptions(livePreviewEnabled: true)
     )
-    #expect(await waitUntil { await engine.hypothesisCalls == 1 })
+    #expect(try await previewsWereRequested(2, from: engine, addingAudioTo: url, silent: true))
     #expect(await snapshots.snapshots.isEmpty)
     let result = try await coordinator.stopPressToTalk(sessionID: sessionID)
     #expect(result.status == .noSpeech)
+    #expect(await hasFinishedAllWork(&coordinator))
     #expect(await snapshots.snapshots.isEmpty)
 }
 
@@ -1555,6 +1619,7 @@ func liveCoordinatorRejectsMetadataBeforeAssemblerMutation() async throws {
         appContext: .unknown,
         options: SessionStartOptions(livePreviewEnabled: true)
     )
+    #expect(try await previewsWereRequested(6, from: engine, addingAudioTo: url))
     #expect(await waitUntil {
         await snapshots.snapshots.contains { $0.displayText == expected }
     })
@@ -1602,6 +1667,7 @@ func liveCoordinatorSuppressesNoSpeechBeforeAssemblerMutation() async throws {
         appContext: .unknown,
         options: SessionStartOptions(livePreviewEnabled: true)
     )
+    #expect(try await previewsWereRequested(4, from: engine, addingAudioTo: url))
     #expect(await waitUntil {
         await snapshots.snapshots.contains { $0.displayText == expected }
     })
@@ -1639,7 +1705,8 @@ func liveCoordinatorTrustsRuntimeVADOverEnergeticPCM() async throws {
         appContext: .unknown,
         options: SessionStartOptions(livePreviewEnabled: true)
     )
-    #expect(await waitUntil { await engine.hypothesisCalls >= 3 })
+    #expect(try await previewsWereRequested(3, from: engine, addingAudioTo: url))
+    #expect(await waitUntil { await !snapshots.snapshots.isEmpty })
     #expect(await snapshots.snapshots.count == 1)
     _ = try await coordinator.stopPressToTalk(sessionID: sessionID)
 }
@@ -1800,7 +1867,7 @@ func liveCoordinatorRejectsLateHypothesisAfterCancel() async throws {
     let trace = CoordinatorTrace()
     let engine = LiveCoordinatorEngine(mode: .blockedHypothesis, trace: trace)
     let snapshots = SnapshotRecorder()
-    let coordinator = SessionCoordinator(
+    var coordinator: SessionCoordinator! = SessionCoordinator(
         captureService: LiveCoordinatorCapture(url: url, trace: trace),
         transcriptionEngine: engine,
         cleanupEngine: CoordinatorCleanup(),
@@ -1817,7 +1884,7 @@ func liveCoordinatorRejectsLateHypothesisAfterCancel() async throws {
     #expect(await waitUntil { await engine.hypothesisCalls == 1 })
     await coordinator.cancel(sessionID: sessionID)
     await engine.releaseBlockedHypothesis()
-    try? await Task.sleep(for: .milliseconds(20))
+    #expect(await hasFinishedAllWork(&coordinator))
     #expect(await snapshots.snapshots.isEmpty)
     #expect(await engine.finishCalls == 0)
     #expect(await engine.cancelCalls == 1)
@@ -1831,7 +1898,7 @@ func liveCoordinatorUnloadRejectsLateHypothesis() async throws {
     let capture = LiveCoordinatorCapture(url: url, trace: trace)
     let engine = LiveCoordinatorEngine(mode: .blockedHypothesis, trace: trace)
     let snapshots = SnapshotRecorder()
-    let coordinator = SessionCoordinator(
+    var coordinator: SessionCoordinator! = SessionCoordinator(
         captureService: capture,
         transcriptionEngine: engine,
         cleanupEngine: CoordinatorCleanup(),
@@ -1848,7 +1915,7 @@ func liveCoordinatorUnloadRejectsLateHypothesis() async throws {
     #expect(await waitUntil { await engine.hypothesisCalls == 1 })
     await coordinator.unloadTranscriptionRuntime()
     await engine.releaseBlockedHypothesis()
-    try? await Task.sleep(for: .milliseconds(20))
+    #expect(await hasFinishedAllWork(&coordinator))
     #expect(await snapshots.snapshots.isEmpty)
     #expect(await engine.cancelCalls == 1)
     #expect(await engine.unloadCalls == 1)
@@ -1895,7 +1962,7 @@ func liveCoordinatorStopSupersedesBlockedHypothesis() async throws {
     let url = try makeCoordinatorWAV(sampleCount: 50_000)
     let trace = CoordinatorTrace()
     let engine = LiveCoordinatorEngine(mode: .blockedHypothesis, trace: trace)
-    let coordinator = SessionCoordinator(
+    var coordinator: SessionCoordinator! = SessionCoordinator(
         captureService: LiveCoordinatorCapture(url: url, trace: trace),
         transcriptionEngine: engine,
         cleanupEngine: CoordinatorCleanup(),
@@ -1918,7 +1985,7 @@ func liveCoordinatorStopSupersedesBlockedHypothesis() async throws {
     #expect(await engine.cancelCalls == 0)
     #expect(await engine.finishedSummary?.sampleCount == 50_000)
     #expect(await waitUntil { await engine.acceptedSamples == 50_000 })
-    try? await Task.sleep(for: .milliseconds(20))
+    #expect(await hasFinishedAllWork(&coordinator))
     #expect(await engine.hypothesisCalls == 1)
 }
 
@@ -1944,14 +2011,24 @@ func liveCoordinatorCoalescesLatestPendingHypothesis() async throws {
     )
     #expect(await waitUntil { await engine.hypothesisCalls == 1 })
     #expect(await waitUntil { await engine.acceptedSamples == 50_000 })
-    try? await Task.sleep(for: .milliseconds(20))
+    // The pump has decided about every frame, so a second decode would have been requested.
+    #expect(await waitUntil {
+        await coordinator.liveHypothesisSchedulingEvaluationWatermark(sessionID: sessionID) == 50_000
+    })
     #expect(await engine.hypothesisCalls == 1)
 
     await engine.releaseBlockedHypothesis()
 
     #expect(await waitUntil { await engine.hypothesisCalls == 2 })
     #expect(await waitUntil { await snapshots.snapshots.count == 2 })
-    try? await Task.sleep(for: .milliseconds(20))
+    // The pump looks for a queued decode after each append. Two more, too short to ask for one,
+    // give it the chance to repeat the last.
+    for total: UInt64 in [50_800, 51_600] {
+        try appendCoordinatorSamples(800, to: url)
+        #expect(await waitUntil {
+            await coordinator.liveHypothesisSchedulingEvaluationWatermark(sessionID: sessionID) == total
+        })
+    }
     #expect(await engine.hypothesisCalls == 2)
     #expect(await engine.maximumConcurrentHypothesisCalls == 1)
     let watermarks = await engine.hypothesisWatermarks
@@ -1989,6 +2066,9 @@ func liveCoordinatorStopSerializesDelayedAppendBeforeTail() async throws {
         trace.record("append-wait")
         await appendWaitGate.block()
     }
+    // A slow machine must not use up the grace period while the append is let go.
+    let stopped = ContinuousClock.now
+    await coordinator.setLiveAppendGraceClock(.init(now: { stopped }, sleep: { try await Task.sleep(for: $0) }))
     #endif
     let completion = Task {
         try await coordinator.completePressToTalk(sessionID: sessionID)

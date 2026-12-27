@@ -69,4 +69,22 @@ struct KeptRecordingRenderingTests {
         #expect(abs(strip.lowerBound - plate.lowerBound) <= 1.5, "\(strip) and \(plate)")
         #expect(abs(strip.upperBound - plate.upperBound) <= 1.5, "\(strip) and \(plate)")
     }
+
+    /// The same rule with a bar of a fixed width beside the page, so it doesn't depend on how this Mac shows scroll bars.
+    @Test("The strips leave out the width that a scroll bar takes from the page")
+    func besideAScrollBar() async throws {
+        final class Seen { var width: CGFloat = 0 }
+        let seen = Seen(), bar: CGFloat = 15, size = NSSize(width: 700, height: 300)
+        let strips = Color.clear.frame(height: 20).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { seen.width = $0 }
+        let page = HStack(spacing: 0) {
+            Color.clear.groveColumn(.resolve(scheme: .light, increaseContrast: false), fillsHeight: true)
+            Color.clear.frame(width: bar)
+        }
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: page.modifier(GroveStripsAbovePage(strips: strips)))
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(await eventuallyOnMain { seen.width == size.width - bar }, "The strips are \(seen.width) wide")
+    }
 }

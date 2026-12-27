@@ -57,7 +57,7 @@ private actor SlowStartRuntime: WhisperStreamingRuntimeSession {
 private struct UnexpectedFallback: TranscriptionEngine {
     func transcribe(audioURL: URL, request: TranscriptionRequest) async throws -> RawTranscript {
         Issue.record("The warm helper should serve this request")
-        return RawTranscript(text: "fallback")
+        return dictatedTranscript("fallback")
     }
 }
 

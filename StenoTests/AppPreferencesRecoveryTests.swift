@@ -239,10 +239,10 @@ struct AppPreferencesRecoveryTests {
         let store = fixture.store()
         var first = AppPreferences.default
         first.snippets = [Snippet(trigger: "one", expansion: "First")]
-        await store.save(first)
+        try await store.save(first).get()
         var second = first
         second.snippets = []
-        await store.save(second)
+        try await store.save(second).get()
 
         let previous = try JSONDecoder().decode(
             AppPreferences.self,
@@ -256,7 +256,7 @@ struct AppPreferencesRecoveryTests {
         let fixture = try Fixture()
         defer { fixture.cleanUp() }
         let store = fixture.store()
-        await store.save(.default)
+        try await store.save(.default).get()
         let before = try Data(contentsOf: fixture.storageURL)
 
         var edited = AppPreferences.default

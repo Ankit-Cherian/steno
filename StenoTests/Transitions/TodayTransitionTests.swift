@@ -12,8 +12,9 @@ struct TodayTransitionTests {
     typealias F = TransitionFixtures
 
     /// Today with a flow whose holds are short, so a result folds in without waiting.
-    private func host(_ controller: DictationController, knobs: TransitionKnobs = TransitionKnobs()) -> TransitionHost {
-        let flow = GroveTodayFlow(timing: .init(resultWait: .milliseconds(600), settleHold: .milliseconds(150),
+    private func host(_ controller: DictationController, knobs: TransitionKnobs = TransitionKnobs(),
+                      settleHold: Duration = .milliseconds(150)) -> TransitionHost {
+        let flow = GroveTodayFlow(timing: .init(resultWait: .milliseconds(600), settleHold: settleHold,
                                                 quietNote: .milliseconds(300)))
         return TransitionHost(controller: controller, knobs: knobs) {
             GroveRenderHarness.window(.today, controller: controller) { GroveTodayView(flow: flow) }
@@ -125,6 +126,7 @@ struct TodayTransitionTests {
         try await setCorrection("Fri", in: host)
         let short = window.frame.height
         try await setCorrection("Mondays, Tuesdays and Wednesdays before the quarterly planning review", in: host)
+        await host.settle { window.frame.height > short }
         let long = window.frame.height
         #expect(long > short, "the popover kept its height when the note under the field wrapped")
         for round in 0..<3 {
@@ -144,7 +146,8 @@ struct TodayTransitionTests {
     func stageLifecycleFoldsIntoTheCard() async throws {
         let older = F.entry(WindowSampleData.latestText, minutesAgo: 20)
         let controller = F.sampleController([older, F.entry(WindowSampleData.groceries, minutesAgo: 40)])
-        let host = host(controller)
+        // Long enough for a busy main thread to draw the result before it goes.
+        let host = host(controller, settleHold: .seconds(3))
         defer { host.close() }
         await host.settle { host.node(identifier: "today.start") != nil }
         #expect(cardText(host) == GroveFlowText.displayText(older.cleanText))

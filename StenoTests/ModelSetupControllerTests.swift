@@ -1,3 +1,4 @@
+import Combine
 import CryptoKit
 import Foundation
 import Testing
@@ -179,6 +180,29 @@ struct ModelSetupControllerTests {
         #expect(controller.preferences.dictation.modelPath == fixture.downloadedPath(.mediumEn))
         #expect(try Data(contentsOf: URL(fileURLWithPath: fixture.downloadedPath(.mediumEn))) == fixture.modelBytes)
         #expect(controller.whisperModelOptions.first { $0.modelID == .mediumEn }?.isActive == true)
+    }
+
+    @Test("A setting changed while the new model is being saved keeps its new value")
+    func settingChangedDuringSwitch() async throws {
+        let fixture = try ModelSetupFixture()
+        defer { fixture.tearDown() }
+        let controller = try #require(fixture.controller)
+        let pauses = !controller.preferences.media.pauseDuringHandsFree
+        // Runs in the first gap the switch leaves, which is its wait for the save.
+        var isChanged = false
+        let change = controller.$activeModelDownloadID.dropFirst().filter { $0 == nil }.first().sink { _ in
+            Task { @MainActor in
+                controller.preferences.media.pauseDuringHandsFree = pauses
+                isChanged = true
+            }
+        }
+        defer { change.cancel() }
+
+        controller.downloadWhisperModel(.mediumEn)
+        #expect(await waitForModelSetupCondition { isChanged && controller.status.hasSuffix("switched to it.") })
+
+        #expect(controller.preferences.media.pauseDuringHandsFree == pauses, "the change was undone")
+        #expect(controller.preferences.dictation.modelPath == fixture.downloadedPath(.mediumEn))
     }
 
     @Test("A download keeps a custom voice-detection model")

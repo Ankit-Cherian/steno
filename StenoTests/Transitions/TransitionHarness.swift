@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import StenoKit
 import SwiftUI
 import Testing
@@ -48,6 +49,7 @@ final class TransitionHost {
                         knobs: TransitionKnobs = TransitionKnobs(), @ViewBuilder content: () -> Content) {
         AppFontRegistry.registerIfNeeded()
         PerfTourDriver.enableAccessibility()
+        RealPointer.ignore()
         self.knobs = knobs
         self.controller = controller
         knobs.size = size
@@ -558,6 +560,21 @@ final class TransitionHost {
         let y = hosting.isFlipped ? point.y : hosting.bounds.height - point.y
         return bitmap.colorAt(x: Int(point.x * scale), y: Int(y * scale))
     }
+}
+
+/// Every note a window has shown. A note leaves by itself, which a slow Mac can take longer to see.
+@MainActor
+final class ShownNotes {
+    private(set) var all: [GroveFeedback.Notice] = []
+    private var watching: AnyCancellable?
+
+    init(_ feedback: GroveFeedback) {
+        watching = feedback.$notice.sink { [weak self] note in
+            if let note { self?.all.append(note) }
+        }
+    }
+
+    func include(_ text: String) -> Bool { all.contains { $0.text == text } }
 }
 
 /// The environment the render tests pin, with the knobs a transition test flips.

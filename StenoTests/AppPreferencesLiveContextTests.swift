@@ -73,7 +73,7 @@ struct AppPreferencesLiveContextTests {
         var preferences = AppPreferences.default
         preferences.dictation.showLiveTranscriptWhileRecording = true
         preferences.dictation.useNearbyTextForContinuation = true
-        await store.save(preferences)
+        try await store.save(preferences).get()
 
         let loaded = await store.load()
         #expect(loaded.dictation.showLiveTranscriptWhileRecording)

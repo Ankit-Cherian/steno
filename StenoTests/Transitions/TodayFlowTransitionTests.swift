@@ -33,6 +33,12 @@ struct TodayFlowTransitionTests {
         host.node { $0.text.hasPrefix(prefix) } != nil
     }
 
+    /// Presses Dictate and waits until the microphone is on: stopped before that, a dictation has no words.
+    private func dictate(_ host: TransitionHost, _ controller: DictationController) async throws {
+        try await host.press("Dictate")
+        #expect(await host.settle { controller.isRecording }, "not recording: \(controller.status)")
+    }
+
     @Test("Dictate starts from an empty Today, Stop and copy ends it, and the copied result becomes the first card")
     func dictateFromAnEmptyToday() async throws {
         // Steno's own window has no text field, so a dictation started here is copied.
@@ -45,7 +51,8 @@ struct TodayFlowTransitionTests {
             #expect(await host.settle { host.node(named: "Stop and copy") != nil }, "not listening: \(host.names())")
             #expect(says(host, "Listening"))
             #expect(host.node(identifier: "today.start") == nil)
-            #expect(await coordinator.count("start") == 1)
+            #expect(await eventually { await coordinator.count("start") == 1 })
+            #expect(await host.settle { session.controller.isRecording })
 
             try await host.press("Stop and copy")
             #expect(await host.settle { says(host, "Copied") }, "no copied result: \(host.names())")
@@ -67,7 +74,7 @@ struct TodayFlowTransitionTests {
             host.moveKeyboardFocus(to: try #require(host.node(identifier: "today.start")))
             await host.settle()
             await host.keyPress(49, characters: " ")
-            #expect(await host.settle { host.node(named: "Stop and copy") != nil }, "Space did not start: \(host.names())")
+            #expect(await host.settle { session.controller.isRecording && host.node(named: "Stop and copy") != nil }, "Space did not start: \(host.names())")
             await host.keyPress(49, characters: " ")
             #expect(await host.settle { cardText(host) == GroveFlowText.displayText("Book the room for Friday at ten.") },
                     "Space did not stop: \(host.names())")
@@ -114,6 +121,8 @@ struct TodayFlowTransitionTests {
     func discardThenUndo() async throws {
         try await withDictation(outcome: .init(text: "Keep this one after all.", status: .inserted)) { session, coordinator in
             session.controller.undoDiscardMinimumRecording = 0
+            // Undo is offered for as long as a slow Mac needs to press it.
+            session.controller.undoDiscardWindow = hangGuardCeiling
             let host = host(session.controller)
             defer { host.close() }
             await host.settle { host.node(identifier: "today.start") != nil }
@@ -141,7 +150,7 @@ struct TodayFlowTransitionTests {
             defer { host.close() }
             await host.settle { host.node(identifier: "today.start") != nil }
 
-            try await host.press("Dictate")
+            try await dictate(host, session.controller)
             try await host.press("Stop and copy")
             #expect(await host.settle { says(host, "Transcribing") && host.node(named: "Cancel") != nil }, "\(host.names())")
             #expect(await eventually { await coordinator.count("transcribe") == 1 })
@@ -156,12 +165,12 @@ struct TodayFlowTransitionTests {
     @Test("Not inserted: the note keeps the words, Copy copies them and says so, and the note goes")
     func notInsertedCopy() async throws {
         try await withDictation(outcome: .init(text: "Send the invoice today.", status: .failed)) { session, _ in
-            let feedback = GroveFeedback()
+            let feedback = GroveFeedback(), notes = ShownNotes(feedback)
             let host = host(session.controller, feedback: feedback)
             defer { host.close() }
             await host.settle { host.node(identifier: "today.start") != nil }
 
-            try await host.press("Dictate")
+            try await dictate(host, session.controller)
             try await host.press("Stop and copy")
             #expect(await host.settle { says(host, "Not inserted") }, "no note: \(host.names())")
             try await host.press("Copy")
@@ -171,7 +180,7 @@ struct TodayFlowTransitionTests {
                 await host.pump(.milliseconds(10))
             }
             #expect(copied == "Send the invoice today.", "the clipboard has \(copied)")
-            #expect(await host.settle { feedback.notice?.text == "Copied to the clipboard" })
+            #expect(await host.settle { notes.include("Copied to the clipboard") })
             #expect(await host.settle { !says(host, "Not inserted") }, "the note stayed after Copy")
             #expect(await host.settle { cardText(host) == GroveFlowText.displayText("Send the invoice today.") })
         }
@@ -183,7 +192,7 @@ struct TodayFlowTransitionTests {
             let host = host(session.controller)
             defer { host.close() }
             await host.settle { host.node(identifier: "today.start") != nil }
-            try await host.press("Dictate")
+            try await dictate(host, session.controller)
             try await host.press("Stop and copy")
             #expect(await host.settle { says(host, "Not inserted") })
             try await host.press("Dismiss")
@@ -198,7 +207,7 @@ struct TodayFlowTransitionTests {
             let host = host(session.controller)
             defer { host.close() }
             await host.settle { host.node(identifier: "today.start") != nil }
-            try await host.press("Dictate")
+            try await dictate(host, session.controller)
             try await host.press("Stop and copy")
             #expect(await host.settle { says(host, "No speech detected") }, "no note: \(host.names())")
             #expect(await host.settle { !says(host, "No speech detected") && host.node(identifier: "today.start") != nil },
@@ -260,7 +269,7 @@ struct TodayFlowTransitionTests {
             await host.settle { host.node(identifier: "today.start") != nil }
 
             session.hotkey.onToggleHandsFree?()
-            #expect(await host.settle { host.node(named: "Stop and insert") != nil }, "the key did not start: \(host.names())")
+            #expect(await host.settle { session.controller.isRecording && host.node(named: "Stop and insert") != nil }, "the key did not start: \(host.names())")
             #expect(host.node(named: "Stop and copy") == nil, "a dictation from the key reads as one started here")
             session.hotkey.onToggleHandsFree?()
             #expect(await host.settle { says(host, "Typed into") }, "no result: \(host.names())")
@@ -276,7 +285,7 @@ struct TodayFlowTransitionTests {
             await host.settle { host.node(identifier: "today.start") != nil }
 
             session.hotkey.onPressToTalkStart?()
-            #expect(await host.settle { says(host, "Listening") && host.node(named: "Discard") != nil }, "\(host.names())")
+            #expect(await host.settle { session.controller.isRecording && says(host, "Listening") && host.node(named: "Discard") != nil }, "\(host.names())")
             #expect(session.controller.recordingLifecycleState == .recordingPressToTalk)
             session.hotkey.onPressToTalkStop?()
             #expect(await host.settle { cardText(host) == GroveFlowText.displayText("Quick note.") }, "\(host.names())")
@@ -315,7 +324,7 @@ struct TodayFlowTransitionTests {
             try await host.press("Fix a Word")
             #expect(says(host, "Click a word in the text to fix it."), "\(host.names())")
 
-            try await host.press("Dictate")
+            try await dictate(host, session.controller)
             #expect(await host.settle { host.node(named: "Stop and copy") != nil }, "not listening: \(host.names())")
             try await host.press("Stop and copy")
             #expect(await host.settle { cardText(host) == GroveFlowText.displayText("Lunch moved to one.") }, "the card shows \(cardText(host) ?? "nothing")")
@@ -327,7 +336,7 @@ struct TodayFlowTransitionTests {
     func copyLatest() async throws {
         let latest = F.entry(WindowSampleData.booking)
         try await withDictation(entries: [latest]) { session, _ in
-            let feedback = GroveFeedback()
+            let feedback = GroveFeedback(), notes = ShownNotes(feedback)
             let host = host(session.controller, feedback: feedback)
             defer { host.close() }
             await host.settle { cardText(host) != nil }
@@ -339,7 +348,7 @@ struct TodayFlowTransitionTests {
                 await host.pump(.milliseconds(10))
             }
             #expect(copied == latest.cleanText)
-            #expect(await host.settle { feedback.notice?.text == "Copied to the clipboard" })
+            #expect(await host.settle { notes.include("Copied to the clipboard") })
         }
     }
 }

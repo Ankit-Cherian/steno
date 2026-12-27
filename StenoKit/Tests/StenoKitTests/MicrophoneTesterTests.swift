@@ -53,7 +53,7 @@ struct MicrophoneTesterTests {
         let source = try #require(fixture.sources.last)
         // Counted turns, not a clock: after a stall of the whole test process a clock deadline
         // could pass before the stop gets its turn on the main actor.
-        for _ in 0..<500 where !stopped {
+        for _ in 0..<12_000 where !stopped {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(stopped)

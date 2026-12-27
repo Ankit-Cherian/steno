@@ -57,6 +57,7 @@ struct DictationControllerEarlyResultTests {
         // Inserted and saved to History; the usage write is held open.
         #expect(await transport.texts() == ["First dictation."])
         #expect(await history.recent(limit: 5).count == 1)
+        _ = await eventuallyOnMain { insertedResults() == 1 }
         #expect(insertedResults() == 1)
         #expect(controller.recordingLifecycleState == .transcribing)
 

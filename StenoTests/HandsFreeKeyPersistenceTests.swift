@@ -50,7 +50,7 @@ struct HandsFreeKeyPersistenceTests {
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         var preferences = AppPreferences.default
         preferences.hotkeys.handsFreeGlobalKeyCode = nil
-        await AppPreferencesStore(storageURL: url).save(preferences)
+        try await AppPreferencesStore(storageURL: url).save(preferences).get()
 
         let released = try JSONDecoder().decode(Released100Preferences.Preferences.self, from: Data(contentsOf: url))
         // 1.0.0 reads null as its F18 default; the file is not discarded.

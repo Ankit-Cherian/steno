@@ -102,6 +102,8 @@ func transcriptionStartsPromptlyWhileMediaResumes(scenario: MediaReleaseScenario
         await controller.teardownAndWait()
         return
     }
+    // The controller holds the pause only once the start is over, a moment after the service made it.
+    #expect(await eventuallyOnMain { !controller.hasStartInProgress })
     try? await Task.sleep(nanoseconds: scenario.holdMilliseconds * 1_000_000)
     controller.pressToTalkStop()
 
@@ -148,11 +150,12 @@ func quickTapReleaseDoesNotHoldUpTranscription() async {
         await controller.teardownAndWait()
         return
     }
-    // Key-up lands while beginInterruption is still probing media state.
+    // Capture is ready only after media setup, one probe plus Pause. Once the controller holds
+    // the pause, key-up lands before that Pause is verified.
+    #expect(await eventuallyOnMain { !controller.hasStartInProgress })
     controller.pressToTalkStop()
 
-    // Media setup itself (one probe plus Pause) may finish first; the resume
-    // ladder must not, and it is held until the test opens it.
+    // The resume ladder must not hold up transcription, and it is held until the test opens it.
     #expect(await events.waitForCount("transcription.start", 1))
     #expect(events.count("media.release.end") == 0)
     await harness.resume.open()
@@ -357,10 +360,15 @@ final class ObservedMediaService: MediaInterruptionService {
     private let events: MediaReleaseEventLog
     private(set) var begunTokens: [UUID] = []
     private(set) var endedTokens: [UUID] = []
+    /// How long each quit asked to wait for a Pause that nobody holds any more.
+    private(set) var settleLimits: [Duration] = []
+    /// Waits this long instead, so a slow Mac doesn't end the wait before the media has answered.
+    private let settleLimit: Duration?
 
-    init(inner: MediaInterruptionService, events: MediaReleaseEventLog) {
+    init(inner: MediaInterruptionService, events: MediaReleaseEventLog, settleLimit: Duration? = nil) {
         self.inner = inner
         self.events = events
+        self.settleLimit = settleLimit
     }
 
     func beginInterruption() async -> MediaInterruptionToken? {
@@ -383,7 +391,10 @@ final class ObservedMediaService: MediaInterruptionService {
         events.append("media.release.end")
     }
 
-    func settle(within limit: Duration) async { await inner.settle(within: limit) }
+    func settle(within limit: Duration) async {
+        settleLimits.append(limit)
+        await inner.settle(within: settleLimit ?? limit)
+    }
 }
 
 /// A gate for the media resume's waits. The resume's sleeps run with

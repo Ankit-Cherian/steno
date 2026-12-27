@@ -8,11 +8,7 @@ import Testing
 @Suite("The Mac sleeps during a dictation", .serialized)
 struct DictationSleepTests {
     private func eventually(_ condition: @MainActor () async -> Bool) async -> Bool {
-        for _ in 0..<400 {
-            if await condition() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return await condition()
+        await eventuallyOnMain(condition)
     }
 
     private func makeSession() -> (DictationController, DictationOutcomeCoordinator, NotificationCenter) {

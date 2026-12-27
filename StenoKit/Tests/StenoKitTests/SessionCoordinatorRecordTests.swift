@@ -59,7 +59,7 @@ private func recordedDictation(
     let coordinator = SessionCoordinator(
         captureService: NamedMicrophoneCapture(audioURL: audioURL),
         transcriptionEngine: StaticTranscriptionEngine { _, _ in
-            RawTranscript(text: transcript, durationMS: 1_000)
+            dictatedTranscript(transcript, durationMS: 1_000)
         },
         cleanupEngine: RuleBasedCleanupEngine(),
         insertionService: insertionService,
@@ -100,7 +100,7 @@ struct SessionCoordinatorRecordTests {
             captureService: NamedMicrophoneCapture(audioURL: audioURL),
             transcriptionEngine: StaticTranscriptionEngine { _, _ in
                 try await Task.sleep(for: .milliseconds(60))
-                return RawTranscript(text: "um so the meeting is at noon", durationMS: 1_500)
+                return dictatedTranscript("um so the meeting is at noon", durationMS: 1_500)
             },
             cleanupEngine: RuleBasedCleanupEngine(),
             insertionService: InsertionService(transports: [
@@ -161,8 +161,8 @@ struct SessionCoordinatorRecordTests {
         let session = try await harness.coordinator.startPressToTalk(appContext: productionPathContext, options: SessionStartOptions())
         try await harness.coordinator.endPressToTalkCapture(sessionID: session)
         try await Task.sleep(for: .milliseconds(1_500))
-        await harness.coordinator.restoreDiscardedRecording(sessionID: session)
         let started = ContinuousClock.now
+        await harness.coordinator.restoreDiscardedRecording(sessionID: session)
         _ = try await harness.coordinator.completePressToTalk(sessionID: session)
         let took = ContinuousClock.now - started
         let saved = try #require(await harness.historyStore.recent(limit: 1).first?.record?.endToEndMS)

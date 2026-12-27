@@ -154,7 +154,7 @@ struct HistoryCoverageTransitionTests {
     @Test("Delete All History asks with the count; Cancel keeps everything, Delete All empties the list and says so")
     func deleteAll() async throws {
         try await withDictation(entries: [F.entry(WindowSampleData.booking), F.entry(WindowSampleData.groceries, minutesAgo: 3)]) { session, _ in
-            let feedback = GroveFeedback()
+            let feedback = GroveFeedback(), notes = ShownNotes(feedback)
             let host = host(session.controller, feedback: feedback)
             defer { host.close() }
             await host.settle { rowNames(host).count == 2 }
@@ -170,7 +170,7 @@ struct HistoryCoverageTransitionTests {
             try await host.press(HistoryRules.deleteAllButton)
             #expect(await host.settle { says(host, "No dictations yet") }, "History did not empty: \(host.names())")
             #expect(readerText(host) == nil, "the reader still shows a dictation")
-            #expect(await host.settle { feedback.notice?.text == "History deleted" })
+            #expect(await host.settle { notes.include("History deleted") })
         }
     }
 
@@ -213,7 +213,8 @@ struct HistoryCoverageTransitionTests {
         let host = host(F.sampleController(entries), feedback: GroveFeedback(), selected: entries[0].id)
         defer { host.close() }
         try #require(await host.settle { readerText(host) != nil })
-        host.window.makeFirstResponder(try #require(host.views(GroveKeyView.self).first))
+        let keys: GroveKeyView = try #require(host.views(GroveKeyView.self).first)
+        host.window.makeFirstResponder(keys)
         let list = try #require(host.views(NSScrollView.self).first { $0.frame.width <= GroveMetrics.historyListWidth })
         /// Whether the whole row is inside the list, once the list has settled.
         func isInView(_ index: Int) async -> Bool {
@@ -348,7 +349,7 @@ struct HistoryCoverageTransitionTests {
     func copyFromTheReader() async throws {
         let entry = F.entry(WindowSampleData.booking)
         try await withDictation(entries: [entry]) { session, _ in
-            let feedback = GroveFeedback()
+            let feedback = GroveFeedback(), notes = ShownNotes(feedback)
             let host = host(session.controller, feedback: feedback, selected: entry.id)
             defer { host.close() }
             await host.settle { readerText(host) != nil }
@@ -359,7 +360,7 @@ struct HistoryCoverageTransitionTests {
                 await host.pump(.milliseconds(10))
             }
             #expect(copied == entry.cleanText)
-            #expect(await host.settle { feedback.notice?.text == "Copied to the clipboard" })
+            #expect(await host.settle { notes.include("Copied to the clipboard") })
         }
     }
 }

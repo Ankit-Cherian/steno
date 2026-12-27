@@ -273,6 +273,8 @@ final class FakePasteboard: RestorableClipboardService, @unchecked Sendable {
     private var externalWriteOnTransientWrite: Item?
     private var onTransientWriteStorage: (@Sendable () -> Void)?
     private var duringNextSnapshotStorage: (@Sendable () async -> Void)?
+    private var holdsRestores = false
+    private var heldRestores: [CheckedContinuation<Void, Never>] = []
 
     init(items: [Item] = [], copyDuringSnapshot: Item? = nil) {
         itemsStorage = items
@@ -338,7 +340,14 @@ final class FakePasteboard: RestorableClipboardService, @unchecked Sendable {
     }
 
     func restore(_ point: ClipboardRestorePoint, ifChangeCountIs changeCount: Int) async -> Bool {
-        lock.withLock {
+        await withCheckedContinuation { turn in
+            let goesAhead = lock.withLock {
+                if holdsRestores { heldRestores.append(turn) }
+                return !holdsRestores
+            }
+            if goesAhead { turn.resume() }
+        }
+        return lock.withLock {
             restoreAttemptCountStorage += 1
             guard changeCountStorage == changeCount else { return false }
             itemsStorage = point.items.map { item in
@@ -365,6 +374,20 @@ final class FakePasteboard: RestorableClipboardService, @unchecked Sendable {
     /// Runs once while the next restore point is read, as something that happens during a slow read.
     func duringNextSnapshot(_ action: @escaping @Sendable () async -> Void) {
         lock.withLock { duringNextSnapshotStorage = action }
+    }
+
+    /// Keeps every restore that comes due waiting, so the test decides what happens before it.
+    func holdRestores() {
+        lock.withLock { holdsRestores = true }
+    }
+
+    func releaseRestores() {
+        let held = lock.withLock {
+            defer { heldRestores = [] }
+            holdsRestores = false
+            return heldRestores
+        }
+        held.forEach { $0.resume() }
     }
 
     /// The user copies something new.

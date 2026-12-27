@@ -169,7 +169,7 @@ private actor VadIntegrityFallback: TranscriptionEngine {
     func transcribe(audioURL: URL, request: TranscriptionRequest) async throws -> RawTranscript {
         calls += 1
         // A plausible but truncated result must not hide the primary integrity error.
-        return RawTranscript(text: "Please send me.")
+        return dictatedTranscript("Please send me.")
     }
 }
 private actor VadIntegrityCleanup: CleanupEngine {

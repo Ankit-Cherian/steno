@@ -60,7 +60,8 @@ func processRunnerCapturesLargeOutputOnBothPipes() async throws {
         printf 'stdout tail\n'
         printf 'stderr tail\n' >&2
         exit 42
-        """]
+        """],
+        timeout: .seconds(60)
     )
     #expect(result.terminationStatus == 42)
     #expect(result.standardOutput == Data((String(repeating: "stdout chunk 0123456789\n", count: 4096) + "stdout tail\n").utf8))

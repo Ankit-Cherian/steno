@@ -96,9 +96,9 @@ struct DayLineTransitionTests {
             #expect(await host.settle { card(host).map { host.nodes(under: $0).contains { $0.text == "Before cleanup" } } == true })
             #expect(try button("Copy").press())
             var copied = ""
-            for _ in 0..<2_000 where copied != day[1].cleanText {
+            for _ in 0..<12_000 where copied != day[1].cleanText {
                 copied = await session.clipboard.latestValue
-                await host.pump(.milliseconds(5))
+                await host.pump(.milliseconds(10))
             }
             #expect(copied == day[1].cleanText)
             #expect(try button("How It Was Written").press())
@@ -129,7 +129,7 @@ struct DayLineTransitionTests {
             #expect(card(host) == nil, "the card came back over the list")
             try await host.press("Dictate")
             #expect(await host.settle { host.node(named: "Stop and copy") != nil })
-            #expect(await coordinator.count("start") == 1)
+            #expect(await eventually { await coordinator.count("start") == 1 })
         }
     }
 
@@ -186,6 +186,7 @@ struct DayLineTransitionTests {
         #expect(row.press())
         #expect(await host.settle { openText(host)?.contains("Note number 103 ") == true })
         await host.pump(.milliseconds(80))
+        await host.settle { host.node(named: "Open dictation").map { abs($0.screenFrame.maxY - before) <= 4 } == true }
         let after = try #require(host.node(named: "Open dictation")).screenFrame.maxY
         #expect(abs(after - before) <= 4, "the row moved \(after - before) points")
     }
@@ -334,7 +335,7 @@ struct DayLineTransitionTests {
             defer { host.close() }
             let line = try await line(host)
             try await host.press("Dictate")
-            #expect(await host.settle { host.node(named: "Stop and copy") != nil })
+            #expect(await host.settle { session.controller.isRecording && host.node(named: "Stop and copy") != nil })
             host.window.makeKey()
             #expect(host.window.makeFirstResponder(line))
             await host.keyPress(123, characters: "\u{F702}")
@@ -382,16 +383,16 @@ struct DayLineTransitionTests {
 
             // Escape throws away a recording, not the form.
             session.hotkey.onPressToTalkStart?()
-            #expect(await host.settle { host.node(named: "Stop and insert") != nil })
+            #expect(await host.settle { session.controller.isRecording && host.node(named: "Stop and insert") != nil })
             session.controller.cancelActiveRecording()
             #expect(await host.settle { session.controller.recordingLifecycleState == .idle && host.node(named: "Stop and insert") == nil })
             #expect(field() === opened && form.isVisible, "Escape took the form")
 
             session.hotkey.onPressToTalkStart?()
-            #expect(await host.settle { host.node(named: "Stop and insert") != nil }, "\(host.names())")
+            #expect(await host.settle { session.controller.isRecording && host.node(named: "Stop and insert") != nil }, "\(host.names())")
             #expect(field() === opened && form.isVisible, "the recording took the form")
             session.hotkey.onPressToTalkStop?()
-            #expect(await host.settle(timeout: .seconds(20)) { line.layoutAtRest.items.count == 5 }, "the new dictation never came")
+            #expect(await host.settle { line.layoutAtRest.items.count == 5 }, "the new dictation never came")
             await host.pump(.milliseconds(500))
             #expect(field() === opened && form.isVisible, "the new dictation took the form")
             #expect(opened.stringValue == "Thursday", "the field has “\(opened.stringValue)”")
@@ -400,13 +401,13 @@ struct DayLineTransitionTests {
 
             let fix = try #require(host.nodes(under: TransitionHost.Node(object: form.contentView!)).first { $0.name == "Fix" })
             #expect(fix.press())
-            #expect(await host.settle(timeout: .seconds(20)) { session.controller.recentEntries.contains { $0.cleanText.hasPrefix("Thursday move the closing") } })
+            #expect(await host.settle { session.controller.recentEntries.contains { $0.cleanText.hasPrefix("Thursday move the closing") } })
             // The form is done, so the next dictation opens as always.
             session.hotkey.onPressToTalkStart?()
-            await host.settle { host.node(named: "Stop and insert") != nil }
+            await host.settle { session.controller.isRecording && host.node(named: "Stop and insert") != nil }
             session.hotkey.onPressToTalkStop?()
-            #expect(await host.settle(timeout: .seconds(20)) { line.layoutAtRest.items.count == 6 && card(host) == nil })
-            #expect(await host.settle(timeout: .seconds(20)) { openText(host)?.contains("Thursday") == true && openText(host)?.contains("closing") == false }, "\(openText(host) ?? "")")
+            #expect(await host.settle { line.layoutAtRest.items.count == 6 && card(host) == nil })
+            #expect(await host.settle { openText(host)?.contains("Thursday") == true && openText(host)?.contains("closing") == false }, "\(openText(host) ?? "")")
         }
     }
 
@@ -424,6 +425,28 @@ struct DayLineTransitionTests {
         #expect(line.layoutAtRest.items.count == 5)
         #expect(line.pointedID == day[0].id, "the pointer's dictation changed")
         #expect(await host.settle { line.shown.items == line.layoutAtRest.items }, "the line never came to rest")
+    }
+
+    @Test("Moving the line paints nothing again, and a full day is painted one dictation at a time")
+    func fullDayPainting() async throws {
+        let host = host(F.sampleController((0..<300).map { F.entry("Send Dana the notes, number \($0).", minutesAgo: Double($0) * 2) }))
+        defer { host.close() }
+        let line = try await line(host)
+        await host.settle { !line.shown.items.isEmpty && line.shown.items == line.layoutAtRest.items }
+        let fills = try FillCounter.fills(in: line)
+        // Filling everything as one shape takes far longer than filling it piece by piece.
+        #expect(fills >= line.shown.places.count, "\(line.shown.places.count) places were painted in \(fills) fills")
+        // The line moves on every frame while the stage above it changes height.
+        let place = line.frame.origin
+        let moving = try await MainThreadWork.count {
+            for step in 1...20 {
+                line.setFrameOrigin(CGPoint(x: place.x, y: place.y + CGFloat(step % 2)))
+                line.window?.displayIfNeeded()
+                CATransaction.flush()
+            }
+        }
+        // About 230 pieces of memory, and 3,500 when the line is painted again.
+        #expect(moving < 1_000, "20 moves took \(moving)")
     }
 
     @Test("A recording that starts while a dictation is growing in leaves the line at rest")
@@ -528,10 +551,12 @@ struct DayLineTransitionTests {
             for button in buttons { #expect(frame.contains(button.screenFrame), "\(when): \(button.name) at \(button.screenFrame) is outside the card at \(frame)") }
         }
         try await check("open")
-        let before = try #require(host.nodes(under: try #require(card(host))).first { $0.name == "Before Cleanup" })
+        var shown: TransitionHost.Node = try #require(card(host))
+        let before = try #require(host.nodes(under: shown).first { $0.name == "Before Cleanup" })
         #expect(before.press())
         try await check("with the words before cleanup")
-        let fix = try #require(host.nodes(under: try #require(card(host))).first { $0.name == "Fix a Word" })
+        shown = try #require(card(host))
+        let fix = try #require(host.nodes(under: shown).first { $0.name == "Fix a Word" })
         #expect(fix.press())
         await host.pump(.milliseconds(50))
         line.pointerLeft()

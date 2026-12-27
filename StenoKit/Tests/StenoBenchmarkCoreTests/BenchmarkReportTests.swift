@@ -133,6 +133,36 @@ func reportRendererIncludesRequiredLabels() throws {
     #expect(!report.contains("/tmp/"))
     #expect(!report.contains("Claim Guardrails"))
 
+    // Each line shows the number that the gate reads, not a similar one. A new rate needs a line too.
+    let labels: [(String, WritableKeyPath<PipelineAggregate, Double?>)] = [
+        ("Term Recall Accuracy", \.termRecallAccuracy),
+        ("Repair Marker Preservation Rate", \.repairMarkerPreservationRate),
+        ("Repair Trigger Detection Rate", \.repairResolutionRate),
+        ("Repair Exact Match Rate", \.repairExactMatchRate),
+        ("Unintended Rewrite Rate", \.unintendedRewriteRate),
+        ("Literal Repair Phrase Preservation Rate", \.literalRepairPhrasePreservationRate),
+        ("Punctuation Artifact Rate", \.punctuationArtifactRate),
+        ("Command Passthrough Coverage Rate", \.commandPassthroughCoverageRate),
+        ("Command Passthrough Accuracy", \.commandPassthroughAccuracy),
+        ("No-Speech False Insert Rate", \.noSpeechFalseInsertRate),
+        ("p50 Latency (ms)", \.p50LatencyMS),
+        ("p90 Latency (ms)", \.p90LatencyMS),
+        ("p99 Latency (ms)", \.p99LatencyMS),
+    ]
+    let measured = Mirror(reflecting: pipeline.summary).children.compactMap(\.label)
+        .filter { ["Rate", "Accuracy", "LatencyMS"].contains(where: $0.hasSuffix) }
+    #expect(measured.count == labels.count, "a rate in the summary has no line in this list: \(measured)")
+    var numbered = pipeline
+    for (index, label) in labels.enumerated() {
+        numbered.summary[keyPath: label.1] = Double(index + 1) / (label.0.hasSuffix("(ms)") ? 1 : 100)
+    }
+    let lines = Set(BenchmarkReportRenderer.render(manifest: manifest, raw: raw, pipeline: numbered, macSanity: mac)
+        .components(separatedBy: .newlines))
+    for (index, label) in labels.enumerated() {
+        let value = label.0.hasSuffix("(ms)") ? "\(index + 1).0" : "\(index + 1).00%"
+        #expect(lines.contains("- \(label.0): \(value)"))
+    }
+
     manifest.evidenceTier = .scriptedTranscripts
     raw.evidenceTier = .scriptedTranscripts
     pipeline.evidenceTier = .scriptedTranscripts

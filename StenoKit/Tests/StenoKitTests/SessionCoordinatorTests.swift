@@ -128,7 +128,7 @@ private actor LifecycleTrackingTranscriptionEngine: TranscriptionEngine {
     func transcribe(audioURL: URL, request: TranscriptionRequest) async throws -> RawTranscript {
         _ = audioURL
         _ = request
-        return RawTranscript(text: "unused")
+        return dictatedTranscript("unused")
     }
 
     func shutdown() async {
@@ -152,7 +152,7 @@ private actor BlockingShutdownTranscriptionEngine: TranscriptionEngine {
     func transcribe(audioURL: URL, request: TranscriptionRequest) async throws -> RawTranscript {
         _ = audioURL
         _ = request
-        return RawTranscript(text: "unused")
+        return dictatedTranscript("unused")
     }
 
     func shutdown() async {
@@ -273,7 +273,7 @@ func sessionCoordinatorLocalSuccessOutcome() async throws {
 
     let capture = StubAudioCaptureService(queuedAudioURLs: [audioURL])
     let transcription = StaticTranscriptionEngine { _, _ in
-        RawTranscript(text: "local success test")
+        dictatedTranscript("local success test")
     }
 
     let cleanupCounter = CleanupCounter()
@@ -422,7 +422,7 @@ func sessionCoordinatorCommandPassthroughStaysLocalOnly() async throws {
 func sessionCoordinatorExplicitHandsFreeSetter() async throws {
     let coordinator = SessionCoordinator(
         captureService: StubAudioCaptureService(),
-        transcriptionEngine: StaticTranscriptionEngine { _, _ in RawTranscript(text: "test") },
+        transcriptionEngine: StaticTranscriptionEngine { _, _ in dictatedTranscript("test") },
         cleanupEngine: RuleBasedCleanupEngine(),
         insertionService: InsertionService(transports: []),
         historyStore: CoordinatorHistory(),
@@ -446,7 +446,7 @@ func sessionCoordinatorForwardsTranscriptionContext() async throws {
     let recorder = TranscriptionRequestRecorder()
     let transcription = StaticTranscriptionEngine { _, request in
         await recorder.record(request)
-        return RawTranscript(text: "ping terso")
+        return dictatedTranscript("ping terso")
     }
 
     let lexicon = PersonalLexiconService()
@@ -497,7 +497,7 @@ func sessionCoordinatorCancelSkipsHistoryAndInsertion() async throws {
 
     let coordinator = SessionCoordinator(
         captureService: capture,
-        transcriptionEngine: StaticTranscriptionEngine { _, _ in RawTranscript(text: "ignored") },
+        transcriptionEngine: StaticTranscriptionEngine { _, _ in dictatedTranscript("ignored") },
         cleanupEngine: RuleBasedCleanupEngine(),
         insertionService: insertionService,
         historyStore: history,
@@ -521,7 +521,7 @@ func sessionCoordinatorSplitCaptureEndAndCompletion() async throws {
     let coordinator = SessionCoordinator(
         captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
         transcriptionEngine: StaticTranscriptionEngine { _, _ in
-            RawTranscript(text: "split lifecycle")
+            dictatedTranscript("split lifecycle")
         },
         cleanupEngine: RuleBasedCleanupEngine(),
         insertionService: InsertionService(
@@ -556,7 +556,7 @@ func sessionCoordinatorCancelDuringCaptureEndPreventsCompletion() async throws {
     let coordinator = SessionCoordinator(
         captureService: capture,
         transcriptionEngine: StaticTranscriptionEngine { _, _ in
-            RawTranscript(text: "must not complete")
+            dictatedTranscript("must not complete")
         },
         cleanupEngine: RuleBasedCleanupEngine(),
         insertionService: InsertionService(transports: []),
@@ -602,7 +602,7 @@ func sessionCoordinatorCancellationAfterCaptureCloseHasNoSideEffects() async thr
         captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
         transcriptionEngine: StaticTranscriptionEngine { _, _ in
             await gate.wait()
-            return RawTranscript(text: "must never insert")
+            return dictatedTranscript("must never insert")
         },
         cleanupEngine: RuleBasedCleanupEngine(),
         insertionService: InsertionService(
@@ -718,11 +718,14 @@ func sessionCoordinatorConcurrentShutdownCallersAwaitCompletion() async throws {
     while !(await engine.hasStartedShutdown()) {
         await Task.yield()
     }
+    let secondStarted = CompletionFlag()
     let secondCompleted = CompletionFlag()
     let second = Task {
+        await secondStarted.markCompleted()
         await coordinator.shutdown()
         await secondCompleted.markCompleted()
     }
+    #expect(await eventually { await secondStarted.value() })
     for _ in 0..<20 {
         await Task.yield()
     }
@@ -745,7 +748,7 @@ func sessionCoordinatorCancellationDuringInsertionHasNoLaterSideEffects() async 
     let coordinator = SessionCoordinator(
         captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
         transcriptionEngine: StaticTranscriptionEngine { _, _ in
-            RawTranscript(text: "must not insert")
+            dictatedTranscript("must not insert")
         },
         cleanupEngine: RuleBasedCleanupEngine(),
         insertionService: InsertionService(
@@ -796,7 +799,7 @@ func sessionCoordinatorCancellationAfterInsertionCommitCompletes() async throws 
     let coordinator = SessionCoordinator(
         captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
         transcriptionEngine: StaticTranscriptionEngine { _, _ in
-            RawTranscript(text: "complete text")
+            dictatedTranscript("complete text")
         },
         cleanupEngine: RuleBasedCleanupEngine(),
         insertionService: InsertionService(

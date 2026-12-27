@@ -95,6 +95,7 @@ struct InsightsTransitionTests {
         #expect(await host.settle { !Self.cells(host).isEmpty })
         for narrower in [MainWindowMetrics.minWidth, 900] {
             width.value = narrower
+            await host.settle { (host.views(NSScrollView.self).first { $0.documentView != nil && $0.window === host.window }?.frame.width ?? .infinity) <= narrower + 0.5 }
             await host.settle(timeout: .milliseconds(500)) { false }
             let right = host.window.frame.minX + narrower
             let page = try #require(host.views(NSScrollView.self).first { $0.documentView != nil && $0.window === host.window })

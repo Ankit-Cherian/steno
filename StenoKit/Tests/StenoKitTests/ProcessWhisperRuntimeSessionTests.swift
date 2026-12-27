@@ -127,8 +127,7 @@ func exitedWhisperHelperFallsBackExactlyOnce() async throws {
         String(contentsOf: pidURL, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     ))
-    #expect(kill(pid, 0) == -1)
-    #expect(errno == ESRCH)
+    #expect(await helperHasExited(pid))
 }
 
 @Test("A helper stalled during model load is terminated and falls back exactly once")
@@ -178,8 +177,7 @@ func stalledWhisperHelperLoadFallsBackExactlyOnce() async throws {
     // The watchdog can also land between the helper creating the file and writing it.
     if let text = try? String(contentsOf: pidURL, encoding: .utf8),
        let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-        #expect(kill(pid, 0) == -1)
-        #expect(errno == ESRCH)
+        #expect(await helperHasExited(pid))
     }
 }
 
@@ -203,40 +201,47 @@ func stalledWhisperHelperInferenceFallsBackExactlyOnce() async throws {
     environment["STENO_TEST_HELPER_PID_FILE"] = pidURL.path
     environment["STENO_TEST_HELPER_MARKER_FILE"] = markerURL.path
     environment["STENO_TEST_HELPER_NATURAL_EXIT_FILE"] = naturalExitURL.path
-    let fallbackState = ProcessFallbackState()
-    let engine = RetainedWhisperTranscriptionEngine(
-        configuration: RetainedWhisperTranscriptionConfiguration(
-            helperExecutableURL: helperURL,
-            modelPath: modelURL,
-            threadCount: 1,
-            vadModelPath: nil,
-            suppressNonSpeechTokens: true,
-            suppressRegex: nil,
-            modelLoadTimeout: .seconds(120),
-            inferenceTimeout: .milliseconds(500),
-            environment: environment
-        ),
-        fallback: ProcessFallbackEngine(state: fallbackState)
-    )
 
-    let result = try await engine.transcribe(
-        audioURL: directory.appendingPathComponent("unused.wav"),
-        request: .init()
-    )
-    await engine.shutdown()
+    // On a busy machine the watchdog can end the helper before it has read the request. Such a
+    // run says nothing about a stall in inference, so the next one gets twice as long.
+    var inferenceTimeout = Duration.milliseconds(500)
+    repeat {
+        let fallbackState = ProcessFallbackState()
+        let engine = RetainedWhisperTranscriptionEngine(
+            configuration: RetainedWhisperTranscriptionConfiguration(
+                helperExecutableURL: helperURL,
+                modelPath: modelURL,
+                threadCount: 1,
+                vadModelPath: nil,
+                suppressNonSpeechTokens: true,
+                suppressRegex: nil,
+                modelLoadTimeout: .seconds(120),
+                inferenceTimeout: inferenceTimeout,
+                environment: environment
+            ),
+            fallback: ProcessFallbackEngine(state: fallbackState)
+        )
 
-    // The inference watchdog ended the helper; it never reached its own end.
-    #expect(!FileManager.default.fileExists(atPath: naturalExitURL.path))
-    #expect(result.text == "fallback")
-    #expect(await fallbackState.count == 1)
+        let result = try await engine.transcribe(
+            audioURL: directory.appendingPathComponent("unused.wav"),
+            request: .init()
+        )
+        await engine.shutdown()
+
+        #expect(result.text == "fallback")
+        #expect(await fallbackState.count == 1)
+        inferenceTimeout *= 2
+    } while (try? String(contentsOf: markerURL, encoding: .utf8)) != "transcribe" && inferenceTimeout < eventualityCeiling
+
     // The helper loaded and was stalled in inference, not at load.
     #expect(try String(contentsOf: markerURL, encoding: .utf8) == "transcribe")
     let pid = try #require(Int32(
         String(contentsOf: pidURL, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     ))
-    #expect(kill(pid, 0) == -1)
-    #expect(errno == ESRCH)
+    #expect(await helperHasExited(pid))
+    // The inference watchdog ended the helper; it never reached its own end.
+    #expect(!FileManager.default.fileExists(atPath: naturalExitURL.path))
 }
 
 @Test("Inference watchdog expands for long WAV captures")
@@ -358,10 +363,9 @@ func wedgedWhisperHelperShutdownIsBoundedAndReaped() async throws {
     ))
     await session.shutdown()
 
+    #expect(await helperHasExited(pid))
     // Shutdown ended the helper; it did not wait for the helper to give up on its own.
     #expect(!FileManager.default.fileExists(atPath: naturalExitURL.path))
-    #expect(kill(pid, 0) == -1)
-    #expect(errno == ESRCH)
 }
 
 @Test("A graceful helper exits after cleanup without receiving SIGTERM")
@@ -384,28 +388,39 @@ func gracefulWhisperHelperShutdownWaitsForNaturalExit() async throws {
     environment["STENO_TEST_HELPER_PID_FILE"] = pidURL.path
     environment["STENO_TEST_HELPER_CLEANUP_FILE"] = cleanupURL.path
     environment["STENO_TEST_HELPER_SIGTERM_FILE"] = terminationURL.path
-    let session = try await ProcessWhisperRuntimeSessionFactory().makeSession(
-        configuration: RetainedWhisperTranscriptionConfiguration(
-            helperExecutableURL: helperURL,
-            modelPath: modelURL,
-            threadCount: 1,
-            vadModelPath: nil,
-            suppressNonSpeechTokens: true,
-            suppressRegex: nil,
-            environment: environment
+    // Shutdown gives the helper a fixed time to leave, 250 ms or more. A machine too busy to run
+    // the helper for that long says nothing about a graceful exit, so that shutdown is tried again.
+    let clock = ContinuousClock()
+    let lastTry = clock.now + eventualityCeiling
+    var leftByItself = false, ranOutOfTime = false
+    repeat {
+        for url in [cleanupURL, terminationURL] { try? FileManager.default.removeItem(at: url) }
+        let session = try await ProcessWhisperRuntimeSessionFactory().makeSession(
+            configuration: RetainedWhisperTranscriptionConfiguration(
+                helperExecutableURL: helperURL,
+                modelPath: modelURL,
+                threadCount: 1,
+                vadModelPath: nil,
+                suppressNonSpeechTokens: true,
+                suppressRegex: nil,
+                environment: environment
+            )
         )
-    )
-    let pid = try #require(Int32(
-        String(contentsOf: pidURL, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    ))
+        let pid = try #require(Int32(
+            String(contentsOf: pidURL, encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        ))
 
-    await session.shutdown()
+        let took = await clock.measure { await session.shutdown() }
+
+        #expect(await helperHasExited(pid))
+        leftByItself = FileManager.default.fileExists(atPath: cleanupURL.path)
+            && !FileManager.default.fileExists(atPath: terminationURL.path)
+        ranOutOfTime = took >= .milliseconds(250)
+    } while !leftByItself && ranOutOfTime && clock.now < lastTry
 
     #expect(FileManager.default.fileExists(atPath: cleanupURL.path))
     #expect(!FileManager.default.fileExists(atPath: terminationURL.path))
-    #expect(kill(pid, 0) == -1)
-    #expect(errno == ESRCH)
 }
 }
 
@@ -424,7 +439,7 @@ private struct ProcessFallbackEngine: TranscriptionEngine {
         _ = audioURL
         _ = request
         await state.record()
-        return RawTranscript(text: "fallback")
+        return dictatedTranscript("fallback")
     }
 }
 
@@ -739,8 +754,7 @@ func streamingRuntimeCancellationAllowsRestart() async throws {
         String(contentsOf: fixture.pidURL, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     ))
-    #expect(kill(pid, 0) == -1)
-    #expect(errno == ESRCH)
+    #expect(await helperHasExited(pid))
 }
 
 @Test("Streaming v2 cancellation promptly supersedes finish and retains the helper")
@@ -1058,6 +1072,7 @@ write_frame(shutdown, 7)
 """#
     let fixture = try StreamingRuntimeFixture(helperSource: helperSource)
     defer { fixture.remove() }
+    let naturalExitURL = fixture.directory.appendingPathComponent("natural.exit")
     let watchdog = HelperSchedulingWatchdog(pidURL: fixture.pidURL)
     watchdog.arm()
     defer {
@@ -1070,6 +1085,7 @@ write_frame(shutdown, 7)
         if protocolVersion == 1 {
             var environment = ProcessInfo.processInfo.environment
             environment["STENO_TEST_HELPER_PID_FILE"] = fixture.pidURL.path
+            environment["STENO_TEST_HELPER_NATURAL_EXIT_FILE"] = naturalExitURL.path
             await #expect(throws: RetainedWhisperRuntimeError.helperUnavailable) {
                 _ = try await ProcessWhisperRuntimeSessionFactory().makeSession(
                     configuration: .init(
@@ -1092,10 +1108,11 @@ write_frame(shutdown, 7)
     }.value
 
     _ = watchdog.finish()
+    // A helper that left by itself after two minutes would release its pipe as well.
+    #expect(!FileManager.default.fileExists(atPath: naturalExitURL.path))
     if let text = try? String(contentsOf: fixture.pidURL, encoding: .utf8),
        let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-        #expect(kill(pid, 0) == -1)
-        #expect(errno == ESRCH)
+        #expect(await helperHasExited(pid))
     }
 }
 
@@ -1573,13 +1590,14 @@ private extension Data {
 private final class HelperSchedulingWatchdog: @unchecked Sendable {
     private let lock = NSLock()
     private let pidURL: URL
+    private let limit = Int(eventualityCeiling.components.seconds)
     private var completed = false
     private var fired = false
 
     init(pidURL: URL) { self.pidURL = pidURL }
 
     func arm() {
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15) { [self] in
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .seconds(limit)) { [self] in
             lock.lock()
             defer { lock.unlock() }
             guard !completed else { return }

@@ -41,7 +41,7 @@ func startupWarningSurvivesRuntimeRebuild() async throws {
     saved.general.showOnboarding = false
     saved.dictation.whisperCLIPath = "/nonexistent/bin/whisper-cli"
     saved.dictation.updateModelPath("/nonexistent/models/ggml-small.en.bin")
-    await store.save(saved)
+    try await store.save(saved).get()
 
     let controller = makeTestDictationController(hotkey: CountingHotkeyService(), preferencesStore: store)
     defer { controller.teardown() }

@@ -163,6 +163,6 @@ private struct ClipProbeEngine: TranscriptionEngine {
     init(_ seen: SeenClipDirectory) { self.seen = seen }
     func transcribe(audioURL: URL, request: TranscriptionRequest) async throws -> RawTranscript {
         seen.add(audioURL.deletingLastPathComponent().path)
-        return RawTranscript(text: "")
+        return dictatedTranscript("")
     }
 }

@@ -68,7 +68,7 @@ struct PageUpkeepTransitionTests {
             let lastDay = { InsightsTransitionTests.cells(host).last.flatMap(InsightsTransitionTests.date(of:)) }
             try #require(await host.settle { headings().contains("December 1 to 31") }, "\(headings())")
             midnight(clock)
-            #expect(await host.settle(timeout: .seconds(20)) { headings().contains("All time") }, "\(headings())")
+            #expect(await host.settle { headings().contains("All time") }, "\(headings())")
             #expect(host.nodes().contains { $0.text.hasPrefix("5 words in all") }, "\(host.names())")
             #expect(lastDay() == Calendar.current.startOfDay(for: clock.now), "the calendar ends on \(String(describing: lastDay()))")
         }
@@ -92,7 +92,7 @@ struct PageUpkeepTransitionTests {
             // macOS posts this once on waking, however many midnights passed.
             clock.now = Calendar.current.date(byAdding: .day, value: days, to: clock.now)!
             NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
-            #expect(await host.settle(timeout: .seconds(20)) { headings().contains("November 1 to \(10 + days)") }, "\(headings())")
+            #expect(await host.settle { headings().contains("November 1 to \(10 + days)") }, "\(headings())")
             #expect(snapshot().dailyUsage.last?.date == Calendar.current.startOfDay(for: clock.now))
             // The streak lasts until a whole day has gone by without a dictation.
             #expect(snapshot().currentStreak == (days == 1 ? 1 : 0))
@@ -123,7 +123,7 @@ struct PageUpkeepTransitionTests {
             calendar = losAngeles
             NotificationCenter.default.post(name: .NSSystemTimeZoneDidChange, object: nil)
             let ninth = losAngeles.date(from: DateComponents(year: 2026, month: 11, day: 9))
-            #expect(await host.settle(timeout: .seconds(20)) { dictationDay() == ninth }, "\(String(describing: dictationDay()))")
+            #expect(await host.settle { dictationDay() == ninth }, "\(String(describing: dictationDay()))")
             #expect(session.controller.usageAnalyticsSnapshot.dailyUsage.last?.date == losAngeles.startOfDay(for: clock.now))
         }
     }
@@ -216,7 +216,8 @@ struct PageUpkeepTransitionTests {
         let side = CGRect(x: frame.minX - 2, y: frame.midY - 4, width: 2, height: 8)
         let before = try #require(host.bitmap(of: side))
         host.window.makeKey()
-        host.window.makeFirstResponder(try #require(host.views(GroveKeyView.self).first))
+        let keys: GroveKeyView = try #require(host.views(GroveKeyView.self).first)
+        host.window.makeFirstResponder(keys)
         #expect(await host.settle { host.bitmap(of: side).map { TransitionHost.difference(before, $0) > 0.02 } ?? false },
                 "the ring's left side is not drawn")
     }

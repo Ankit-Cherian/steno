@@ -585,7 +585,7 @@ struct GroveBreakUIRenderingTests {
         }
     }
 
-    private static func worstPreferences(_ preferences: inout AppPreferences) {
+    static func worstPreferences(_ preferences: inout AppPreferences) {
         preferences.lexiconEntries = [
             LexiconEntry(term: "Exampletta Sampleberg-Testerton", preferred: "Exampletta Sampleberg-Testerton (Northwind Industries Holdings)",
                          scope: .global, aliases: ["eksamplette sampleberg", "exampletta sampleberg testerton", "eksampleta sampleberg-testeton"]),
