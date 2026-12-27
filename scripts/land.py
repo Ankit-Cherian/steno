@@ -39,7 +39,7 @@ FINDINGS = 'scripts/ci/reviewed-findings.json'
 SCOPES = ('documents', 'app', 'engine')
 STEPS = {
     'documents': ['quick checks'],
-    'app': ['quick checks', 'build', 'package tests', 'prompt verification policy', 'window recovery policy', 'app tests'],
+    'app': ['quick checks', 'older Xcode', 'build', 'package tests', 'prompt verification policy', 'window recovery policy', 'app tests'],
 }
 STEPS['engine'] = STEPS['app'] + ['engine tests, graphics processor', 'engine tests, processor only', 'public benchmark',
                                   'recorded speech check']

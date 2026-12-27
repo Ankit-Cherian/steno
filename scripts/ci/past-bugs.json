@@ -388,5 +388,7 @@
   "B397": {"bug": "A pause between typed pieces blocks one of the threads that all of Swift's async work shares", "checks": ["rule:blocks-a-thread"]},
   "B398": {"bug": "The color change of the overlay's dot was never animated", "checks": ["rule:animation-context"]},
   "B399": {"bug": "Fix a Word sometimes showed its hint and never opened, when a mouse button was down in another app", "checks": ["rule:pointer-location"]},
-  "B400": {"bug": "A change to files that are shipped inside the app did not build the app in CI", "checks": ["test_build_rules.py/test_a_change_to_a_shipped_file_builds_the_app"]}
+  "B400": {"bug": "A change to files that are shipped inside the app did not build the app in CI", "checks": ["test_build_rules.py/test_a_change_to_a_shipped_file_builds_the_app"]},
+  "B401": {"bug": "Code that only the newest Xcode accepts passed every local check, and GitHub and the release build would have refused it", "checks": ["scripts/ci/older-xcode.py", "test_older_xcode.py/test_the_check_uses_the_xcode_that_github_uses"]},
+  "B402": {"bug": "The C++ scan of a pull request read 663 files instead of the 85 that Steno ships, and failed on files that Steno never uses", "checks": ["test_codeql_sources.py/test_the_scan_without_a_build_reads_nothing_else_in_the_checkout", "test_policy.py/test_the_scan_without_a_build_reads_the_shipped_files_with_the_same_rules"]}
 }

@@ -15,7 +15,7 @@ The [guide to the checks](docs/ci-cd.md) explains what runs where, and how a rel
 
 - an Apple silicon Mac
 - a macOS version supported by your Xcode installation; the app's deployment target is macOS 13.0+
-- Xcode with Swift 6.2 or later; CI uses Xcode 26.3
+- Xcode with Swift 6.2 or later; CI uses Xcode 26.3. With a newer one, also install Apple's Command Line Tools for Xcode 26.3, so that `scripts/check.sh` can compile with both
 - XcodeGen (`brew install xcodegen`)
 - CMake (`brew install cmake`)
 - Python 3, for `scripts/check.sh` and the benchmark scripts

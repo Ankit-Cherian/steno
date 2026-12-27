@@ -34,7 +34,7 @@ It decides from the changes since main what to run. `--scope documents`, `app` o
 | Scope | Changes | Checks |
 | --- | --- | --- |
 | `documents` | Documents and pictures, issue templates, and scripts that the quick checks test in full | Links, workflow rules, tests of the CI scripts |
-| `app` | The app, its tests, and package code outside the speech engine | Those, plus the package tests, the speech helper's decision rules, and the app tests |
+| `app` | The app, its tests, and package code outside the speech engine | Those, plus a build with [GitHub's older Xcode](#the-older-xcode), the package tests, the speech helper's decision rules, and the app tests |
 | `engine` | The speech engine, cleanup, ranking, benchmarks, entitlements, project settings, build scripts and workflows | Those, plus the speech engine tests with and without the graphics processor, the public benchmark, and the recorded speech check |
 
 [`scripts/ci/change-scope.py`](../scripts/ci/change-scope.py) holds the rules. The largest scope wins, and a path without a rule means `engine`.
@@ -47,6 +47,10 @@ export STENO_WHISPER_ROOT="$PWD/build/runtime-sources"
 ```
 
 The recorded speech check needs recordings that are not in the repository. Without them `check.sh` says so, and the result does not count for a merge.
+
+#### The older Xcode
+
+GitHub and the releases build with Xcode 26.3. A newer one accepts some code that it refuses, and main would then fail after the merge. `older-xcode.py` compiles the package, the app and their tests with the same compiler and SDK. They come with Apple's "Command Line Tools for Xcode 26.3", which can be installed beside a newer Xcode. If a macOS update replaces them, `check.sh` says so and the result does not count for a merge until you install them again from [Apple's downloads](https://developer.apple.com/download/all/).
 
 ### Test, post and merge
 
@@ -98,7 +102,7 @@ GitHub also emails about a failed run on main if [notifications](maintainers/git
 - **Two C++ scans.** Pull requests use one that needs no Mac and no build. It reads the files listed in `cpp-scan-files.txt` from the patched engine and the helper. The scan on main follows a real build. It fails if it read a shipped file that the list leaves out.
 - **The Swift scan** needs a Mac and more than 20 minutes, so it runs only on main. A Swift finding can therefore appear just after a merge. It stops the next merge and any release.
 
-GitHub builds with an older Xcode than the maintainer may have. Code that only the newer one accepts passes the local check and fails on main.
+- **The older Xcode.** `older-xcode.py` finds code that the compiler of GitHub and the releases refuses. It doesn't link or run anything with it, so a difference that shows only when Steno runs still appears first on main.
 
 Microphones, inserting text in other apps, permissions, media apps and the oldest supported macOS need a person. They are on the [release checklist](release/1.2-checklist.md).
 
@@ -178,6 +182,6 @@ The commit in that command is the workflow's. The manifest names the app's own c
 ## Upkeep
 
 - Dependabot opens its pull requests once a month. Make each update again on your own branch, test it with `scripts/land.py test`, then close Dependabot's.
-- When GitHub removes the pinned Xcode, the jobs fail and say so. Choose the new version on purpose.
+- When GitHub removes the pinned Xcode, the jobs fail and say so. Choose the new version on purpose, in every workflow and in `older-xcode.py`, which a test compares.
 - If one of the four app-test processes takes much longer than the others, update `hosted-test-timings.json`. It only balances them. A new test needs no entry.
 - The [change record](maintainers/ci-changes.md) says why the checks are the way they are.

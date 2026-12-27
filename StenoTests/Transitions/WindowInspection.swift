@@ -340,7 +340,10 @@ struct FocusRing {
             guard let left = xs.min(), let right = xs.max(), let top = ys.min(), let bottom = ys.max(), right - left > 16, bottom - top > 16 else { continue }
             // A ring is drawn along all of an edge but its round corners. Cut off, only its ends are left there.
             func share(_ along: [Int], _ across: [Int], _ holds: (Int) -> Bool) -> Double {
-                Double(Set(zip(along, across).filter { holds($0.1) }.map(\.0)).count) / Double((along.max() ?? 0) - (along.min() ?? 0) + 1)
+                var held: Set<Int> = []
+                for (place, distance) in zip(along, across) where holds(distance) { held.insert(place) }
+                let length: Int = (along.max() ?? 0) - (along.min() ?? 0) + 1
+                return Double(held.count) / Double(length)
             }
             let place = CGRect(x: left, y: top, width: right - left, height: bottom - top).applying(.init(scaleX: 1 / before.scale, y: 1 / before.scale))
             guard !words.contains(where: { $0.insetBy(dx: -1, dy: -1).contains(place) }) else { continue }

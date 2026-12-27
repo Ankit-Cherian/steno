@@ -18,10 +18,13 @@ Usage: scripts/check.sh [--clean] [--scope documents|app|engine] [--result FILE]
             changes shape, when an incremental build can compile but crash.
   --scope   What to check. By default the changes since main decide:
             documents  links, workflow rules and the tests of the CI scripts
-            app        those, plus the package and app tests
+            app        those, plus the package and app tests, and a build with
+                       the older compiler that GitHub and the releases use
             engine     those, plus the speech engine tests, with the graphics
                        processor and without, and the recorded speech check
   --result  Also write what ran, with counts and times, as JSON.
+
+The older compiler comes with Apple's Command Line Tools for that Xcode.
 
 The engine tests need the pinned speech engine and its models. Prepare them once
 with scripts/ci/prepare-runtime.sh, or point STENO_WHISPER_ROOT at them.
@@ -187,7 +190,7 @@ PY
 }
 
 check_app() {
-  local identifier
+  local identifier older
   process_snapshot "$RUN/helpers-before.txt"
   generate_project
 
@@ -195,6 +198,13 @@ check_app() {
     step 'clean the package build' swift package --package-path StenoKit --scratch-path "$BUILD/package" clean
     step 'clean the app build' xcodebuild clean -project Steno.xcodeproj -scheme Steno -configuration Debug \
       -destination 'platform=macOS' -derivedDataPath "$BUILD/DerivedData" CODE_SIGNING_ALLOWED=NO
+  fi
+
+  # GitHub and the releases have an older compiler, which refuses some code that a newer one takes.
+  if older="$(python3 scripts/ci/older-xcode.py --available 2>&1)"; then
+    step 'older Xcode' python3 scripts/ci/older-xcode.py --output "$BUILD/older-xcode"
+  else
+    echo "older Xcode: $older" >> "$RUN/not-run.txt"
   fi
 
   # shellcheck disable=SC2016

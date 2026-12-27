@@ -19,7 +19,7 @@ def executable(path, source):
 
 
 QUICK = ['policy-checks.sh']
-APP = ['xcodegen', 'build-tests.sh', 'package-tests.py', 'test-whisper-prompt-verification.sh',
+APP = ['xcodegen', 'older-xcode.py', 'build-tests.sh', 'package-tests.py', 'test-whisper-prompt-verification.sh',
        'test-whisper-window-recovery.sh', 'hosted-tests.py']
 ENGINE = ['runtime-checks.sh metal', 'runtime-checks.sh cpu', 'benchmark.sh', 'recorded-speech.sh']
 
@@ -47,6 +47,8 @@ class LocalCheckTests(unittest.TestCase):
             executable(self.repo / 'scripts' / name, shell)
         python = f'''import os, pathlib, subprocess, sys
 name = pathlib.Path(sys.argv[0]).name
+if '--available' in sys.argv:
+    sys.exit(os.environ.get('STUB_NO_TOOLS'))
 with open({str(self.log)!r}, 'a') as log:
     log.write(name + '\\n')
 if name == 'package-tests.py' and os.environ.get('STUB_LEFTOVER'):
@@ -57,7 +59,7 @@ if name == os.environ.get('STUB_CHANGES_SETTINGS'):
     pathlib.Path(os.environ['HOME'], 'Library/Application Support/Steno/preferences.json').write_text('changed')
 sys.exit(65 if name == os.environ.get('STUB_FAILS') else 0)
 '''
-        for name in ('package-tests.py', 'hosted-tests.py'):
+        for name in ('older-xcode.py', 'package-tests.py', 'hosted-tests.py'):
             executable(self.repo / 'scripts/ci' / name, python)
 
         version = next(line for line in (ROOT / 'scripts/ci/tools.sh').read_text().splitlines()
@@ -127,6 +129,14 @@ printf '%s\\n' "${{STUB_PROJECT_CONTENT-/* Example.swift in Sources */ /* Exampl
     def assert_passed(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_without_the_older_compiler_the_check_says_so(self):
+        result = self.run_check('--scope', 'app', STUB_NO_TOOLS='Install the older tools')
+        self.assert_passed(result)
+        self.assertNotIn('older-xcode.py', self.calls())
+        self.assertIn('build-tests.sh', self.calls())
+        self.assertIn('NOT RUN: older Xcode: Install the older tools', result.stdout)
+        self.assertNotIn('All local checks passed', result.stdout)
+
     def test_each_scope_runs_its_steps_in_order(self):
         self.add_engine()
         for scope, expected in (('documents', QUICK), ('app', QUICK + APP), ('engine', QUICK + APP + ENGINE)):
@@ -180,7 +190,7 @@ printf '%s\\n' "${{STUB_PROJECT_CONTENT-/* Example.swift in Sources */ /* Exampl
         document = json.loads(output.read_text())
         head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, env=self.environment, capture_output=True, text=True).stdout.strip()
         self.assertEqual((document['commit'], document['clean'], document['scope'], document['not_run']), (head, True, 'app', []))
-        self.assertEqual(len(document['steps']), 6)
+        self.assertEqual(len(document['steps']), 7)
         (self.repo / 'Steno/Example.swift').write_text('changed')
         self.assert_passed(self.run_check('--scope', 'app', '--result', str(output)))
         self.assertFalse(json.loads(output.read_text())['clean'])
@@ -206,7 +216,7 @@ printf '%s\\n' "${{STUB_PROJECT_CONTENT-/* Example.swift in Sources */ /* Exampl
 
     def test_clean_option_cleans_both_builds_first(self):
         self.assert_passed(self.run_check('--scope', 'app', '--clean'))
-        self.assertEqual(self.calls()[2:5], ['swift package clean', 'xcodebuild clean', 'build-tests.sh'])
+        self.assertEqual(self.calls()[2:5], ['swift package clean', 'xcodebuild clean', 'older-xcode.py'])
 
     def test_helper_left_running_fails_the_check(self):
         helper = self.fake_helper()
