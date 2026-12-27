@@ -1,148 +1,245 @@
 {
-  "schema_version": 1,
-  "category": "/language:c-cpp",
-  "status": "accepted",
-  "reviewed_commit": "9ce3dbe47f9e3c57162a294758638699910c1360",
+  "every_reason_depends_on": [
+    "runtime-helper/",
+    "scripts/build-whisper-runtime-helper.sh",
+    "scripts/ci/cpp-scan-files.txt",
+    "scripts/ci/patches/whisper-security.patch",
+    "scripts/ci/prepare-patched-runtime.py",
+    "scripts/ci/runtime-lock.json",
+    "scripts/ci/stage-cpp-scan.py"
+  ],
   "findings": [
     {
       "id": "cli-response-file",
+      "scans": [
+        "/language:c-cpp"
+      ],
       "rule": "cpp/path-injection",
-      "location": {
-        "path": "vendor/whisper.cpp/build-steno/patched-source/764482c3175d9c3bc6089c1ec84df7d1b9537d83-57e0ef70eca680c78ca2b37497da2acc3799e17c894d54bdd98b2aa49e46ef0f/source/examples/cli/cli.cpp",
-        "startLine": 949,
-        "startColumn": 27,
-        "endLine": 949,
-        "endColumn": 34
+      "at": {
+        "file": "engine/examples/cli/cli.cpp",
+        "line": "std::ifstream fin(rspfile);",
+        "text": "rspfile"
       },
-      "sink_text": "rspfile",
-      "sink_line": "std::ifstream fin(rspfile);",
-      "identity_sha256": "c289fa28bf3eb16b0ebcc694c78d1585ab9cede05167b7279641c8a26cae07ff",
-      "source_sha256": {
-        "Steno/DictationController.swift": "5ca785c5b38af2630109d772fce7406017079b3d92215aaad925016d4a72736f",
-        "Steno/Steno.entitlements": "d4ad464649384c808c34fcd081eaa2d673d4e57195a7a5c2f3d871495fc65c47",
-        "Steno/StenoDistribution.entitlements": "289696af9834a7ee41aca4c1cd3aa95fc38f9ae2e83655b1d4b86c1ccab771ee",
-        "StenoKit/Sources/StenoKit/Services/MacAudioCaptureService.swift": "35ced905c99bbd8aebe17686e855a74f5b10f225d657eefac0a768b2a88a67a0",
-        "StenoKit/Sources/StenoKit/Services/ProcessWhisperRuntimeSession.swift": "f2b666d708d5ff4b21429cfcc7fdce34dd99da1df1599eb9f1d89572fa1dc8be",
-        "StenoKit/Sources/StenoKit/Services/SessionCoordinator.swift": "1539e2af9eb90348baba4d6dc98324b5130f66620489ea526a7c8d8eba4c35c5",
-        "StenoKit/Sources/StenoKit/Services/WhisperCLITranscriptionEngine.swift": "deb5a4117782c929ad376b436a96e7066ab77698bdfe21d4ea4e75906dfa44cd",
-        "StenoKit/Sources/StenoKit/Services/WhisperRuntimeConfiguration.swift": "968b3b46971b0b7e9d502c287f134efa4f1302189ec9c2a2fc9c9fabc2aa93c9",
-        "StenoKit/Sources/StenoKit/Utilities/ProcessRunner.swift": "99c54b43dc48eba4c3ec903dce6eb636591b51fe5f907a52ca19ac4b5d533947",
-        "project.yml": "1901ffed2c4e73d0d7498b75fbbdeb30a2d03a7e3897c38b08018f092a4f38d1",
-        "runtime-helper/steno_whisper_runtime.cpp": "bf55d8e7a396a44783e74c9137f2b4b604838e7314789e0a0976a71b52f53904",
-        "scripts/build-whisper-runtime-helper.sh": "6f5642f2cea7baf74a894fc8942ea3816f6a352a10d00d8e81c36033d0a8f993",
-        "scripts/ci/patches/whisper-security.patch": "57e0ef70eca680c78ca2b37497da2acc3799e17c894d54bdd98b2aa49e46ef0f",
-        "scripts/release-dmg.sh": "5a017d743036a81834564385455b4e564bdc780873e30d96a49b9226e0aa0159",
-        "vendor/whisper.cpp/build-steno/patched-source/764482c3175d9c3bc6089c1ec84df7d1b9537d83-57e0ef70eca680c78ca2b37497da2acc3799e17c894d54bdd98b2aa49e46ef0f/source/examples/cli/cli.cpp": "053da25f98f0684104f24afa6184592ad6fc85681f13b32f0ff68bdff3901467"
-      },
-      "rationale": "The standalone CLI intentionally reads the response file selected by its local command-line caller. Steno always supplies explicit model, audio, output, and format arguments, so its invocation cannot enter the single @file argument branch. No built-in privilege transition, shared service, remote entry point, or attacker-controlled app route to this input was identified in the reviewed deployment.",
-      "reassess_when": "Reassess when any bound source or launching contract changes; when privileges, macOS privacy permissions, child invocation, file selection, transport, or deployment changes; or when a new source-to-sink trace, source range, message, severity, or query result appears. A new entry point outside the bound files may change the trust boundary even when recorded hashes still match.",
-      "classification": "not_actionable_in_supported_deployment"
+      "from": [
+        {
+          "file": "engine/examples/cli/cli.cpp",
+          "line": "int main(int argc, char ** argv) {",
+          "text": "argv"
+        }
+      ],
+      "reason": "The standalone CLI intentionally reads the response file selected by its local command-line caller. Steno always supplies explicit model, audio, output, and format arguments, so its invocation cannot enter the single @file argument branch. No built-in privilege transition, shared service, remote entry point, or attacker-controlled app route to this input was identified in the reviewed deployment.",
+      "depends_on": [
+        "Steno/DictationController.swift",
+        "Steno/Steno.entitlements",
+        "Steno/StenoDistribution.entitlements",
+        "StenoKit/Sources/StenoKit/Services/MacAudioCaptureService.swift",
+        "StenoKit/Sources/StenoKit/Services/ProcessWhisperRuntimeSession.swift",
+        "StenoKit/Sources/StenoKit/Services/SessionCoordinator.swift",
+        "StenoKit/Sources/StenoKit/Services/WhisperCLITranscriptionEngine.swift",
+        "StenoKit/Sources/StenoKit/Services/WhisperRuntimeConfiguration.swift",
+        "StenoKit/Sources/StenoKit/Utilities/ProcessRunner.swift",
+        "project.yml",
+        "scripts/release-dmg.sh"
+      ]
     },
     {
       "id": "helper-wave-file",
+      "scans": [
+        "/language:c-cpp",
+        "/language:c-cpp-source"
+      ],
       "rule": "cpp/path-injection",
-      "location": {
-        "path": "runtime-helper/steno_whisper_runtime.cpp",
-        "startLine": 2136,
-        "startColumn": 39,
-        "endLine": 2136,
-        "endColumn": 49
+      "at": {
+        "file": "runtime-helper/steno_whisper_runtime.cpp",
+        "line": "} else if (!read_pcm_wave(request.audio_path, samples)) {",
+        "text": "audio_path"
       },
-      "sink_text": "audio_path",
-      "sink_line": "} else if (!read_pcm_wave(request.audio_path, samples)) {",
-      "identity_sha256": "11b467718af5941248a2995a75ed356c5a179101816e335229521bbc7ddc12fc",
-      "source_sha256": {
-        "Steno/DictationController.swift": "5ca785c5b38af2630109d772fce7406017079b3d92215aaad925016d4a72736f",
-        "Steno/KeptRecordings.swift": "eb567abb3d501fb26da85e8a30ce8f705ef9c6b26648d78980908fe2db170c33",
-        "Steno/Steno.entitlements": "d4ad464649384c808c34fcd081eaa2d673d4e57195a7a5c2f3d871495fc65c47",
-        "Steno/StenoDistribution.entitlements": "289696af9834a7ee41aca4c1cd3aa95fc38f9ae2e83655b1d4b86c1ccab771ee",
-        "StenoKit/Sources/StenoKit/Services/MacAudioCaptureService.swift": "35ced905c99bbd8aebe17686e855a74f5b10f225d657eefac0a768b2a88a67a0",
-        "StenoKit/Sources/StenoKit/Services/ProcessWhisperRuntimeSession.swift": "f2b666d708d5ff4b21429cfcc7fdce34dd99da1df1599eb9f1d89572fa1dc8be",
-        "StenoKit/Sources/StenoKit/Services/RetainedWhisperTranscriptionEngine.swift": "e052b1cf1d8abf98b05ccd0d9ca42bb35f063465668b581faec95271a4675127",
-        "StenoKit/Sources/StenoKit/Services/SessionCoordinator.swift": "1539e2af9eb90348baba4d6dc98324b5130f66620489ea526a7c8d8eba4c35c5",
-        "StenoKit/Sources/StenoKit/Services/WhisperCLITranscriptionEngine.swift": "deb5a4117782c929ad376b436a96e7066ab77698bdfe21d4ea4e75906dfa44cd",
-        "StenoKit/Sources/StenoKit/Services/WhisperRuntimeConfiguration.swift": "968b3b46971b0b7e9d502c287f134efa4f1302189ec9c2a2fc9c9fabc2aa93c9",
-        "StenoKit/Sources/StenoKit/Services/WhisperSetupSelfTest.swift": "522ab5f8472853f98fdd9c98873dbd3d0ea896201910e528f3a6d209e674ede0",
-        "StenoKit/Sources/StenoKit/Utilities/ProcessRunner.swift": "99c54b43dc48eba4c3ec903dce6eb636591b51fe5f907a52ca19ac4b5d533947",
-        "project.yml": "1901ffed2c4e73d0d7498b75fbbdeb30a2d03a7e3897c38b08018f092a4f38d1",
-        "runtime-helper/steno_whisper_runtime.cpp": "bf55d8e7a396a44783e74c9137f2b4b604838e7314789e0a0976a71b52f53904",
-        "scripts/build-whisper-runtime-helper.sh": "6f5642f2cea7baf74a894fc8942ea3816f6a352a10d00d8e81c36033d0a8f993",
-        "scripts/ci/patches/whisper-security.patch": "57e0ef70eca680c78ca2b37497da2acc3799e17c894d54bdd98b2aa49e46ef0f",
-        "scripts/release-dmg.sh": "5a017d743036a81834564385455b4e564bdc780873e30d96a49b9226e0aa0159"
-      },
-      "rationale": "The live helper receives the WAV path through anonymous inherited pipes owned by its launching app. The reviewed app passes a recording its capture session created under a generated name. A recording that could not be turned into text may be moved, under the same name, into a new UUID-named folder that only its owner can read, and be sent again when the person chooses Try Again. The Speech model setup check instead passes a silent clip it writes into a new UUID-named folder in its temporary directory. No attacker-controlled path route through editor text, a network request, or a shared helper transport was identified. The helper has no built-in privilege transition. This assessment does not assume identical macOS privacy permissions between the app and helper.",
-      "reassess_when": "Reassess when any bound source or launching contract changes; when privileges, macOS privacy permissions, child invocation, file selection, transport, or deployment changes; or when a new source-to-sink trace, source range, message, severity, or query result appears. A new entry point outside the bound files may change the trust boundary even when recorded hashes still match.",
-      "classification": "not_actionable_in_supported_deployment"
+      "from": [
+        {
+          "file": "runtime-helper/steno_whisper_runtime.cpp",
+          "line": "const ssize_t result = read(fd, bytes + offset, count - offset);",
+          "text": "bytes + offset"
+        }
+      ],
+      "reason": "The live helper receives the WAV path through anonymous inherited pipes owned by its launching app. The reviewed app passes a recording its capture session created under a generated name. A recording that could not be turned into text may be moved, under the same name, into a new UUID-named folder that only its owner can read, and be sent again when the person chooses Try Again. The Speech model setup check instead passes a silent clip it writes into a new UUID-named folder in its temporary directory. No attacker-controlled path route through editor text, a network request, or a shared helper transport was identified. The helper has no built-in privilege transition. This assessment does not assume identical macOS privacy permissions between the app and helper.",
+      "depends_on": [
+        "Steno/DictationController.swift",
+        "Steno/KeptRecordings.swift",
+        "Steno/Steno.entitlements",
+        "Steno/StenoDistribution.entitlements",
+        "StenoKit/Sources/StenoKit/Services/MacAudioCaptureService.swift",
+        "StenoKit/Sources/StenoKit/Services/ProcessWhisperRuntimeSession.swift",
+        "StenoKit/Sources/StenoKit/Services/RetainedWhisperTranscriptionEngine.swift",
+        "StenoKit/Sources/StenoKit/Services/SessionCoordinator.swift",
+        "StenoKit/Sources/StenoKit/Services/WhisperCLITranscriptionEngine.swift",
+        "StenoKit/Sources/StenoKit/Services/WhisperRuntimeConfiguration.swift",
+        "StenoKit/Sources/StenoKit/Services/WhisperSetupSelfTest.swift",
+        "StenoKit/Sources/StenoKit/Utilities/ProcessRunner.swift",
+        "project.yml",
+        "scripts/release-dmg.sh"
+      ]
     },
     {
       "id": "helper-vad-model",
+      "scans": [
+        "/language:c-cpp",
+        "/language:c-cpp-source"
+      ],
       "rule": "cpp/path-injection",
-      "location": {
-        "path": "runtime-helper/steno_whisper_runtime.cpp",
-        "startLine": 2190,
-        "startColumn": 40,
-        "endLine": 2190,
-        "endColumn": 45
+      "at": {
+        "file": "runtime-helper/steno_whisper_runtime.cpp",
+        "line": "request.vad_model_path.c_str(),",
+        "text": "c_str",
+        "copy": "1 of 2"
       },
-      "sink_text": "c_str",
-      "sink_line": "request.vad_model_path.c_str(),",
-      "identity_sha256": "7ef48d5bf8c7dcf70d4dea017bd6f2e5249481bb2fe5cff6b7c5eec68b3dd4ae",
-      "source_sha256": {
-        "Steno/AppPreferences.swift": "bf16e57759c59d2f438a41a4291ae90267f76b9abba6c40adb42da4af5c0797c",
-        "Steno/DictationController.swift": "5ca785c5b38af2630109d772fce7406017079b3d92215aaad925016d4a72736f",
-        "Steno/Steno.entitlements": "d4ad464649384c808c34fcd081eaa2d673d4e57195a7a5c2f3d871495fc65c47",
-        "Steno/StenoDistribution.entitlements": "289696af9834a7ee41aca4c1cd3aa95fc38f9ae2e83655b1d4b86c1ccab771ee",
-        "StenoKit/Sources/StenoKit/Services/MacAudioCaptureService.swift": "35ced905c99bbd8aebe17686e855a74f5b10f225d657eefac0a768b2a88a67a0",
-        "StenoKit/Sources/StenoKit/Services/ProcessWhisperRuntimeSession.swift": "f2b666d708d5ff4b21429cfcc7fdce34dd99da1df1599eb9f1d89572fa1dc8be",
-        "StenoKit/Sources/StenoKit/Services/RetainedWhisperTranscriptionEngine.swift": "e052b1cf1d8abf98b05ccd0d9ca42bb35f063465668b581faec95271a4675127",
-        "StenoKit/Sources/StenoKit/Services/SessionCoordinator.swift": "1539e2af9eb90348baba4d6dc98324b5130f66620489ea526a7c8d8eba4c35c5",
-        "StenoKit/Sources/StenoKit/Services/WhisperCLITranscriptionEngine.swift": "deb5a4117782c929ad376b436a96e7066ab77698bdfe21d4ea4e75906dfa44cd",
-        "StenoKit/Sources/StenoKit/Services/WhisperRuntimeConfiguration.swift": "968b3b46971b0b7e9d502c287f134efa4f1302189ec9c2a2fc9c9fabc2aa93c9",
-        "StenoKit/Sources/StenoKit/Utilities/ProcessRunner.swift": "99c54b43dc48eba4c3ec903dce6eb636591b51fe5f907a52ca19ac4b5d533947",
-        "project.yml": "1901ffed2c4e73d0d7498b75fbbdeb30a2d03a7e3897c38b08018f092a4f38d1",
-        "runtime-helper/steno_whisper_runtime.cpp": "bf55d8e7a396a44783e74c9137f2b4b604838e7314789e0a0976a71b52f53904",
-        "scripts/build-whisper-runtime-helper.sh": "6f5642f2cea7baf74a894fc8942ea3816f6a352a10d00d8e81c36033d0a8f993",
-        "scripts/ci/patches/whisper-security.patch": "57e0ef70eca680c78ca2b37497da2acc3799e17c894d54bdd98b2aa49e46ef0f",
-        "scripts/release-dmg.sh": "5a017d743036a81834564385455b4e564bdc780873e30d96a49b9226e0aa0159"
-      },
-      "rationale": "The live helper receives the explicitly configured local VAD model path through its launching app's anonymous inherited pipe. The path comes from the app's saved preferences or, for the Speech model setup check, the unsaved Settings draft, and a helper that exits while idle is relaunched with the same configuration. The reviewed app supports user-selected custom paths; no attacker-controlled app input route, shared helper transport, or built-in privilege transition was identified. This finding concerns path authorization, not the safety of arbitrary model contents or identical macOS privacy permissions.",
-      "reassess_when": "Reassess when any bound source or launching contract changes; when privileges, macOS privacy permissions, child invocation, file selection, transport, or deployment changes; or when a new source-to-sink trace, source range, message, severity, or query result appears. A new entry point outside the bound files may change the trust boundary even when recorded hashes still match.",
-      "classification": "not_actionable_in_supported_deployment"
+      "from": [
+        {
+          "file": "runtime-helper/steno_whisper_runtime.cpp",
+          "line": "const ssize_t result = read(fd, bytes + offset, count - offset);",
+          "text": "bytes + offset"
+        }
+      ],
+      "reason": "The live helper receives the explicitly configured local VAD model path through its launching app's anonymous inherited pipe. The path comes from the app's saved preferences or, for the Speech model setup check, the unsaved Settings draft, and a helper that exits while idle is relaunched with the same configuration. The reviewed app supports user-selected custom paths; no attacker-controlled app input route, shared helper transport, or built-in privilege transition was identified. This finding concerns path authorization, not the safety of arbitrary model contents or identical macOS privacy permissions.",
+      "depends_on": [
+        "Steno/AppPreferences.swift",
+        "Steno/DictationController.swift",
+        "Steno/Steno.entitlements",
+        "Steno/StenoDistribution.entitlements",
+        "StenoKit/Sources/StenoKit/Services/MacAudioCaptureService.swift",
+        "StenoKit/Sources/StenoKit/Services/ProcessWhisperRuntimeSession.swift",
+        "StenoKit/Sources/StenoKit/Services/RetainedWhisperTranscriptionEngine.swift",
+        "StenoKit/Sources/StenoKit/Services/SessionCoordinator.swift",
+        "StenoKit/Sources/StenoKit/Services/WhisperCLITranscriptionEngine.swift",
+        "StenoKit/Sources/StenoKit/Services/WhisperRuntimeConfiguration.swift",
+        "StenoKit/Sources/StenoKit/Utilities/ProcessRunner.swift",
+        "project.yml",
+        "scripts/release-dmg.sh"
+      ]
     },
     {
       "id": "helper-asr-model",
+      "scans": [
+        "/language:c-cpp"
+      ],
       "rule": "cpp/path-injection",
-      "location": {
-        "path": "runtime-helper/steno_whisper_runtime.cpp",
-        "startLine": 3124,
-        "startColumn": 74,
-        "endLine": 3124,
-        "endColumn": 79
+      "at": {
+        "file": "runtime-helper/steno_whisper_runtime.cpp",
+        "line": "context = whisper_init_from_file_with_params_no_state(model_path.c_str(), context_parameters);",
+        "text": "c_str"
       },
-      "sink_text": "c_str",
-      "sink_line": "context = whisper_init_from_file_with_params_no_state(model_path.c_str(), context_parameters);",
-      "identity_sha256": "bcfffdc4f28da1c7edec0b2b1c7bab416fe1f3e11dc479e76780a2174ff59797",
-      "source_sha256": {
-        "Steno/AppPreferences.swift": "bf16e57759c59d2f438a41a4291ae90267f76b9abba6c40adb42da4af5c0797c",
-        "Steno/DictationController.swift": "5ca785c5b38af2630109d772fce7406017079b3d92215aaad925016d4a72736f",
-        "Steno/Steno.entitlements": "d4ad464649384c808c34fcd081eaa2d673d4e57195a7a5c2f3d871495fc65c47",
-        "Steno/StenoDistribution.entitlements": "289696af9834a7ee41aca4c1cd3aa95fc38f9ae2e83655b1d4b86c1ccab771ee",
-        "StenoKit/Sources/StenoKit/Services/MacAudioCaptureService.swift": "35ced905c99bbd8aebe17686e855a74f5b10f225d657eefac0a768b2a88a67a0",
-        "StenoKit/Sources/StenoKit/Services/ProcessWhisperRuntimeSession.swift": "f2b666d708d5ff4b21429cfcc7fdce34dd99da1df1599eb9f1d89572fa1dc8be",
-        "StenoKit/Sources/StenoKit/Services/RetainedWhisperTranscriptionEngine.swift": "e052b1cf1d8abf98b05ccd0d9ca42bb35f063465668b581faec95271a4675127",
-        "StenoKit/Sources/StenoKit/Services/SessionCoordinator.swift": "1539e2af9eb90348baba4d6dc98324b5130f66620489ea526a7c8d8eba4c35c5",
-        "StenoKit/Sources/StenoKit/Services/WhisperCLITranscriptionEngine.swift": "deb5a4117782c929ad376b436a96e7066ab77698bdfe21d4ea4e75906dfa44cd",
-        "StenoKit/Sources/StenoKit/Services/WhisperRuntimeConfiguration.swift": "968b3b46971b0b7e9d502c287f134efa4f1302189ec9c2a2fc9c9fabc2aa93c9",
-        "StenoKit/Sources/StenoKit/Utilities/ProcessRunner.swift": "99c54b43dc48eba4c3ec903dce6eb636591b51fe5f907a52ca19ac4b5d533947",
-        "project.yml": "1901ffed2c4e73d0d7498b75fbbdeb30a2d03a7e3897c38b08018f092a4f38d1",
-        "runtime-helper/steno_whisper_runtime.cpp": "bf55d8e7a396a44783e74c9137f2b4b604838e7314789e0a0976a71b52f53904",
-        "scripts/build-whisper-runtime-helper.sh": "6f5642f2cea7baf74a894fc8942ea3816f6a352a10d00d8e81c36033d0a8f993",
-        "scripts/ci/patches/whisper-security.patch": "57e0ef70eca680c78ca2b37497da2acc3799e17c894d54bdd98b2aa49e46ef0f",
-        "scripts/release-dmg.sh": "5a017d743036a81834564385455b4e564bdc780873e30d96a49b9226e0aa0159"
+      "from": [
+        {
+          "file": "runtime-helper/steno_whisper_runtime.cpp",
+          "line": "const ssize_t result = read(fd, bytes + offset, count - offset);",
+          "text": "bytes + offset"
+        }
+      ],
+      "reason": "The live helper receives the explicitly configured local transcription model path through its launching app's anonymous inherited pipe. The path comes from the app's saved preferences or, for the Speech model setup check, the unsaved Settings draft, and a helper that exits while idle is relaunched with the same configuration. The reviewed app supports user-selected custom paths; no attacker-controlled app input route, shared helper transport, or built-in privilege transition was identified. This finding concerns path authorization, not the safety of arbitrary model contents or identical macOS privacy permissions.",
+      "depends_on": [
+        "Steno/AppPreferences.swift",
+        "Steno/DictationController.swift",
+        "Steno/Steno.entitlements",
+        "Steno/StenoDistribution.entitlements",
+        "StenoKit/Sources/StenoKit/Services/MacAudioCaptureService.swift",
+        "StenoKit/Sources/StenoKit/Services/ProcessWhisperRuntimeSession.swift",
+        "StenoKit/Sources/StenoKit/Services/RetainedWhisperTranscriptionEngine.swift",
+        "StenoKit/Sources/StenoKit/Services/SessionCoordinator.swift",
+        "StenoKit/Sources/StenoKit/Services/WhisperCLITranscriptionEngine.swift",
+        "StenoKit/Sources/StenoKit/Services/WhisperRuntimeConfiguration.swift",
+        "StenoKit/Sources/StenoKit/Utilities/ProcessRunner.swift",
+        "project.yml",
+        "scripts/release-dmg.sh"
+      ]
+    },
+    {
+      "id": "unused-transposed-convolution",
+      "scans": [
+        "/language:c-cpp-source"
+      ],
+      "rule": "cpp/integer-multiplication-cast-to-long",
+      "at": {
+        "file": "engine/ggml/src/ggml-cpu/ops.cpp",
+        "line": "dst_data[(i11*stride + i01)*ne0 + i10*stride + i00] += v;",
+        "text": "i10*stride"
       },
-      "rationale": "The live helper receives the explicitly configured local transcription model path through its launching app's anonymous inherited pipe. The path comes from the app's saved preferences or, for the Speech model setup check, the unsaved Settings draft, and a helper that exits while idle is relaunched with the same configuration. The reviewed app supports user-selected custom paths; no attacker-controlled app input route, shared helper transport, or built-in privilege transition was identified. This finding concerns path authorization, not the safety of arbitrary model contents or identical macOS privacy permissions.",
-      "reassess_when": "Reassess when any bound source or launching contract changes; when privileges, macOS privacy permissions, child invocation, file selection, transport, or deployment changes; or when a new source-to-sink trace, source range, message, severity, or query result appears. A new entry point outside the bound files may change the trust boundary even when recorded hashes still match.",
-      "classification": "not_actionable_in_supported_deployment"
+      "from": [],
+      "reason": "Whisper and the helper never build this operation: nothing in the engine's own source or in Steno's helper calls ggml_conv_transpose_2d_p0. No recording can reach the line. The scan with a build doesn't report it.",
+      "depends_on": []
+    },
+    {
+      "id": "unused-window-count",
+      "scans": [
+        "/language:c-cpp-source"
+      ],
+      "rule": "cpp/integer-multiplication-cast-to-long",
+      "at": {
+        "file": "engine/ggml/src/ggml-cpu/ops.cpp",
+        "line": "assert(ne3  == nep0*nep1);",
+        "text": "nep0*nep1"
+      },
+      "from": [],
+      "reason": "Whisper and the helper never build this operation: nothing in the engine's own source or in Steno's helper calls ggml_win_part. No recording can reach the line. The scan with a build doesn't report it.",
+      "depends_on": []
+    },
+    {
+      "id": "unused-window-row",
+      "scans": [
+        "/language:c-cpp-source"
+      ],
+      "rule": "cpp/integer-multiplication-cast-to-long",
+      "at": {
+        "file": "engine/ggml/src/ggml-cpu/ops.cpp",
+        "line": "const int64_t i02 = py*w + i2;",
+        "text": "py*w"
+      },
+      "from": [],
+      "reason": "Whisper and the helper never build this operation: nothing in the engine's own source or in Steno's helper calls ggml_win_part. No recording can reach the line. The scan with a build doesn't report it.",
+      "depends_on": []
+    },
+    {
+      "id": "unused-window-column",
+      "scans": [
+        "/language:c-cpp-source"
+      ],
+      "rule": "cpp/integer-multiplication-cast-to-long",
+      "at": {
+        "file": "engine/ggml/src/ggml-cpu/ops.cpp",
+        "line": "const int64_t i01 = px*w + i1;",
+        "text": "px*w"
+      },
+      "from": [],
+      "reason": "Whisper and the helper never build this operation: nothing in the engine's own source or in Steno's helper calls ggml_win_part. No recording can reach the line. The scan with a build doesn't report it.",
+      "depends_on": []
+    },
+    {
+      "id": "unused-window-row-limit",
+      "scans": [
+        "/language:c-cpp-source"
+      ],
+      "rule": "cpp/integer-multiplication-cast-to-long",
+      "at": {
+        "file": "engine/ggml/src/ggml-cpu/ops.cpp",
+        "line": "if (py*w + i2 >= ne02 || px*w + i1 >= ne01) {",
+        "text": "py*w"
+      },
+      "from": [],
+      "reason": "Whisper and the helper never build this operation: nothing in the engine's own source or in Steno's helper calls ggml_win_part. No recording can reach the line. The scan with a build doesn't report it.",
+      "depends_on": []
+    },
+    {
+      "id": "unused-window-column-limit",
+      "scans": [
+        "/language:c-cpp-source"
+      ],
+      "rule": "cpp/integer-multiplication-cast-to-long",
+      "at": {
+        "file": "engine/ggml/src/ggml-cpu/ops.cpp",
+        "line": "if (py*w + i2 >= ne02 || px*w + i1 >= ne01) {",
+        "text": "px*w"
+      },
+      "from": [],
+      "reason": "Whisper and the helper never build this operation: nothing in the engine's own source or in Steno's helper calls ggml_win_part. No recording can reach the line. The scan with a build doesn't report it.",
+      "depends_on": []
     }
   ]
 }

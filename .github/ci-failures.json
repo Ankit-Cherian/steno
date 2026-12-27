@@ -1,0 +1,12 @@
+{
+  "since": "2026-12-26",
+  "failures": [
+    {
+      "run": 52012899985,
+      "job": 160819244136,
+      "name": "validate / Package and hosted tests (macos-26)",
+      "cause": "pasteLastSecureField waited for the text on the clipboard and then read the status at once, but the app sets the status a moment later.",
+      "fix": "The test waits for the status itself. Every other test was read for the same mistake and corrected in the same change."
+    }
+  ]
+}

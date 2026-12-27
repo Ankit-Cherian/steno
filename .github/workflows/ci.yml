@@ -4,11 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
-  merge_group:
-  # Weekly full validation of main catches runner-image drift that no change
-  # reveals. It starts an hour after the weekly Security scan.
+  # Every Monday, so a change in GitHub's Macs shows up without a change here.
   schedule:
     - cron: '31 9 * * 1'
+  # By hand: a branch that nobody wants to run on their own Mac.
   workflow_dispatch:
 
 permissions:

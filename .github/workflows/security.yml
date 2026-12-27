@@ -1,14 +1,14 @@
 name: Security
 
+# A pull request is scanned on Linux only. GitHub's Macs scan the built app and
+# engine after the merge. scripts/ci/main_runs.py reads these jobs by name.
 on:
   pull_request:
   push:
     branches: [main]
-  merge_group:
   schedule:
     - cron: '31 8 * * 1'
   workflow_dispatch:
-  workflow_call:
 
 permissions:
   contents: read
@@ -18,36 +18,28 @@ env:
   # on pull requests as well as main.
   CODEQL_ACTION_DIFF_INFORMED_QUERIES: 'false'
 
-# A newer push cancels only an obsolete pull request run. Pushes, schedules,
-# dispatches and release calls each have their own group and cannot cancel
-# one another.
+# A newer push cancels only an obsolete pull request run. Every other run has
+# its own group and cannot cancel another.
 concurrency:
   group: security-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  changes:
-    name: Classify security scope
+  # GitHub's machines are free only while the repository is public. Every Mac job
+  # waits for this answer, which comes from GitHub now and not from the event.
+  public:
+    name: Repository is public
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    outputs:
-      scope: ${{ steps.changes.outputs.scope }}
-      swift_scan_required: ${{ steps.changes.outputs.swift_scan_required }}
-      cpp_scan_required: ${{ steps.changes.outputs.cpp_scan_required }}
     steps:
-      # Standard runners are free only while the repository is public. If it is ever
-      # made private, stop here, before any macOS job can start and cost money.
-      - name: Refuse to run where runners are billed
+      - name: Refuse to run where machines cost money
         env:
-          PRIVATE: ${{ github.event.repository.private }}
-        run: test "$PRIVATE" != true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Classify changed files
-        id: changes
-        run: python3 scripts/ci/select-checks.py
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" = public
 
   dependency-review:
     name: Dependency Review
@@ -56,7 +48,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Review newly introduced dependencies
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
           fail-on-scopes: runtime, development, unknown
@@ -74,44 +66,97 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: github/codeql-action/init@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           languages: actions
           build-mode: none
           queries: security-extended
-      - uses: github/codeql-action/analyze@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           category: /language:actions
           output: build/codeql-results
       - name: Block high and critical findings
         run: python3 scripts/ci/check-sarif.py --directory build/codeql-results --category /language:actions
 
-  # Seconds-long check that every file bound by the reviewed C/C++ findings
-  # still has its reviewed content. It runs on every event, including pull
-  # requests that do not run the compiled scans.
-  review-sources:
-    name: Reviewed findings sources
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+  # The engine and Steno's helper, read without building them. The machine is an
+  # Arm one, because Steno ships only the engine's Arm code. The scan of the built
+  # engine, on main, sees more, and it proves that this one leaves no file out.
+  cpp-source:
+    name: CodeQL (C++ source)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Require the reviewed content of every bound source
-        run: python3 scripts/ci/check-sarif.py --check-reviewed-sources scripts/ci/reviewed-findings.json --source-root . --runtime-lock scripts/ci/runtime-lock.json
+          # A pull request is checked out as its merge into main, which is the first parent.
+          fetch-depth: 2
+      # The job always runs, so the gate can require it. Anything but a clear
+      # answer from the script means that the scan is needed.
+      - name: Decide whether this change can reach the engine
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          needed=true
+          if [ "$EVENT_NAME" = pull_request ]; then
+            scope="$(python3 scripts/ci/change-scope.py --base HEAD^1 --head HEAD)"
+            case "$scope" in documents|app) needed=false ;; esac
+          fi
+          echo "Scan needed: $needed"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+      - name: Get the pinned engine
+        if: steps.scope.outputs.needed != 'false'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: 764482c3175d9c3bc6089c1ec84df7d1b9537d83
+          path: vendor/whisper.cpp
+          persist-credentials: false
+      - name: Collect the files that Steno ships
+        if: steps.scope.outputs.needed != 'false'
+        run: python3 scripts/ci/stage-cpp-scan.py --engine vendor/whisper.cpp --output build/cpp-source
+      - name: Start the scan
+        if: steps.scope.outputs.needed != 'false'
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: c-cpp
+          build-mode: none
+          queries: security-extended
+          source-root: build/cpp-source
+      # Not sent to GitHub's own list of findings: the scan on main already is, and
+      # these paths don't exist in the repository. The last step decides.
+      - name: Scan
+        id: analyze
+        if: steps.scope.outputs.needed != 'false'
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          category: /language:c-cpp-source
+          output: build/codeql-results
+          upload: never
+      - name: Require every shipped source in the scan
+        if: steps.scope.outputs.needed != 'false'
+        env:
+          DATABASES: ${{ steps.analyze.outputs.db-locations }}
+        run: python3 scripts/ci/check-codeql-sources.py --language cpp-source --root build/cpp-source --databases "$DATABASES"
+      - name: Block high and critical findings
+        if: steps.scope.outputs.needed != 'false'
+        run: |
+          python3 scripts/ci/check-sarif.py --directory build/codeql-results --category /language:c-cpp-source \
+            --reviewed-findings scripts/ci/reviewed-findings.json --source-root build/cpp-source
 
   native-swift:
-    needs: changes
-    if: needs.changes.outputs.swift_scan_required == 'true'
+    needs: public
+    if: github.event_name != 'pull_request'
     name: CodeQL (swift)
     runs-on: macos-15
     timeout-minutes: 60
     permissions:
       contents: read
       security-events: write
-    env: &swift-env
+    env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-    steps: &swift-steps
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -131,7 +176,7 @@ jobs:
         run: |
           xcodebuild -resolvePackageDependencies -project Steno.xcodeproj -scheme Steno \
             -derivedDataPath build/codeql-swift
-      - uses: github/codeql-action/init@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           languages: swift
           build-mode: manual
@@ -145,7 +190,7 @@ jobs:
             -derivedDataPath build/codeql-swift \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO
       - id: analyze
-        uses: github/codeql-action/analyze@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           category: /language:swift
           output: build/codeql-results
@@ -157,20 +202,20 @@ jobs:
         run: python3 scripts/ci/check-sarif.py --directory build/codeql-results --category /language:swift
 
   native-cpp:
-    needs: changes
-    if: needs.changes.outputs.cpp_scan_required == 'true'
+    needs: public
+    if: github.event_name != 'pull_request'
     name: CodeQL (c-cpp)
     runs-on: macos-15
     timeout-minutes: 60
     permissions:
       contents: read
       security-events: write
-    env: &cpp-env
+    env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       # CMake reads this once, when it first configures. The source check below
       # needs the list of compiled files it writes.
       CMAKE_EXPORT_COMPILE_COMMANDS: 'ON'
-    steps: &cpp-steps
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -187,11 +232,7 @@ jobs:
           ref: 764482c3175d9c3bc6089c1ec84df7d1b9537d83
           path: vendor/whisper.cpp
           persist-credentials: false
-      # CMake's compiler probes contain no project source, and the tracer makes each
-      # one slow. The traced build below reuses them and compiles every file.
-      - name: Configure the native build before tracing
-        run: bash scripts/ci/configure-native-build.sh
-      - uses: github/codeql-action/init@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           languages: c-cpp
           build-mode: manual
@@ -201,109 +242,46 @@ jobs:
       - name: Build C++ runtime for analysis
         run: bash scripts/build-whisper-runtime-helper.sh
       - id: analyze
-        uses: github/codeql-action/analyze@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           category: /language:c-cpp
           output: build/codeql-results
-      - name: Require every compiled native source in the scan
+      - name: Require every compiled native source in both C++ scans
         env:
           DATABASES: ${{ steps.analyze.outputs.db-locations }}
         run: python3 scripts/ci/check-codeql-sources.py --language cpp --databases "$DATABASES" --build vendor/whisper.cpp/build-steno
       - name: Block high and critical findings
         run: |
           python3 scripts/ci/check-sarif.py --directory build/codeql-results --category /language:c-cpp \
-            --reviewed-dispositions scripts/ci/reviewed-findings.json --source-root .
-
-  # One second try for each macOS job, only when GitHub reports the first as
-  # "abandoned": no machine picked it up, or the machine was lost. A job that
-  # passed, failed or was stopped keeps its result. The steps are the same ones.
-  native-swift-second:
-    needs: native-swift
-    if: ${{ !cancelled() && needs.native-swift.result == 'abandoned' }}
-    name: CodeQL (swift), second try
-    runs-on: macos-15
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      security-events: write
-    env: *swift-env
-    steps: *swift-steps
-
-  native-cpp-second:
-    needs: native-cpp
-    if: ${{ !cancelled() && needs.native-cpp.result == 'abandoned' }}
-    name: CodeQL (c-cpp), second try
-    runs-on: macos-15
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      security-events: write
-    env: *cpp-env
-    steps: *cpp-steps
+            --reviewed-findings scripts/ci/reviewed-findings.json --source-root .
 
   gate:
     name: Security Gate
     if: always()
-    needs: [changes, dependency-review, actions, review-sources, native-swift, native-cpp, native-swift-second, native-cpp-second]
+    needs: [public, dependency-review, actions, cpp-source, native-swift, native-cpp]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require all applicable security checks
+      - name: Require every job, and the Mac jobs everywhere but on a pull request
         env:
-          SCOPE_RESULT: ${{ needs.changes.result }}
-          SCOPE: ${{ needs.changes.outputs.scope }}
-          SWIFT_REQUIRED: ${{ needs.changes.outputs.swift_scan_required }}
-          CPP_REQUIRED: ${{ needs.changes.outputs.cpp_scan_required }}
-          DEPENDENCY_RESULT: ${{ needs.dependency-review.result }}
-          ACTIONS_RESULT: ${{ needs.actions.result }}
-          REVIEW_SOURCES_RESULT: ${{ needs.review-sources.result }}
-          SWIFT_RESULT: ${{ needs.native-swift.result }}
-          SWIFT_SECOND: ${{ needs.native-swift-second.result }}
-          CPP_RESULT: ${{ needs.native-cpp.result }}
-          CPP_SECOND: ${{ needs.native-cpp-second.result }}
           EVENT_NAME: ${{ github.event_name }}
+          PUBLIC_RESULT: ${{ needs.public.result }}
+          DEPENDENCY_REVIEW_RESULT: ${{ needs.dependency-review.result }}
+          ACTIONS_RESULT: ${{ needs.actions.result }}
+          CPP_SOURCE_RESULT: ${{ needs.cpp-source.result }}
+          NATIVE_SWIFT_RESULT: ${{ needs.native-swift.result }}
+          NATIVE_CPP_RESULT: ${{ needs.native-cpp.result }}
         run: |
-          # A second try counts only after "abandoned". Any other pair fails.
-          outcome() {
-            if [ "$2" = skipped ]; then echo "$1"
-            elif [ "$1" = abandoned ]; then echo "$2"
-            else echo "unexpected second try"; fi
-          }
-          swift="$(outcome "$SWIFT_RESULT" "$SWIFT_SECOND")"
-          cpp="$(outcome "$CPP_RESULT" "$CPP_SECOND")"
-          # Say why when a job has no result. This only prints; the checks below decide.
-          explain() {
-            if [ "$2" = abandoned ] && [ "$3" != abandoned ]; then
-              echo "::warning title=Second try used::$1: GitHub never provided a Mac, or lost it partway, so its checks started again. If a Mac was lost, our own tests may be the cause. Look at the first try in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
-            fi
-            case "$3" in
-              abandoned) echo "::error title=No Mac available::$1: GitHub never provided a machine, or lost it, on both tries, so its checks did not finish. That is not a test failure and not a pass. Re-run the failed jobs." ;;
-              cancelled) echo "::error title=Stopped early::$1: it was stopped before it finished, by its time limit or a cancelled run. That is not a pass." ;;
+          if [ "$EVENT_NAME" = pull_request ]; then macs=skipped; review=success; else macs=success; review=skipped; fi
+          for result in "$NATIVE_SWIFT_RESULT" "$NATIVE_CPP_RESULT"; do
+            case "$result" in
+              abandoned) echo "::error title=No Mac::GitHub gave no Mac, or lost it partway. That is neither a finding nor a pass. scripts/land.py restart asks again." ;;
+              cancelled) echo "::error title=Stopped early::A Mac job ran into its time limit or was stopped. That is not a pass." ;;
             esac
-          }
-          explain "CodeQL (swift)" "$SWIFT_RESULT" "$swift"
-          explain "CodeQL (c-cpp)" "$CPP_RESULT" "$cpp"
+          done
+          test "$PUBLIC_RESULT" = success
+          test "$DEPENDENCY_REVIEW_RESULT" = "$review"
           test "$ACTIONS_RESULT" = success
-          test "$SCOPE_RESULT" = success
-          test "$REVIEW_SOURCES_RESULT" = success
-          case "$SCOPE" in docs|full) ;; *) exit 1 ;; esac
-          case "$SWIFT_REQUIRED" in true|false) ;; *) exit 1 ;; esac
-          case "$CPP_REQUIRED" in true|false) ;; *) exit 1 ;; esac
-          if [ "$EVENT_NAME" = pull_request ]; then
-            test "$DEPENDENCY_RESULT" = success
-          else
-            # Main, schedules, dispatches, merge groups and release calls must
-            # have run both compiled scans.
-            test "$DEPENDENCY_RESULT" = skipped
-            test "$SCOPE" = full
-            test "$SWIFT_REQUIRED" = true
-            test "$CPP_REQUIRED" = true
-          fi
-          if [ "$SCOPE" = docs ]; then
-            test "$SWIFT_REQUIRED" = false
-            test "$CPP_REQUIRED" = false
-          fi
-          if [ "$SWIFT_REQUIRED" = true ]; then swift_expected=success; else swift_expected=skipped; fi
-          if [ "$CPP_REQUIRED" = true ]; then cpp_expected=success; else cpp_expected=skipped; fi
-          test "$swift" = "$swift_expected"
-          test "$cpp" = "$cpp_expected"
+          test "$CPP_SOURCE_RESULT" = success
+          test "$NATIVE_SWIFT_RESULT" = "$macs"
+          test "$NATIVE_CPP_RESULT" = "$macs"

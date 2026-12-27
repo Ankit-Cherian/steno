@@ -27,7 +27,7 @@ class ReleaseRehearsalTests(unittest.TestCase):
     def test_manual_dispatch_on_main_with_version_and_mode(self):
         self.assertEqual(list(self.workflow['on']), ['workflow_dispatch'])
         inputs = self.workflow['on']['workflow_dispatch']['inputs']
-        self.assertEqual(set(inputs), {'version', 'mode'})
+        self.assertEqual(set(inputs), {'version', 'mode', 'accept_failures', 'accept_entitlements_change'})
         self.assertEqual(inputs['mode']['options'], ['signing', 'full'])
         self.assertEqual(inputs['mode']['default'], 'signing')
         self.assertEqual(self.jobs['plan']['if'], "github.ref == 'refs/heads/main'")
@@ -43,7 +43,8 @@ class ReleaseRehearsalTests(unittest.TestCase):
                 self.assertTrue(all(value in ('read', 'none') for value in permissions.values()), permissions)
         for name, job in self.jobs.items():
             with self.subTest(job=name):
-                self.assertEqual(job.get('permissions'), {'contents': 'read'})
+                evidence = {'actions': 'read', 'checks': 'read'} if name == 'rehearse' else {}
+                self.assertEqual(job.get('permissions'), {'contents': 'read', **evidence})
 
     def test_never_attests_tags_drafts_or_publishes(self):
         for name, job in self.jobs.items():
@@ -80,8 +81,7 @@ class ReleaseRehearsalTests(unittest.TestCase):
         self.assertEqual(self.workflow['concurrency']['cancel-in-progress'], 'false')
 
     def test_both_modes_check_release_facts_first_and_use_the_release_environment(self):
-        self.assertIn('python3 scripts/ci/release-guard.py plan "$RELEASE_VERSION"',
-                      [step.get('run') for step in self.jobs['plan']['steps']])
+        self.assertTrue(any('python3 scripts/ci/release-guard.py plan "$RELEASE_VERSION"' in step.get('run', '') for step in self.jobs['plan']['steps']))
         rehearse = self.jobs['rehearse']
         self.assertEqual(rehearse['needs'], 'plan')
         self.assertNotIn('if', rehearse)

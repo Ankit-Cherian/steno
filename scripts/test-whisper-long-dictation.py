@@ -7,12 +7,17 @@ the sentence it was writing was lost.
 
 It also checks recordings that start in the middle of a sentence. With a prompt
 in front of the audio, Whisper could start writing several sentences late.
+
+A long pause must stay empty. Whisper likes to write "Thanks for watching!" there.
 """
 from __future__ import annotations
 
 import argparse
+import array
 import importlib.util
 import json
+import math
+import random
 import re
 import subprocess
 import sys
@@ -58,6 +63,16 @@ NOTES_WORDS = (
 LATE_STARTS = (1.2, 1.8)
 
 
+def room(seconds: float, loudness: int, breathes: bool) -> bytes:
+    """A quiet room, or someone breathing in it. The same every time."""
+    noise = random.Random(7)
+    samples = array.array("h")
+    for index in range(int(seconds * protocol.SAMPLE_RATE_HZ)):
+        breath = max(0.0, math.sin(math.tau * index / protocol.SAMPLE_RATE_HZ / 4)) ** 2 if breathes else 1
+        samples.append(int(max(-32_768, min(32_767, noise.gauss(0, loudness) * breath))))
+    return samples.tobytes()
+
+
 def words(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9']+", text.lower()))
 
@@ -74,7 +89,7 @@ def write_wave(path: Path, pcm: bytes) -> Path:
 
 
 def transcribe(helper: Path, model: Path, audio: Path, **options: object) -> dict:
-    process = protocol.Helper(helper, model, protocol.VERSION_2, use_vad=False)
+    process = protocol.Helper(helper, model, protocol.VERSION_2, use_vad="vad_model" in options)
     try:
         request = uuid.uuid4().bytes
         process.send(protocol.Frame(
@@ -109,10 +124,11 @@ def speak(text: str, path: Path, *options: str) -> bytes:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    for name in ("helper", "model", "jfk", "directory"):
-        parser.add_argument(f"--{name}", required=True, type=Path)
+    for name in ("helper", "model", "vad_model", "jfk", "directory"):
+        parser.add_argument(f"--{name.replace('_', '-')}", required=True, type=Path)
     parser.add_argument("--voice", default="Samantha")
     arguments = parser.parse_args()
+    protocol.VAD_MODEL = arguments.vad_model.resolve()
 
     pause = b"\0\0" * (protocol.SAMPLE_RATE_HZ // 2)
     speech = speak(" ".join(SENTENCES), arguments.directory / "speech.wav", "-v", arguments.voice, "-r", "150")
@@ -165,6 +181,29 @@ def main() -> int:
         except Exception as error:  # report every case
             failures.append(name)
             print(f"FAIL {name}: {error}", file=sys.stderr)
+
+    # As people have it, with voice detection on.
+    before, after = (
+        speak(text, arguments.directory / "part.wav", "-v", arguments.voice, "-r", "150")
+        for text in (" ".join(SENTENCES[:2]), SENTENCES[4]))
+    spoken = set(words(" ".join(SENTENCES)).split())
+    for name, quiet in (
+        ("silence", bytes(2 * protocol.SAMPLE_RATE_HZ * 40)),
+        ("a noisy room", room(40, 60, breathes=False)),
+        ("breathing", room(40, 120, breathes=True)),
+    ):
+        try:
+            for place, pcm in (("in the middle", before + quiet + after), ("at the end", before + quiet)):
+                paused = write_wave(arguments.directory / "paused.wav", pcm)
+                heard = words(text_of(transcribe(
+                    arguments.helper, arguments.model, paused, vad_model=protocol.VAD_MODEL))).split()
+                protocol.require(len(heard) > 20, f"lost the speech around it; heard {heard}")
+                invented = [word for word in heard if word not in spoken]
+                protocol.require(not invented, f"{place}: wrote {invented}, which nobody said")
+            print(f"PASS 40 seconds of {name}")
+        except Exception as error:  # report every case
+            failures.append(name)
+            print(f"FAIL 40 seconds of {name}: {error}", file=sys.stderr)
     return 1 if failures else 0
 
 

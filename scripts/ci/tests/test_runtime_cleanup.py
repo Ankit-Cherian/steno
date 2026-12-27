@@ -1,4 +1,4 @@
-"""Deterministic teardown and failed-gate diagnostic regression coverage."""
+"""Deterministic teardown of the engine test helper, and the order of the engine checks."""
 
 import contextlib
 import importlib.util
@@ -27,7 +27,6 @@ def load_module(name, path):
 
 
 harness = load_module("runtime_cleanup_test_harness", CI.parent / "test-whisper-runtime-helper-v2.py")
-diagnostic = load_module("runtime_inference_diagnostic_test", CI / "diagnose-runtime-inference.py")
 
 
 class InferenceBudgetTests(unittest.TestCase):
@@ -77,12 +76,19 @@ class ThreadConfigurationTests(unittest.TestCase):
                          harness.ONE_SHOT_THREAD_COUNT)
 
 
+# Stops a test that hangs. Nothing should come close to it, however busy the Mac is.
+HANG_GUARD = 60
+# The limits the monitor really uses, before any test changes them.
+QUERY_LIMIT = harness.RuntimeNetworkMonitor.lsof_timeout_seconds
+STARTUP_LIMIT = harness.RuntimeNetworkMonitor.startup_timeout_seconds
+
+
 class NetworkMonitorTests(unittest.TestCase):
     def setUp(self):
         self.process = Mock(pid=123, poll=Mock(return_value=None))
-        for name, value in (("lsof_timeout_seconds", 0.05),
-                            ("startup_timeout_seconds", 0.3),
-                            ("stop_timeout_seconds", 0.1),
+        for name, value in (("lsof_timeout_seconds", HANG_GUARD),
+                            ("startup_timeout_seconds", HANG_GUARD),
+                            ("stop_timeout_seconds", HANG_GUARD),
                             ("poll_interval_seconds", 0.001)):
             setting = patch.object(harness.RuntimeNetworkMonitor, name, value)
             setting.start()
@@ -107,7 +113,8 @@ class NetworkMonitorTests(unittest.TestCase):
         self.assertEqual(monitor.network_fd_count, 0)
         self.assertFalse(monitor.thread.is_alive())
         self.assertGreaterEqual(sum("-i" in command for command, _ in calls), 2)
-        self.assertTrue(all(options["timeout"] == 0.05 for _, options in calls))
+        self.assertTrue(all(options["timeout"] == HANG_GUARD for _, options in calls))
+        self.assertGreater(STARTUP_LIMIT, 4 * QUERY_LIMIT, "two launch scans are four queries, each allowed its full limit")
         self.assertTrue(all("-X" not in command for command, _ in calls))
 
     def test_query_timeout_fails_closed_and_reaps_the_query_process(self):
@@ -120,10 +127,11 @@ class NetworkMonitorTests(unittest.TestCase):
             return process
 
         def timeout_query(_command, **kwargs):
-            return real_run([sys.executable, "-c", "import time; time.sleep(10)"], **kwargs)
+            return real_run([sys.executable, "-c", "import time; time.sleep(600)"], **kwargs)
 
         monitor = harness.RuntimeNetworkMonitor.__new__(harness.RuntimeNetworkMonitor)
-        with patch.object(harness.subprocess, "run", side_effect=timeout_query), \
+        with patch.object(harness.RuntimeNetworkMonitor, "lsof_timeout_seconds", 0.05), \
+                patch.object(harness.subprocess, "run", side_effect=timeout_query), \
                 patch.object(harness.subprocess, "Popen", side_effect=launch), \
                 contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaisesRegex(harness.TestFailure, "lsof query timed out"):
@@ -137,12 +145,17 @@ class NetworkMonitorTests(unittest.TestCase):
             os.waitpid(queries[0].pid, os.WNOHANG)
 
     def test_startup_timeout_stops_between_queries_and_preserves_primary_failure(self):
+        query_started = harness.threading.Event()
+
         def slow_query(*_args, **_kwargs):
-            time.sleep(0.03)
+            query_started.set()
+            monitor.stop_requested.wait(HANG_GUARD)
             return Mock(returncode=0, stdout="COMMAND PID FD\n", stderr="")
 
+        # The limit starts to run once the first query is under way.
+        limit = property(lambda _: 0.005 if query_started.wait(HANG_GUARD) else 0)
         monitor = harness.RuntimeNetworkMonitor.__new__(harness.RuntimeNetworkMonitor)
-        with patch.object(harness.RuntimeNetworkMonitor, "startup_timeout_seconds", 0.005), \
+        with patch.object(harness.RuntimeNetworkMonitor, "startup_timeout_seconds", limit), \
                 patch.object(harness.subprocess, "run", side_effect=slow_query) as query, \
                 contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaisesRegex(harness.TestFailure, "did not complete two launch scans"):
@@ -198,7 +211,7 @@ class NetworkMonitorTests(unittest.TestCase):
                 finally:
                     if owned.poll() is None:
                         owned.kill()
-                        owned.wait(timeout=5)
+                        owned.wait(timeout=HANG_GUARD)
                     owned.stdin.close()
                     owned.stdout.close()
 
@@ -255,70 +268,6 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(self.events, ["stop", "wait"])
 
 
-class DiagnosticTests(unittest.TestCase):
-    def run_diagnostic(self, inference_error=None, backend="cpu", constructor_error=None):
-        helper = Mock(observed_backend=backend)
-        helper.expect.return_value.payload = b'{"transcription":[]}'
-        helper.expect.side_effect = inference_error
-        output = io.StringIO()
-        with patch.object(diagnostic.harness, "Helper", return_value=helper,
-                          side_effect=constructor_error), \
-                patch.object(diagnostic.harness, "read_public_audio_fixture"), \
-                patch.object(diagnostic.threading, "Thread"), \
-                patch.dict(os.environ, {"GGML_METAL_DEVICES": "0"}), \
-                contextlib.redirect_stdout(output):
-            status = diagnostic.run(Path("/private/helper"), Path("/private/model"), Path("/private/audio"))
-        rows = [json.loads(line) for line in output.getvalue().splitlines()]
-        self.assertNotIn("/private/", output.getvalue())
-        self.assertNotIn("transcription", output.getvalue())
-        return helper, status, rows
-
-    def test_one_request_completes_with_attested_backend_and_cleanup(self):
-        helper, status, rows = self.run_diagnostic()
-        self.assertEqual(status, 0)
-        self.assertEqual(helper.send.call_count, 1)
-        frame = helper.send.call_args.args[0]
-        self.assertEqual(frame.operation, diagnostic.harness.TRANSCRIBE)
-        self.assertLessEqual(helper.expect.call_args.kwargs["timeout"], 180)
-        helper.shutdown.assert_called_once()
-        helper.terminate.assert_called_once()
-        self.assertEqual(rows[-1]["outcome"], "completed")
-
-    def test_timeout_is_failure_and_reaps_helper_without_path_disclosure(self):
-        helper, status, rows = self.run_diagnostic(TimeoutError("/private/audio"))
-        self.assertEqual(status, 1)
-        self.assertEqual(next(row for row in rows if row["event"] == "failure")["phase"], "inference")
-        helper.terminate.assert_called_once()
-
-    def test_wall_clock_ceiling_interrupts_blocked_inference(self):
-        started = time.monotonic()
-        with patch.object(diagnostic, "CEILING_SECONDS", 0.05):
-            helper, status, rows = self.run_diagnostic(lambda *_args, **_kwargs: time.sleep(2))
-        self.assertEqual(status, 1)
-        self.assertLess(time.monotonic() - started, 1)
-        self.assertEqual(next(row for row in rows if row["event"] == "failure")["errorType"], "TimeoutError")
-        helper.terminate.assert_called_once()
-
-    def test_backend_mismatch_prevents_request(self):
-        helper, status, _ = self.run_diagnostic(backend="unknown")
-        self.assertEqual(status, 1)
-        helper.send.assert_not_called()
-        helper.terminate.assert_called_once()
-
-    def test_launch_monitor_failure_does_not_run_inference(self):
-        helper, status, rows = self.run_diagnostic(constructor_error=harness.TestFailure("launch scans"))
-        self.assertEqual(status, 1)
-        helper.send.assert_not_called()
-        self.assertEqual(next(row for row in rows if row["event"] == "failure")["phase"], "load")
-
-    def test_process_sample_excludes_command_and_identity(self):
-        with patch.object(diagnostic.subprocess, "run", return_value=Mock(
-                returncode=0, stdout=" 397.2 1:23.45 512000 R+\n")) as command:
-            result = diagnostic.sample_process(123)
-        self.assertEqual(result["cpuPercent"], 397.2)
-        self.assertEqual(command.call_args.args[0][-1], "%cpu=,time=,rss=,state=")
-
-
 class OwnedProcessCleanupTests(unittest.TestCase):
     def test_actual_owned_process_reaped_after_monitor_failure(self):
         process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
@@ -336,7 +285,7 @@ class OwnedProcessCleanupTests(unittest.TestCase):
         finally:
             if process.poll() is None:
                 process.kill()
-                process.wait(timeout=5)
+                process.wait(timeout=HANG_GUARD)
 
 
 class ForcedCrashTimingTests(unittest.TestCase):
@@ -350,7 +299,7 @@ class ForcedCrashTimingTests(unittest.TestCase):
         def cleanup():
             if process.poll() is None:
                 process.kill()
-                process.wait(timeout=5)
+                process.wait(timeout=HANG_GUARD)
             process.stdin.close()
             process.stdout.close()
 
@@ -373,7 +322,7 @@ class ForcedCrashTimingTests(unittest.TestCase):
             if helper.process.poll() is None:
                 helper.input.write(b"x")
                 helper.input.flush()
-                ready, _, _ = harness.select.select([helper.output.fileno()], [], [], 2)
+                ready, _, _ = harness.select.select([helper.output.fileno()], [], [], HANG_GUARD)
                 self.assertTrue(ready, "fixture did not complete its pending response")
             else:
                 events.append("already-reaped")
@@ -388,7 +337,7 @@ class ForcedCrashTimingTests(unittest.TestCase):
         helper = self.make_helper(
             "import sys; sys.stdout.buffer.write(b'response'); "
             "sys.stdout.buffer.flush(); sys.stdin.buffer.read()")
-        ready, _, _ = harness.select.select([helper.output.fileno()], [], [], 2)
+        ready, _, _ = harness.select.select([helper.output.fileno()], [], [], HANG_GUARD)
         self.assertTrue(ready)
         with self.assertRaisesRegex(harness.TestFailure, "late response after forced crash"):
             helper.force_crash_and_expect_eof()
@@ -420,7 +369,7 @@ class ForcedCrashScanBoundaryTests(unittest.TestCase):
             if all_file_queries <= 2:
                 return Mock(returncode=0, stdout="COMMAND PID FD\nhelper 1 txt\n", stderr="")
             query_started.set()
-            if not release_query.wait(timeout=2):
+            if not release_query.wait(timeout=HANG_GUARD):
                 raise RuntimeError("fixture query was not released")
             return Mock(returncode=1, stdout="", stderr="")
 
@@ -429,11 +378,11 @@ class ForcedCrashScanBoundaryTests(unittest.TestCase):
             monitor = harness.RuntimeNetworkMonitor(helper.process)
             helper.monitor = monitor
             try:
-                self.assertTrue(query_started.wait(timeout=2))
+                self.assertTrue(query_started.wait(timeout=HANG_GUARD))
 
                 def kill_after_query(pid, sig):
                     release_query.set()
-                    monitor.thread.join(timeout=2)
+                    monitor.thread.join(timeout=HANG_GUARD)
                     self.assertFalse(monitor.thread.is_alive())
                     self.assertIsNone(helper.process.poll())
                     real_killpg(pid, sig)
@@ -446,7 +395,7 @@ class ForcedCrashScanBoundaryTests(unittest.TestCase):
                 self.assertEqual(monitor.scans, 2, "incomplete scan must not count as observation")
             finally:
                 release_query.set()
-                monitor.thread.join(timeout=2)
+                monitor.thread.join(timeout=HANG_GUARD)
 
     def bare_monitor(self):
         monitor = harness.RuntimeNetworkMonitor.__new__(harness.RuntimeNetworkMonitor)
@@ -791,14 +740,15 @@ class CompletedFinalCrashOrderingTests(unittest.TestCase):
                                   "cleanup", "kill", "reap"])
 
 
-class GateDiagnosticTests(unittest.TestCase):
+class RuntimeGateTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="steno-gate-diagnostic-test-")
+        self.temp = tempfile.TemporaryDirectory(prefix="steno-runtime-gate-test-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         self.scripts = self.root / "repo/scripts"
         (self.scripts / "ci").mkdir(parents=True)
-        shutil.copyfile(CI / "runtime-checks.sh", self.scripts / "ci/runtime-checks.sh")
+        for name in ("runtime-checks.sh", "retained-helper-serves.sh"):
+            shutil.copyfile(CI / name, self.scripts / "ci" / name)
         (self.scripts / "ci/prepare-runtime.sh").write_text("exit 0\n")
         (self.scripts / "ci/prepare-patched-runtime.py").write_text("print('staged-source')\n")
         for name in ("build-whisper-runtime-helper", "test-whisper-prompt-verification",
@@ -818,12 +768,17 @@ class GateDiagnosticTests(unittest.TestCase):
         swift = commands / "swift"
         swift.write_text('#!/bin/sh\necho "swift-called audio=$STENO_TEST_WHISPER_AUDIO empty=$STENO_TEST_WHISPER_EXPECT_EMPTY '
                          'require=$STENO_TEST_REQUIRE_RETAINED_HELPER"\n'
-                         'echo "swift-args: $*"\n')
+                         'echo "swift-args: $*"\n'
+                         '[ "$STUB_SWIFT_RUNS_NOTHING" != "${STENO_TEST_WHISPER_EXPECT_EMPTY:-0}" ] || exit 0\n'
+                         'for name in $(echo "$7" | tr "|" " "); do\n'
+                         '  if [ -n "$STENO_TEST_WHISPER_EXPECT_EMPTY" ]; then text=empty; else text=speech; fi\n'
+                         '  echo "requests=$STENO_TEST_WHISPER_REPETITIONS fallbacks=0 text=$text" > "$STENO_TEST_RETAINED_RECEIPTS/$name"\n'
+                         'done\n')
         swift.chmod(0o755)
         self.environment = {**os.environ, "PATH": str(commands) + os.pathsep + os.environ["PATH"]}
 
-    def run_gate(self, protocol_status, diagnostic_status, allocation_status=0, vad_status=0,
-                 cancellation_status=0, backend_status=0, stage=None):
+    def run_gate(self, protocol_status, allocation_status=0, cancellation_status=0,
+                 backend_status=0, stage=None):
         (self.scripts / "ci/test-backend-discovery.py").write_text(
             "import json, sys\nprint('backend-check-called')\n"
             "print('backend-check-args: ' + json.dumps(sys.argv[1:]))\n"
@@ -832,11 +787,6 @@ class GateDiagnosticTests(unittest.TestCase):
             f"print('allocation-check-called')\nraise SystemExit({allocation_status})\n")
         (self.scripts / "ci/test-native-cancellation.py").write_text(
             f"print('cancellation-check-called')\nraise SystemExit({cancellation_status})\n")
-        (self.scripts / "ci/diagnose-runtime-inference.py").write_text(
-            "import sys\nprint('stream-called' if '--vad-model' in sys.argv else 'diagnostic-called')\n"
-            f"raise SystemExit({diagnostic_status})\n")
-        (self.scripts / "ci/diagnose-vad-runtime.py").write_text(
-            f"print('vad-called')\nraise SystemExit({vad_status})\n")
         (self.scripts / "test-whisper-runtime-helper-v2.sh").write_text(
             f"echo \"protocol-called audio=$STENO_TEST_WHISPER_AUDIO\"\nexit {protocol_status}\n")
         stage_arguments = [] if stage is None else ["--stage", stage]
@@ -845,7 +795,7 @@ class GateDiagnosticTests(unittest.TestCase):
                               env=self.environment, capture_output=True, text=True)
 
     def test_backend_discovery_failure_stops_runtime_gate(self):
-        result = self.run_gate(17, 0, backend_status=37)
+        result = self.run_gate(17, backend_status=37)
         self.assertEqual(result.returncode, 37, result.stdout + result.stderr)
         self.assertEqual(result.stdout.count("backend-check-called"), 1)
         arguments = next(line.removeprefix("backend-check-args: ")
@@ -857,42 +807,38 @@ class GateDiagnosticTests(unittest.TestCase):
         self.assertNotIn("allocation-check-called", result.stdout)
         self.assertNotIn("cancellation-check-called", result.stdout)
         self.assertNotIn("==> helper-protocol", result.stdout)
-        self.assertNotIn("diagnostic-called", result.stdout)
         self.assertNotIn("unexpected-later-check", result.stdout)
 
     def test_allocation_failure_stops_runtime_gate(self):
-        result = self.run_gate(17, 0, allocation_status=29)
+        result = self.run_gate(17, allocation_status=29)
         self.assertEqual(result.returncode, 29, result.stdout + result.stderr)
         self.assertIn("allocation-check-called", result.stdout)
         self.assertNotIn("==> helper-protocol", result.stdout)
-        self.assertNotIn("diagnostic-called", result.stdout)
 
     def test_cancellation_failure_stops_runtime_gate(self):
-        result = self.run_gate(17, 0, cancellation_status=31)
+        result = self.run_gate(17, cancellation_status=31)
         self.assertEqual(result.returncode, 31, result.stdout + result.stderr)
         self.assertIn("cancellation-check-called", result.stdout)
         self.assertNotIn("==> helper-protocol", result.stdout)
-        self.assertNotIn("diagnostic-called", result.stdout)
 
-    def test_successful_diagnostic_preserves_original_failure(self):
-        result = self.run_gate(17, 0)
+    def test_protocol_failure_stops_the_gate_with_its_own_status(self):
+        result = self.run_gate(17)
         self.assertEqual(result.returncode, 17, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.count("diagnostic-called"), 1)
         self.assertNotIn("unexpected-later-check", result.stdout)
 
-    def test_failed_vad_comparison_preserves_original_protocol_failure(self):
-        result = self.run_gate(17, 0, vad_status=29)
-        self.assertEqual(result.returncode, 17, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.count("vad-called"), 1)
-        self.assertEqual(result.stdout.count("stream-called"), 1)
-
-    def test_failed_diagnostic_preserves_original_failure(self):
-        result = self.run_gate(17, 23)
-        self.assertEqual(result.returncode, 17, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.count("diagnostic-called"), 1)
+    def test_a_speech_test_that_matched_nothing_fails_even_though_swift_succeeds(self):
+        for step, silent in (("retained-silence", "1"), ("retained-speech", "0")):
+            with self.subTest(step):
+                self.environment["STUB_SWIFT_RUNS_NOTHING"] = silent
+                result = self.run_gate(0)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("did not report", result.stdout + result.stderr)
+                self.assertIn("swift-called", result.stdout)
+                self.assertNotIn("protocol-called", result.stdout)
+                (self.root / "output").rename(self.root / step)
 
     def test_default_mode_runs_fast_checks_before_the_slow_suites(self):
-        result = self.run_gate(0, 0)
+        result = self.run_gate(0)
         self.assertLess(result.stdout.index("swift-called"), result.stdout.index("protocol-called"))
         # Silence applies only to the retained-engine check; the protocol suite keeps the speech sample.
         self.assertIn(f"swift-called audio={self.root / 'output/silence.wav'} empty=1 require=1", result.stdout)
@@ -904,7 +850,7 @@ class GateDiagnosticTests(unittest.TestCase):
         self.assertIn("protocol-called audio=" + str(self.runtime / "samples/jfk.wav"), result.stdout)
 
     def test_fast_stage_stops_before_the_slow_suites(self):
-        result = self.run_gate(17, 0, stage="fast")
+        result = self.run_gate(17, stage="fast")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for check in ("backend-check-called", "allocation-check-called", "cancellation-check-called", "swift-called"):
             self.assertIn(check, result.stdout)
@@ -913,50 +859,29 @@ class GateDiagnosticTests(unittest.TestCase):
         self.assertEqual((self.root / "output/completed-stages.txt").read_text(), "fast\n")
 
     def test_slow_stage_reuses_fast_output_and_keeps_protocol_failure(self):
-        self.assertEqual(self.run_gate(0, 0, stage="fast").returncode, 0)
-        result = self.run_gate(17, 0, stage="slow")
+        self.assertEqual(self.run_gate(0, stage="fast").returncode, 0)
+        result = self.run_gate(17, stage="slow")
         self.assertEqual(result.returncode, 17, result.stdout + result.stderr)
         self.assertIn("protocol-called", result.stdout)
-        self.assertEqual(result.stdout.count("diagnostic-called"), 1)
         self.assertNotIn("backend-check-called", result.stdout)
         self.assertNotIn("swift-called", result.stdout)
         self.assertNotIn("unexpected-later-check", result.stdout)
 
     def test_slow_stage_still_verifies_the_receipt(self):
-        self.assertEqual(self.run_gate(0, 0, stage="fast").returncode, 0)
-        result = self.run_gate(0, 0, stage="slow")
+        self.assertEqual(self.run_gate(0, stage="fast").returncode, 0)
+        result = self.run_gate(0, stage="slow")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("invalid runtime receipt", result.stderr)
         self.assertNotIn("unexpected-later-check", result.stdout)
 
-    def test_configuring_runs_the_build_script_only_up_to_the_first_compile(self):
-        shutil.copyfile(CI / "configure-native-build.sh", self.scripts / "ci/configure-native-build.sh")
-        cmake = self.root / "commands/cmake"
-        cmake.write_text(f'#!/bin/sh\necho "real-cmake $*" >> {self.root}/calls\n[ ! -e {self.root}/broken ]\n')
-        cmake.chmod(0o755)
-        build = self.scripts / "build-whisper-runtime-helper.sh"
-        run = lambda: subprocess.run(["bash", str(self.scripts / "ci/configure-native-build.sh")],
-                                     env=self.environment, capture_output=True, text=True)
-        build.write_text("set -e\ncmake -S source -B build\ncmake --build build\necho compiled\n")
-        result = run()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("compiled\n", result.stdout.replace("Nothing was compiled.\n", ""))
-        self.assertEqual((self.root / "calls").read_text(), "real-cmake -S source -B build\n")
-        # A build script that finishes, or a configuration that fails, is an error.
-        build.write_text("set -e\ncmake -S source -B build\n")
-        self.assertNotEqual(run().returncode, 0)
-        build.write_text("set -e\ncmake -S source -B build\ncmake --build build\n")
-        (self.root / "broken").touch()
-        self.assertNotEqual(run().returncode, 0)
-
     def test_slow_stage_requires_a_completed_fast_stage(self):
-        missing = self.run_gate(0, 0, stage="slow")
+        missing = self.run_gate(0, stage="slow")
         self.assertNotEqual(missing.returncode, 0)
         self.assertIn("completed fast stage", missing.stderr)
         self.assertNotIn("protocol-called", missing.stdout)
-        failed_fast = self.run_gate(0, 0, allocation_status=29, stage="fast")
+        failed_fast = self.run_gate(0, allocation_status=29, stage="fast")
         self.assertEqual(failed_fast.returncode, 29)
-        incomplete = self.run_gate(0, 0, stage="slow")
+        incomplete = self.run_gate(0, stage="slow")
         self.assertNotEqual(incomplete.returncode, 0)
         self.assertNotIn("protocol-called", incomplete.stdout)
 
@@ -964,30 +889,27 @@ class GateDiagnosticTests(unittest.TestCase):
         (self.root / "output").mkdir()
         for stage in (None, "fast"):
             with self.subTest(stage=stage):
-                result = self.run_gate(0, 0, stage=stage)
+                result = self.run_gate(0, stage=stage)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("must be a new directory", result.stderr)
 
     def test_retained_engine_check_uses_the_configured_shared_swift_build(self):
-        default = self.run_gate(0, 0, stage="fast")
+        default = self.run_gate(0, stage="fast")
         self.assertIn(f"--scratch-path {self.root / 'output/swift-build'} ", default.stdout)
         shutil.rmtree(self.root / "output")
         shared = self.root / "shared-build"
         self.environment["STENO_SWIFT_SCRATCH_PATH"] = str(shared)
-        configured = self.run_gate(0, 0, stage="fast")
+        configured = self.run_gate(0, stage="fast")
         self.assertIn(f"--scratch-path {shared} ", configured.stdout)
 
     def test_unknown_stage_is_rejected_before_work(self):
-        result = self.run_gate(0, 0, stage="smoke")
+        result = self.run_gate(0, stage="smoke")
         self.assertEqual(result.returncode, 2)
         self.assertIn("--stage must be all, fast or slow", result.stderr)
         self.assertFalse((self.root / "output").exists())
 
-    def test_passing_protocol_does_not_run_diagnostic(self):
-        result = self.run_gate(0, 0)
-        self.assertNotIn("diagnostic-called", result.stdout)
-        self.assertNotIn("vad-called", result.stdout)
-        self.assertNotIn("stream-called", result.stdout)
+    def test_a_passing_protocol_still_needs_a_valid_receipt(self):
+        result = self.run_gate(0)
         self.assertIn("invalid runtime receipt", result.stderr)
 
 

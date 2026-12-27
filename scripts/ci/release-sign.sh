@@ -3,31 +3,6 @@
 set -euo pipefail
 umask 077
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-# Recovery orchestration and the immutable app source have separate checkouts.
-if [[ -n "${STENO_RELEASE_SOURCE_ROOT:-}" ]]; then
-  ROOT="$(python3 - <<'SOURCE'
-import os
-import subprocess
-from pathlib import Path
-source = Path(os.environ['STENO_RELEASE_SOURCE_ROOT'])
-workspace = Path(os.environ['GITHUB_WORKSPACE']).resolve()
-if not source.is_absolute() or not source.is_dir():
-    raise SystemExit('Recovery source must be an absolute existing directory')
-source = source.resolve()
-if source == workspace or workspace not in source.parents:
-    raise SystemExit('Recovery source must be contained in the workflow workspace')
-def git(*args):
-    return subprocess.check_output(['git', '-C', str(source), *args], text=True).strip()
-if Path(git('rev-parse', '--show-toplevel')).resolve() != source:
-    raise SystemExit('Recovery source must be a separate repository checkout')
-if git('rev-parse', 'HEAD') != os.environ['RELEASE_SHA']:
-    raise SystemExit('Recovery source does not match the approved release commit')
-if git('status', '--porcelain', '--untracked-files=all'):
-    raise SystemExit('Recovery source must be clean')
-print(source)
-SOURCE
-)"
-fi
 for name in APPLE_CERTIFICATE_P12_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_TEAM_ID APPLE_NOTARY_KEY_P8_BASE64 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID RUNNER_TEMP RELEASE_VERSION RELEASE_SHA; do
   [[ -n "${!name:-}" ]] || { echo "Missing required release configuration: $name" >&2; exit 1; }
 done
@@ -148,13 +123,5 @@ manifest = {
     'architecture': 'arm64', 'minimum_macos': '13.0', 'notarized': True,
     'workflow_run': f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
 }
-if os.environ.get('STENO_RELEASE_SOURCE_ROOT'):
-    receipt = json.loads(Path(os.environ['STENO_REUSED_VALIDATION_RECEIPT_JSON']).read_text())
-    if receipt.get('source_sha') != os.environ['RELEASE_SHA']:
-        raise SystemExit('Validation receipt does not match the packaged source')
-    manifest.update(workflow_source_sha=os.environ['GITHUB_SHA'],
-                    producing_workflow='Ankit-Cherian/steno/.github/workflows/recover-release.yml',
-                    validation_run=int(os.environ['STENO_REUSED_VALIDATION_RUN_ID']),
-                    validation_attempt=1, validation_receipt=receipt)
 (root / 'release-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
 PY

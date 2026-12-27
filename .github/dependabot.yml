@@ -1,7 +1,8 @@
 version: 2
 updates:
-  # Each update pull request costs a full validation run, so updates are
-  # checked monthly. Minor and patch updates share one pull request; each major
+  # Each update changes what the checks themselves run on, so GitHub's Macs don't
+  # test it. A person reads it, makes it again on their own branch and tests it
+  # there. So updates are checked monthly. Minor and patch updates share one pull request; each major
   # update stays separate so a breaking change is easy to isolate.
   - package-ecosystem: github-actions
     directory: "/"

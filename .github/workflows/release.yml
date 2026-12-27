@@ -16,17 +16,28 @@ on:
         required: true
         default: false
         type: boolean
-
-      publish_release:
-        description: 'After draft review, request protected approval to publish this exact release as latest'
-        required: true
+      accept_failures:
+        description: 'Numbers of failed jobs on this commit that you looked into and accept, separated by commas. Usually empty'
+        required: false
+        default: ''
+        type: string
+      accept_entitlements_change:
+        description: 'The app asks macOS for other permissions than the last release did, and I reviewed that'
+        required: false
         default: false
         type: boolean
+      draft:
+        description: 'Only to publish a draft that an earlier run made: the ID:checksum it printed. Empty builds a new one'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
 
-# Draft-only runs can be promoted later through the separate Publish release workflow.
+# Nothing is tested again here. Every job that uses a credential or writes first
+# requires GitHub's own complete, recent runs of this exact commit on main, so main
+# stays where it is until the release is out.
 # Never cancel a signing/notarization submission or a partially created draft.
 concurrency:
   group: steno-release
@@ -37,11 +48,37 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      release_id: ${{ steps.mode.outputs.release_id }}
+      digest: ${{ steps.mode.outputs.digest }}
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_SHA: ${{ inputs.source_sha }}
       MANUAL_ACCEPTANCE: ${{ inputs.manual_acceptance }}
+      ACCEPTED_FAILURES: ${{ inputs.accept_failures }}
     steps:
+      - name: Refuse to run where machines cost money
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" = public
+      - name: Choose between a new draft and an existing one
+        id: mode
+        env:
+          DRAFT: ${{ inputs.draft }}
+        shell: bash
+        run: |
+          if [[ -z "$DRAFT" ]]; then
+            echo mode=create >> "$GITHUB_OUTPUT"
+          elif [[ "$DRAFT" =~ ^([1-9][0-9]{0,19}):([0-9a-f]{64})$ ]]; then
+            printf 'mode=resume\nrelease_id=%s\ndigest=%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+          else
+            echo 'The draft must be the ID:checksum that the earlier run printed.' >&2; exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -51,23 +88,19 @@ jobs:
         run: python3 scripts/ci/release-guard.py source --remote
         env:
           GH_TOKEN: ${{ github.token }}
-
-  validate:
-    needs: preflight
-    uses: ./.github/workflows/validate.yml
-    permissions:
-      contents: read
-
-  security:
-    needs: preflight
-    uses: ./.github/workflows/security.yml
-    permissions:
-      contents: read
-      actions: read
-      security-events: write
+      - name: Check the facts that people type by hand
+        run: |
+          python3 scripts/ci/release-guard.py plan "$RELEASE_VERSION" ${{ inputs.accept_entitlements_change && '--accept-entitlements-change' || '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Require complete and recent runs of this commit on main
+        run: python3 scripts/ci/main_runs.py release --sha "$RELEASE_SHA" --accept "$ACCEPTED_FAILURES"
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   sign:
-    needs: [preflight, validate, security]
+    needs: preflight
+    if: needs.preflight.outputs.mode == 'create'
     runs-on: macos-15
     timeout-minutes: 120
     # Configure required reviewers and allow main only; see the setup guide for
@@ -76,6 +109,8 @@ jobs:
     environment: release
     permissions:
       contents: read
+      actions: read
+      checks: read
       id-token: write
       attestations: write
     env:
@@ -84,6 +119,7 @@ jobs:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_SHA: ${{ inputs.source_sha }}
       MANUAL_ACCEPTANCE: ${{ inputs.manual_acceptance }}
+      ACCEPTED_FAILURES: ${{ inputs.accept_failures }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,6 +142,13 @@ jobs:
           echo "$GITHUB_WORKSPACE/build/ci-tools/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
       - name: Prepare verified runtime source and models
         run: bash scripts/ci/prepare-runtime.sh --root "$RUNNER_TEMP/steno-release-runtime"
+      # The steps above can take a while. Nothing comes between this check and the next step.
+      - name: Check the tag, main and its runs once more
+        run: |
+          python3 scripts/ci/release-guard.py source --remote
+          python3 scripts/ci/main_runs.py release --sha "$RELEASE_SHA" --accept "$ACCEPTED_FAILURES"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Sign, notarize once, staple, and verify the distribution
         run: bash scripts/ci/release-sign.sh
         env:
@@ -118,7 +161,7 @@ jobs:
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
       - name: Preserve sanitized notarization recovery receipt
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notary-recovery-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/steno-release-distribution/release-notary-receipt.json
@@ -129,7 +172,7 @@ jobs:
         with:
           subject-path: ${{ runner.temp }}/steno-release-assets/*.dmg
       - name: Preserve only verified public release assets
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-release-${{ github.sha }}
           path: ${{ runner.temp }}/steno-release-assets/
@@ -146,13 +189,17 @@ jobs:
     environment: release-draft
     outputs:
       release_id: ${{ steps.prepare.outputs.release_id }}
+      digest: ${{ steps.prepare.outputs.digest }}
     permissions:
       contents: write
+      actions: read
+      checks: read
       attestations: read
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_SHA: ${{ inputs.source_sha }}
       MANUAL_ACCEPTANCE: ${{ inputs.manual_acceptance }}
+      ACCEPTED_FAILURES: ${{ inputs.accept_failures }}
       RELEASE_ASSETS: ${{ github.workspace }}/build/release-assets
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -160,13 +207,13 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Recheck immutable tag and main ancestry
+      - name: Recheck the tag and main after approval
         run: python3 scripts/ci/release-guard.py source --remote
         env:
           GH_TOKEN: ${{ github.token }}
       # A stalled download fails here, before anything is written, so the job
       # can be re-run safely.
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10
         with:
           name: signed-release-${{ github.sha }}
@@ -179,6 +226,13 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
             --source-ref refs/heads/main --source-digest "$RELEASE_SHA"
+      # The steps above can take a while. Nothing comes between this check and the next step.
+      - name: Check the tag, main and its runs once more
+        run: |
+          python3 scripts/ci/release-guard.py source --remote
+          python3 scripts/ci/main_runs.py release --sha "$RELEASE_SHA" --accept "$ACCEPTED_FAILURES"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Create one non-overwriting draft release
         id: prepare
         env:
@@ -188,43 +242,65 @@ jobs:
           test "$RELEASE_DRAFT_ENABLED" = 'true' || { echo 'Draft publication environment is not enabled.' >&2; exit 1; }
           python3 scripts/ci/release-publish.py
 
+  # Waits for approval while the draft is tried and its notes are written. Both a new
+  # draft and one from an earlier run are downloaded and checked the same way.
   publish:
-    if: inputs.publish_release
-    needs: draft
+    needs: [preflight, sign, draft]
+    if: >-
+      ${{ !cancelled() && needs.preflight.result == 'success' &&
+      ((needs.preflight.outputs.mode == 'create' && needs.sign.result == 'success' && needs.draft.result == 'success') ||
+      (needs.preflight.outputs.mode == 'resume' && needs.sign.result == 'skipped' && needs.draft.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release-publish
     permissions:
       contents: write
+      actions: read
+      checks: read
       attestations: read
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_SHA: ${{ inputs.source_sha }}
       MANUAL_ACCEPTANCE: ${{ inputs.manual_acceptance }}
-      RELEASE_ASSETS: ${{ github.workspace }}/build/release-assets
-      RELEASE_ID: ${{ needs.draft.outputs.release_id }}
+      ACCEPTED_FAILURES: ${{ inputs.accept_failures }}
+      RELEASE_ASSETS: ${{ github.workspace }}/build/publish-assets
+      RELEASE_ID: ${{ needs.preflight.outputs.mode == 'resume' && needs.preflight.outputs.release_id || needs.draft.outputs.release_id }}
+      RELEASE_DIGEST: ${{ needs.preflight.outputs.mode == 'resume' && needs.preflight.outputs.digest || needs.draft.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      # A stalled download fails here, before anything is written, so the job
-      # can be re-run safely.
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        timeout-minutes: 10
-        with:
-          name: signed-release-${{ github.sha }}
-          path: ${{ github.workspace }}/build/release-assets
-      - name: Reverify attested source and publish the exact reviewed draft once
+      - name: Recheck the setup, the tag and main after approval
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_PUBLISH_ENABLED: ${{ vars.RELEASE_PUBLISH_ENABLED }}
         run: |
           test "$RELEASE_PUBLISH_ENABLED" = 'true' || { echo 'Publication environment is not enabled.' >&2; exit 1; }
+          python3 scripts/ci/release-guard.py source --remote
+      # Nothing is written until the last step, so a stalled download can be re-run.
+      - name: Download the exact draft
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/release-publish.py --download
+      - name: Verify where the draft came from
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           gh attestation verify "$RELEASE_ASSETS/Steno-$RELEASE_VERSION.dmg" \
             --repo "$GITHUB_REPOSITORY" \
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
             --source-ref refs/heads/main --source-digest "$RELEASE_SHA"
+      # The steps above can take a while. Nothing comes between this check and the next step.
+      - name: Check the tag, main and its runs once more
+        run: |
           python3 scripts/ci/release-guard.py source --remote
-          python3 scripts/ci/release-publish.py --publish
+          python3 scripts/ci/main_runs.py release --sha "$RELEASE_SHA" --accept "$ACCEPTED_FAILURES"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Publish it, once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/release-publish.py --publish

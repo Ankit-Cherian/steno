@@ -9,7 +9,8 @@ test outside those lists, so a new, renamed or unlisted test always runs. The
 timings file only balances the shards. When the shards finish, the tests
 recorded in their result bundles must match the @Test declarations in the
 sources exactly, with nothing missing and nothing run twice. Each must have
-passed; only a test named in OPTIONAL may be skipped.
+passed; only a test named in OPTIONAL may be skipped, and every suite in
+REQUIRED must still be there. The pictures of every window must be there too.
 """
 
 import argparse
@@ -24,9 +25,14 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import watched_run  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 TIMINGS = Path(__file__).with_name('hosted-test-timings.json')
 TARGET = 'StenoTests'
+# Written by AppRenderingTests after it has drawn every window.
+MATRIX = 'render-matrix.csv'
 DECLARATION = re.compile(r'^[ \t]*@Test(?=[\s(])', re.M)
 FUNCTION = re.compile(r'\bfunc\s+(`[^`]+`|\w+)')
 # The only tests that may be skipped, each with its reason. A test that needs a
@@ -34,6 +40,22 @@ FUNCTION = re.compile(r'\bfunc\s+(`[^`]+`|\w+)')
 OPTIONAL = {
     'OverlayTransitionFrameTests/survey': 'saves pictures for a person to look at, and runs only when given a folder for them',
 }
+# The only tests that may end in an expected failure: each shows a fault that Steno still has.
+# Swift fails a test like this once the fault is gone, and then it leaves this list.
+KNOWN_ISSUES = {
+    'DictationInterleavingTests/knownIssues': 'some things that happen in the middle of a dictation still go wrong; the table names each',
+    'DictationPrivateWordsTests/leavingThePasswordFieldEarly': 'the mark for private words is lost when the field is left at once',
+}
+# A test can't read sources in the folders that macOS guards, so this one may also be
+# skipped there. CI and scripts/land.py keep the sources elsewhere, and need it.
+COVERAGE = 'TestTargetCoverageTests/everyTestFileIsCompiled'
+GUARDED = ('Desktop', 'Documents', 'Downloads')
+
+# The suites that drive real windows through their transitions. Deleting or
+# emptying one must be deliberate.
+REQUIRED = ('GroveBreakUIRenderingTests', 'HistoryTransitionTests', 'InsightsTransitionTests', 'LiveSwitchTransitionTests',
+            'MenuPanelTransitionTests', 'OnboardingTransitionTests', 'SettingsTransitionTests', 'ShellTransitionTests',
+            'TodayTransitionTests')
 
 
 class HostedTestError(Exception):
@@ -112,7 +134,12 @@ def function_name(identifier):
     return without_arguments(identifier.rsplit('/', 1)[-1]).strip('`')
 
 
-def verify(declared, reports):
+def optional_tests(sources, home, environment):
+    guarded = 'CI' not in environment and any(sources.resolve().is_relative_to(home.resolve() / folder) for folder in GUARDED)
+    return {**OPTIONAL, COVERAGE: 'the sources are in a folder that macOS guards'} if guarded else OPTIONAL
+
+
+def verify(declared, reports, optional=OPTIONAL):
     """Compare what every shard recorded with what the sources declare."""
     recorded = [test for report in reports for test in report]
     errors = []
@@ -123,10 +150,13 @@ def verify(declared, reports):
         if result == 'Failed':
             errors.append(f'failed: {identifier}')
         elif result == 'Skipped':
-            if without_arguments(identifier) not in OPTIONAL:
+            if without_arguments(identifier) not in optional:
                 errors.append(f'skipped, but not listed as optional: {identifier}')
-        elif result != 'Passed':
+        elif result != 'Passed' and not (result == 'Expected Failure' and without_arguments(identifier) in KNOWN_ISSUES):
             errors.append(f'did not pass ({result}): {identifier}')
+    passed = {identifier.split('/')[0] for identifier, result in recorded if result == 'Passed'}
+    required = [*REQUIRED, *([] if COVERAGE in optional else [COVERAGE.split('/')[0]])]
+    errors += [f'required suite did not run: {name}' for name in required if name not in passed]
     ran = Counter(function_name(identifier) for identifier in {identifier for identifier, _ in recorded})
     for name, count in sorted((declared - ran).items()):
         errors.append(f'declared but not run: {name} ({count})')
@@ -146,21 +176,25 @@ def run_shard(index, arguments, output, xctestrun, coverage):
     if coverage:
         command += ['-enableCodeCoverage', 'YES']
     started = time.monotonic()
-    with open(output / f'hosted-tests-{index + 1}.log', 'wb') as log:
-        status = subprocess.run(command + arguments, stdout=log, stderr=subprocess.STDOUT, env=environment).returncode
-    return status, time.monotonic() - started
+    status, stuck = watched_run.run(command + arguments, output / f'hosted-tests-{index + 1}.log', environment=environment)
+    return status, stuck, time.monotonic() - started
 
 
 def collect_renders(output, destination, count):
+    """Put the pictures of every shard together, and say which files hold something."""
     destination.mkdir(parents=True, exist_ok=True)
+    found = set()
     for index in range(1, count + 1):
         source = output / f'shard-{index}-renders'
         for path in sorted(item for item in source.rglob('*') if item.is_file()):
             target = destination / path.relative_to(source)
+            if path.stat().st_size:
+                found.add(str(path.relative_to(source)))
             if target.exists():
                 target = target.with_name(f'shard-{index}-{target.name}')
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(path, target)
+    return found
 
 
 def main():
@@ -186,7 +220,7 @@ def main():
             runs = list(pool.map(lambda index: run_shard(index, selection(shards, index), output, bundles[0], not args.no_coverage),
                                  range(args.shards)))
         reports, errors = [], []
-        for index, (status, seconds) in enumerate(runs, 1):
+        for index, (status, stuck, seconds) in enumerate(runs, 1):
             print(f'::group::Hosted tests, shard {index}', flush=True)
             sys.stdout.buffer.write((output / f'hosted-tests-{index}.log').read_bytes())
             sys.stdout.buffer.flush()
@@ -196,19 +230,23 @@ def main():
             recorded = recorded_tests(json.loads(report.stdout)) if report.returncode == 0 else []
             reports.append(recorded)
             print(f'Shard {index}: {len(recorded)} tests in {seconds:.0f} seconds, exit status {status}')
+            if stuck:
+                errors.append(f'shard {index} was {stuck}')
             if status != 0:
                 errors.append(f'shard {index} exited with status {status}')
             if report.returncode != 0:
                 errors.append(f'shard {index} has no readable result bundle')
-        errors += verify(declared, reports)
-        collect_renders(output, args.renders, args.shards)
+        optional = optional_tests(args.sources, Path.home(), os.environ)
+        errors += verify(declared, reports, optional)
+        if MATRIX not in collect_renders(output, args.renders, args.shards):
+            errors.append(f'the pictures of the windows are missing: no {MATRIX}')
     except (OSError, ValueError, KeyError, HostedTestError) as error:
         print(f'Error: {error}', file=sys.stderr)
         return 1
     recorded = sorted(test for report in reports for test in report)
     for identifier, result in recorded:
         if result == 'Skipped':
-            print(f'Skipped: {identifier}: {OPTIONAL.get(without_arguments(identifier), "not listed as optional")}')
+            print(f'Skipped: {identifier}: {optional.get(without_arguments(identifier), "not listed as optional")}')
     if errors:
         print('Error: the hosted tests did not all run and pass:', file=sys.stderr)
         for error in errors:
