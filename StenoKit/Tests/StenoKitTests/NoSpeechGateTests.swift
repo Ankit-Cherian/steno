@@ -64,7 +64,7 @@ private func checkDictation(
     }
     let coordinator = SessionCoordinator(
         captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
-        transcriptionEngine: StaticTranscriptionEngine { _, _ in RawTranscript(text: text) },
+        transcriptionEngine: StaticTranscriptionEngine { _, _ in dictatedTranscript(text) },
         cleanupEngine: RuleBasedCleanupEngine(),
         insertionService: InsertionService(transports: [
             ClosureInsertionTransport(method: .direct) { inserted, _ in await recorder.record(inserted) }

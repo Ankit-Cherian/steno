@@ -33,9 +33,9 @@ struct ClockTimeTests {
     @Test("A thousand times are quick to write")
     func manyRows() {
         _ = ClockTime.string(Self.afternoon)
-        let start = ContinuousClock.now
-        for minute in 0..<1_000 { _ = ClockTime.string(Self.afternoon.addingTimeInterval(Double(minute) * 60)) }
-        let taken = ContinuousClock.now - start
+        let taken = processorTime {
+            for minute in 0..<1_000 { _ = ClockTime.string(Self.afternoon.addingTimeInterval(Double(minute) * 60)) }
+        }
         #expect(taken < .milliseconds(200))
     }
 

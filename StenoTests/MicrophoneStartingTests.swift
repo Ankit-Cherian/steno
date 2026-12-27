@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CoreAudio
 import Foundation
 import os
@@ -21,13 +22,30 @@ struct MicrophoneStartingTests {
 
     @Test("An ordinary start never says the microphone is starting", arguments: [RecordingMode.pressToTalk, .handsFree])
     func ordinaryStart(mode: RecordingMode) async throws {
-        let harness = StartingHarness()
-        harness.microphone.setDelay(milliseconds: 20)
-        await harness.press(mode)
-        try #require(await eventuallyOnMain { harness.controller.isRecording })
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(!harness.presenter.hostedEvidenceRequestedStates().contains(.busy(.microphoneStarting)))
-        await harness.finish()
+        let deadline = ContinuousClock.now + hangGuardCeiling
+        var isOrdinary = false
+        while !isOrdinary {
+            let harness = StartingHarness()
+            harness.microphone.setDelay(milliseconds: 20)
+            // A start that pauses nothing is over once the microphone is on, not once the press is confirmed.
+            harness.controller.preferences.media.pauseDuringPressToTalk = false
+            var startedAt: ContinuousClock.Instant?
+            let started = harness.controller.$isRecording.sink { if $0, startedAt == nil { startedAt = .now } }
+            let pressed = ContinuousClock.now
+            await harness.press(mode)
+            let wasOnBeforeConfirmation = !harness.controller.hasStartInProgress
+            try #require(await eventuallyOnMain { harness.controller.isRecording })
+            started.cancel()
+            try await Task.sleep(for: .milliseconds(300))
+            // Again when the Mac was too busy for an ordinary start: a slow one does say so.
+            let taken = try #require(startedAt) - pressed
+            isOrdinary = mode == .handsFree ? taken < .seconds(PressToTalkKeyFilter.defaultConfirmationDelay) : wasOnBeforeConfirmation
+            if isOrdinary {
+                #expect(!harness.presenter.hostedEvidenceRequestedStates().contains(.busy(.microphoneStarting)), "on after \(taken)")
+            }
+            await harness.finish()
+            try #require(isOrdinary || ContinuousClock.now < deadline, "no ordinary start in any attempt, the last took \(taken)")
+        }
     }
 
     @Test("A slow start says so, and says it is listening only once the microphone is on",
@@ -38,6 +56,8 @@ struct MicrophoneStartingTests {
         await harness.press(mode)
         try #require(await harness.showsStarting())
         #expect(!controller.isRecording)
+        // The menu panel opened now shows the dictation that the overlay shows.
+        #expect(MenuBarController().snapshot(of: controller).iconState == .recording)
         #expect(controller.recordingElapsed == 0)
         #expect(harness.hotkey.discardsHandsFreeWithEscape == (mode == .handsFree))
         #expect(harness.media.begun == 0, "media was touched before the microphone was on")
@@ -93,7 +113,8 @@ struct MicrophoneStartingTests {
         #expect(await eventuallyOnMain { controller.recordingLifecycleState == .idle || ending == .quit })
         #expect(!harness.hotkey.discardsHandsFreeWithEscape)
         if let message {
-            #expect(await eventuallyOnMain { harness.lines.last == .failure(message: message) }, "\(harness.lines)")
+            #expect(await eventuallyOnMain { harness.lines.last != .busy(.microphoneStarting) })
+            #expect(harness.lines.last == .failure(message: message), "\(harness.lines)")
         } else {
             #expect(await eventuallyOnMain { !harness.presenter.hostedEvidenceIsVisible() })
         }
@@ -149,14 +170,16 @@ struct MicrophoneStartingTests {
         let controller = harness.controller
         harness.microphone.setDelay(milliseconds: 64)
         for round in 1...5 {
+            // Counted, because on a slow Mac it can be on before anyone sees it waiting.
+            let asked = harness.microphone.timesAsked
             if mode == .handsFree {
                 controller.toggleHandsFree()
-                try #require(await eventuallyOnMain { harness.microphone.isWaiting })
+                try #require(await eventuallyOnMain { harness.microphone.timesAsked == asked + 1 })
                 controller.cancelActiveRecording()
                 controller.toggleHandsFree()
             } else {
                 harness.hotkey.onPressToTalkStart?()
-                try #require(await eventuallyOnMain { harness.microphone.isWaiting })
+                try #require(await eventuallyOnMain { harness.microphone.timesAsked == asked + 1 })
                 harness.hotkey.onPressToTalkDiscarded?()
                 await harness.press(mode)
             }
@@ -280,10 +303,11 @@ struct MicrophoneStartingTests {
 
 /// Holds the thread that turns the microphone on, as macOS does while it checks permission.
 private final class HeldMicrophone: Sendable {
-    private struct State { var delay: Int?; var answers: [Bool] = []; var waiting = 0 }
+    private struct State { var delay: Int?; var answers: [Bool] = []; var waiting = 0; var timesAsked = 0 }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     var isWaiting: Bool { state.withLock { $0.waiting > 0 } }
+    var timesAsked: Int { state.withLock { $0.timesAsked } }
     /// From now on it turns on by itself after this long.
     func setDelay(milliseconds: Int) { state.withLock { $0.delay = milliseconds } }
     /// Answers the start that is waiting.
@@ -292,6 +316,7 @@ private final class HeldMicrophone: Sendable {
     func wait() -> Bool {
         let delay = state.withLock { state in
             state.waiting += 1
+            state.timesAsked += 1
             return state.delay
         }
         defer { state.withLock { $0.waiting -= 1 } }

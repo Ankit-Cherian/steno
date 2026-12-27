@@ -1,0 +1,998 @@
+# Patterns that broke Steno before. check-code-rules.py reads this file; `past-bugs.json` says which bugs are behind each rule.
+#
+# pattern  a regular expression. `in` says where it looks: code (the default), text (string literals) or both. Never in comments.
+# bad/good examples that the checker tries first, so a rule that stopped working fails.
+# level    a rule that often meets good code is a 'note'. It is shown for new lines and refuses nothing.
+# allowed  files that still have the pattern, and exactly how often. Lower a number when you remove one.
+#          Raise one only when the reason in `why` does not apply there, and say so in the pull request.
+#
+# A rule belongs here when nearly everything it finds is wrong. If it only finds some cases of a fault, that is fine.
+
+[groups]
+app = ['Steno/*', 'StenoKit/Sources/StenoKit/*']
+tools = [
+  'Steno/Acceptance/*',
+  'Steno/LongRecording.swift',
+  'Steno/OverlayBenchmark.swift',
+  'Steno/OverlayReviewPlayer.swift',
+  'Steno/PerfLab*.swift',
+  'Steno/PerfTour.swift',
+  'Steno/PipelineBenchmark.swift',
+  'Steno/PreviewSupport.swift',
+  'Steno/Window/WindowSampleData.swift',
+]
+views = [
+  'Steno/Grove/*',
+  'Steno/Window/*',
+  'Steno/Today/*',
+  'Steno/MenuBar/*',
+  'Steno/History/*',
+  'Steno/Settings/*',
+  'Steno/Onboarding/*',
+  'Steno/Quill/*',
+  'Steno/*Section.swift',
+  'Steno/ContentView.swift',
+  'Steno/OnboardingView.swift',
+  'Steno/DesignSystem.swift',
+]
+tests = ['StenoTests/*', 'StenoKit/Tests/*']
+
+[[rule]]
+id = 'first-channel-only'
+why = 'A microphone can speak on any channel, so channel 0 alone can look silent.'
+instead = 'Read every channel.'
+files = ['@app']
+pattern = '[cC]hannelData[?!]?\s*(?:\)|\?\.)?\s*\[\s*0\s*\]'
+bad = ['let samples = buffer.floatChannelData?[0]', 'buffer.int16ChannelData![0]']
+good = ['for channel in 0..<count { use(buffer.floatChannelData![channel]) }']
+
+[[rule]]
+id = 'audio-tap'
+why = 'AVAudioEngine raises an exception that Swift cannot catch when the input changes under a tap, and the recording is lost.'
+instead = 'Go through AudioInputEngine in PinnedAudioInput.swift.'
+files = ['@app']
+pattern = '\binstallTap\('
+bad = ['engine.inputNode.installTap(onBus: 0, bufferSize: 512, format: format) { _, _ in }']
+good = ['let tap = makeTap()']
+
+[rule.allowed]
+'StenoKit/Sources/StenoKit/Services/PinnedAudioInput.swift' = 4
+
+[[rule]]
+id = 'microphone-start'
+why = 'macOS can take seconds to answer about audio. On the main thread that freezes Steno.'
+instead = 'Use the capture and device types, which ask off the main thread.'
+files = ['@app']
+pattern = '(?:\b(?:engine|audioEngine|recorder|audioRecorder)\.(?:start|record|prepareToRecord|prepare)\(|\bAudioObject[GS]etPropertyData\()'
+bad = ['try engine.start()', 'recorder.record()', 'AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value)']
+good = ['source.start()', 'speechEngine.start()', 'usageRecorder.record(event)']
+
+[rule.allowed]
+'StenoKit/Sources/StenoKit/Services/AudioInputDevices.swift' = 5
+'StenoKit/Sources/StenoKit/Services/MacAudioCaptureService.swift' = 4
+'StenoKit/Sources/StenoKit/Services/PinnedAudioInput.swift' = 2
+
+[[rule]]
+id = 'unload-library'
+why = 'An answer can still be on its way when the library is unloaded, and then Steno crashes.'
+instead = 'Keep the handle for the life of the app.'
+files = ['@app']
+pattern = '\bdlclose\('
+bad = ['dlclose(handle)']
+good = ['dlopen(path, RTLD_NOW)']
+
+[rule.allowed]
+'StenoKit/Sources/StenoKit/Services/MacMediaInterruptionService.swift' = 1
+
+[[rule]]
+id = 'held-media-request'
+why = 'The media session framework does not keep a request alive, so one that nothing holds is freed before its answer comes.'
+instead = 'Start the reply block with `_ = request`, which holds the request until the block has run.'
+files = ['@app']
+pattern = 'SessionRequestInterface\.\w*Completion\s*=\s*\{[^\n]*\n(?!\s*_ = request\b)'
+bad = ["let completion: SessionRequestInterface.LastPlayingDateCompletion = { date, error in\n    callback(date)\n}"]
+good = ["let completion: SessionRequestInterface.LastPlayingDateCompletion = { date, error in\n    // It lives until the reply.\n    _ = request\n    callback(date)\n}"]
+
+[[rule]]
+id = 'media-keys'
+why = 'A media key or a toggle reaches whichever app the system picks, and can start music that was not playing.'
+instead = 'Send Pause or Play to one app with a session.'
+files = ['@app']
+pattern = '\bNX_KEYTYPE_\w+|\bMRMediaRemoteCommandTogglePlayPause\b'
+bad = ['post(NX_KEYTYPE_PLAY)']
+good = ['send(.pause, to: application)']
+
+[[rule]]
+id = 'synthetic-keys'
+why = 'A key event sent the wrong way takes over keys that the person is holding, or lands in another app.'
+instead = 'Use the transports in MacInsertionTransports.swift.'
+files = ['@app']
+except = ['StenoKit/Sources/StenoKit/Services/MacInsertionTransports.swift']
+pattern = '\bCGEvent\(\s*(?:keyboardEventSource|source)\b|\bCGEventSource\(|\.post\(tap\b|\bCGEventPost\b'
+bad = ['CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true)', 'event.post(tap: .cghidEventTap)']
+good = [
+  'notificationCenter.post(name: name, object: nil)',
+  'CGEvent(mouseEventSource: nil)',
+]
+
+[[rule]]
+id = 'shared-event-source'
+why = 'A shared source adds the keys that the person is holding to the ones Steno types.'
+instead = 'Use .privateState.'
+files = ['StenoKit/Sources/StenoKit/Services/MacInsertionTransports.swift']
+pattern = 'CGEventSource\(\s*stateID:\s*+(?!\.privateState\b)'
+bad = ['CGEventSource(stateID: .combinedSessionState)', '''CGEventSource(
+  stateID: .hidSystemState)''']
+good = ['CGEventSource(stateID: .privateState)']
+
+[[rule]]
+id = 'key-code-number'
+why = 'A letter key has another code on another keyboard layout, and some function keys have two codes.'
+instead = 'Use GlobalShortcut, HandsFreeKey or the resolved paste key.'
+files = ['@app']
+except = ['StenoKit/Sources/StenoKit/Services/HandsFreeKey.swift']
+pattern = '\b(?:keyCode|virtualKey)\w*\s*(?::|==|!=|=)\s*(?:0x[0-9A-Fa-f]+|\d+)\b|\b(?:0x[0-9A-Fa-f]+|\d+)\s*[!=]=\s*(?:\w+\.)*keyCode\b|\bkVK_ANSI_\w+'
+bad = ['if event.keyCode == 9 { paste() }', 'if 9 == event.keyCode { paste() }', 'let key = kVK_ANSI_V']
+good = ['if event.keyCode == shortcut.keyCode { paste() }']
+
+[rule.allowed]
+'Steno/KeptRecordings.swift' = 1
+'Steno/PerfLabFlows.swift' = 1
+'Steno/Settings/RecordingChoices.swift' = 2
+'StenoKit/Sources/StenoKit/Services/GlobalShortcut.swift' = 2
+'StenoKit/Sources/StenoKit/Services/MacInsertionTransports.swift' = 2
+
+[[rule]]
+id = 'weak-system-object'
+why = 'Core Foundation objects do not support weak references, and reading one can crash.'
+instead = 'Hold it strongly and check that it is still the current one.'
+files = ['@app']
+pattern = '\bweak\s+(?:var\s+)?\w*(?:[eE]ventTap|[mM]achPort|[rR]unLoopSource|[eE]ventSource|\btap)\b'
+bad = ['{ [weak tap] in use(tap) }', 'weak var machPort: CFMachPort?']
+good = ['{ [weak self] in self?.use() }']
+
+[[rule]]
+id = 'own-accessibility'
+why = 'Asking for the accessibility tree of Steno itself from another thread can crash it.'
+instead = 'Use MacEditorTargetHandle, which leaves out its own process.'
+files = ['@app']
+pattern = '\bAXUIElementCreate(?:Application|SystemWide)\('
+bad = ['let element = AXUIElementCreateApplication(pid)']
+good = ['AXUIElementCopyAttributeValue(element, name, &value)']
+
+[rule.allowed]
+'StenoKit/Sources/StenoKit/Services/InsertionLanding.swift' = 1
+'StenoKit/Sources/StenoKit/Services/MacEditorTargetHandle.swift' = 2
+
+[[rule]]
+id = 'window-by-position'
+why = 'The first or front window is often another one, such as the overlay or a panel.'
+instead = 'Find the window by its identifier.'
+files = ['@app']
+except = ['@tools']
+pattern = '\bNSApp\.(?:keyWindow|mainWindow)\b|\bNSApplication\.shared\.(?:keyWindow|mainWindow)\b|\bwindows\.(?:first|last)\b(?!\s*(?:\(\s*where|\{(?!\s*_\s+in\s+true)))|\bwindows\[\d'
+bad = ['NSApp.windows.first?.close()', 'NSApp.keyWindow?.miniaturize(nil)']
+good = ['NSApp.windows.first(where: isMainWindow)', 'NSApp.windows.first { $0.identifier == id }']
+
+[[rule]]
+id = 'pointer-location'
+why = 'The real pointer decides the display and the shape of the overlay, so a second reader disagrees with the first and tests depend on where the mouse is.'
+instead = 'Take the location as a value.'
+files = ['@app']
+pattern = '\bNSEvent\.(?:mouseLocation|pressedMouseButtons)\b'
+bad = ['let point = NSEvent.mouseLocation']
+good = ['let point = pointerLocation()']
+
+[rule.allowed]
+'Steno/DictationController.swift' = 1
+'StenoKit/Sources/StenoKit/Overlay/PoolView.swift' = 1
+'StenoKit/Sources/StenoKit/Overlay/WaveformOverlayPresenter.swift' = 1
+
+[[rule]]
+id = 'drag-by-background'
+why = 'Then a click on a control can drag the window.'
+instead = 'Leave dragging to the title bar.'
+files = ['@app']
+pattern = 'isMovableByWindowBackground\s*(?:=|,)\s*true'
+bad = ['window.isMovableByWindowBackground = true']
+good = ['window.setIfChanged(\.isMovableByWindowBackground, false)']
+
+[[rule]]
+id = 'bare-key-shortcut'
+why = 'A plain key works anywhere in the window, so Space could turn on the microphone.'
+instead = 'Add Command or Control, or put the key on the focused control.'
+files = ['@app']
+pattern = '\.keyboardShortcut\(\s*(?:\.space|"[^"]*"|KeyEquivalent\([^)]*\))\s*,\s*modifiers:\s*(?:\[\s*\]|\.shift)\s*\)|\.keyboardShortcut\(\s*\.space\s*\)'
+bad = ['.keyboardShortcut(.space, modifiers: [])']
+good = ['.keyboardShortcut(.cancelAction)', '.keyboardShortcut(.space, modifiers: [.command])']
+
+[rule.allowed]
+'Steno/Grove/GroveTodayParts.swift' = 1
+
+[[rule]]
+id = 'window-property-write'
+why = 'Writing a window property inside a view update starts a new layout pass, and that can loop until Steno crashes.'
+instead = 'Use setIfChanged.'
+files = ['@app']
+except = ['@tools']
+pattern = '\b(?:window|view\.window\??|win)\.(?:minSize|maxSize|contentMinSize|contentMaxSize|styleMask|title|titleVisibility|titlebarAppearsTransparent|toolbar|toolbarStyle|backgroundColor|appearance|collectionBehavior|identifier|isOpaque|level)\s*=(?!=)'
+bad = ['window.title = "Steno"', 'window.minSize = size']
+good = ['window.setIfChanged(\.title, "Steno")', 'if window.title == name { }']
+
+[rule.allowed]
+'Steno/Grove/GroveShell.swift' = 1
+'Steno/Settings/SettingsWindowRoot.swift' = 2
+
+[[rule]]
+id = 'typed-characters'
+why = 'A monitor for all apps hears every key. Reading the characters there means reading what someone types in another app.'
+instead = 'Compare the key code. Only a window that has the keyboard may read characters.'
+files = ['@app']
+except = ['@tools']
+pattern = '\.charactersIgnoringModifiers\b|\bevent\.characters\b|\$0\.characters\b|\bcharacters\(byApplyingModifiers|\bkeyboardGetUnicodeString\b|\bGroveMenuKey\('
+bad = ['let typed = event.charactersIgnoringModifiers', 'self?.handle(GroveMenuKey(event))']
+good = ['self?.handleGlobalKeyDown(keyCode: event.keyCode)']
+
+[rule.allowed]
+'Steno/MenuBar/GroveMenuModel.swift' = 1
+'Steno/MenuBar/GroveMenuPanel.swift' = 2
+
+[[rule]]
+id = 'animation-context'
+why = 'NSAnimationContext does not animate a layer that is changed directly. The change then happens at once, and nobody is told.'
+instead = 'Use the helpers in InkMotion.swift, which add the animation to the layer.'
+files = ['@app']
+pattern = '\bNSAnimationContext\b'
+bad = ['NSAnimationContext.runAnimationGroup { _ in dot.backgroundColor = red }']
+good = ['dot.move("backgroundColor", from: old, to: red, duration: 0.2)']
+
+[[rule]]
+id = 'says-when'
+why = 'Text that promises when something happens goes stale when the code changes. A switch once said "on next launch" and took effect when it was saved.'
+instead = 'Say what it does. If the moment matters, check it in the code first.'
+files = ['@app']
+except = ['@tools']
+in = 'text'
+pattern = '(?i)\bnext (?:launch|start|time)\b|\b(?:after|until) (?:a |the next |you )?(?:restart|relaunch)|\brelaunch'
+bad = ['Toggle("Show onboarding on next launch", isOn: $shown)']
+good = ['Text("Opens the guide again after you save.")']
+
+[rule.allowed]
+'Steno/AppearanceSettingsSection.swift' = 1
+
+[[rule]]
+id = 'popover'
+why = 'A popover that changes size while it is open can crash AppKit.'
+instead = 'Use the one in FixWord.swift, which does not animate.'
+files = ['@app']
+pattern = '\.popover\(|\bNSPopover\('
+bad = ['.popover(isPresented: $shown) { Form() }', 'let popover = NSPopover()']
+good = ['popoverIsShown = true']
+
+[rule.allowed]
+'Steno/Window/FixWord.swift' = 1
+
+[[rule]]
+id = 'clipboard-access'
+why = 'Only one place marks private text, restores what was there and notices a copy that the person made in between.'
+instead = 'Use ClipboardService.'
+files = ['@app']
+pattern = '\bNSPasteboard\.general\b|\.clearContents\(|\bNSPasteboardItem\(|\bNSPasteboard\(name'
+bad = ['NSPasteboard.general.setString(text, forType: .string)']
+good = ['try await clipboard.setString(text)']
+
+[rule.allowed]
+'StenoKit/Sources/StenoKit/Services/InsertionService.swift' = 10
+
+[[rule]]
+id = 'plain-clipboard-copy'
+why = 'A dictation from a password field must be marked private on every way to the clipboard.'
+instead = 'Ask the dictation whether it is private and use setConcealedString for it.'
+files = ['@app']
+pattern = '\bsetString\((?!_)'
+bad = ['try await clipboardService.setString(entry.text)']
+good = ['try await clipboardService.setConcealedString(entry.text)', 'func setString(_ text: String) async throws']
+
+[rule.allowed]
+'Steno/DictationController.swift' = 1
+'Steno/Window/TranscriptTextView.swift' = 1
+'StenoKit/Sources/StenoKit/Services/InsertionService.swift' = 5
+
+[[rule]]
+id = 'private-mark-default'
+why = 'With a default, a caller that forgets the mark treats words from a password field as ordinary ones, and nothing says so.'
+instead = 'Leave out the default, so that every caller has to say it.'
+files = ['@app']
+pattern = '\b\w*[cC]onceal\w*\s*:\s*Bool\??\s*=\s*(?:false|nil)\b'
+bad = ['concealsCopy: Bool = false,', 'copyIsConcealed: Bool? = nil']
+good = ['concealsCopy = false', 'concealsCopy: Bool,', 'let concealed = entry.concealedCopy == true']
+
+# A skipped paste doesn't know the mark. The insertion that asked for it adds it.
+[rule.allowed]
+'StenoKit/Sources/StenoKit/Models/History.swift' = 1
+'StenoKit/Sources/StenoKit/Services/InsertionService.swift' = 2
+
+[[rule]]
+id = 'selectable-text'
+why = 'Text selected this way is copied as ordinary text, even from a password field.'
+instead = 'Show dictations with TranscriptTextView.'
+files = ['@app']
+pattern = '\.textSelection\(\s*(?!\.disabled)'
+bad = ['Text(entry.rawText).textSelection(.enabled)']
+good = ['TranscriptTextView(entry: entry)', 'Text(name).textSelection(.disabled)']
+
+[rule.allowed]
+'Steno/EngineSettingsSection.swift' = 1
+'Steno/Grove/GroveInsights.swift' = 1
+
+[[rule]]
+id = 'dictation-in-text'
+why = 'Text ignores the reading direction of the dictation, and its private mark.'
+instead = 'Use TranscriptTextView.'
+files = ['@views']
+pattern = '\bText\(\s*(?:verbatim:\s*)?(?:entry|item|dictation|latest|transcript|shown)\w*\.(?:text|cleanText|rawText|finalText|displayText)\b'
+bad = ['Text(entry.cleanText)', 'Text(verbatim: transcript.rawText)']
+good = ['Text(entry.insertionStatus.title)']
+
+[[rule]]
+id = 'public-log-value'
+why = 'Everyone who can read the system log can read this name, path or text.'
+instead = 'Leave the mark out. Only numbers and fixed words may have it.'
+files = ['@app']
+pattern = '\\#*\((?=[^,\n]*(?:[nN]ame|[pP]ath|[uU][rR][lL]|[eE]rror|[tT]ext|[wW]ords|[tT]itle|[bB]undle|[iI]dentifier|[dD]escription))[^,\n]*,(?:[^,\n]*,)?\s*privacy:\s*(?:OSLogPrivacy)?\.public'
+bad = ['logger.info("\(name, privacy: .public)")']
+good = ['logger.info("\(name, privacy: .private)")', 'logger.info("\(count, privacy: .public)")']
+
+[rule.allowed]
+'Steno/DictationLatency.swift' = 1
+'StenoKit/Sources/StenoKit/Services/MacMediaInterruptionService.swift' = 1
+
+[[rule]]
+id = 'error-text-on-screen'
+why = 'The text of a system error can hold file paths or the output of a tool, and it does not say what to do.'
+instead = 'Write the message for the person. Log the error.'
+files = ['Steno/*']
+except = ['@tools']
+pattern = '^(?!.*privacy:).*\blocalizedDescription\b'
+bad = ['status = "Failed: \(error.localizedDescription)"']
+good = ['logger.error("\(error.localizedDescription, privacy: .private)")']
+level = 'note'
+
+[[rule]]
+id = 'delete-a-file'
+why = 'Recordings were deleted before their words were safe: after a failure, during sleep and after a short press.'
+instead = 'Delete a recording only once it is delivered, discarded by the person, or empty.'
+files = ['Steno/*', 'StenoKit/Sources/StenoKit/*']
+except = ['@tools']
+pattern = '\.removeItem\(|\bunlink\('
+bad = ['try? FileManager.default.removeItem(at: audioURL)']
+good = ['keep(audioURL)']
+level = 'note'
+
+[[rule]]
+id = 'unwatched-task'
+why = 'Nothing waits for this task or cancels it, so it is lost when Steno quits, and late results reach the next dictation.'
+instead = 'Keep the task and wait for it in shutdown, or make the caller async.'
+files = ['@app']
+except = ['@tools']
+pattern = '^\s*(?:await\s+)?(?:Task\s*(?:\([^)]*\))?|Task\.detached\s*(?:\([^)]*\))?)\s*\{'
+bad = ['Task { await save() }', 'Task.detached { restore() }', 'Task(priority: .utility) { sweep() }']
+good = ['saving = Task { await save() }', 'pending.append(Task { await save() })']
+level = 'note'
+
+[[rule]]
+id = 'detached-task'
+why = 'A detached task loses the priority, the actor and the cancellation of its caller.'
+instead = 'Use a child task, or keep it and wait for it in shutdown.'
+files = ['@app']
+except = ['@tools']
+pattern = '\bTask\.detached\b'
+bad = ['let work = Task.detached { restore() }']
+good = ['let work = Task { restore() }']
+
+[rule.allowed]
+'Steno/DictationController.swift' = 3
+'StenoKit/Sources/StenoKit/Services/AudioComponentWarmup.swift' = 1
+'StenoKit/Sources/StenoKit/Services/InsertionService.swift' = 2
+'StenoKit/Sources/StenoKit/Services/MacInsertionTransports.swift' = 1
+'StenoKit/Sources/StenoKit/Services/MacMediaInterruptionService.swift' = 2
+'StenoKit/Sources/StenoKit/Services/ProcessWhisperRuntimeSession.swift' = 1
+'StenoKit/Sources/StenoKit/Services/SessionCoordinator.swift' = 2
+
+[[rule]]
+id = 'transcript-without-confidence'
+why = 'The recognizer always says how sure it is. Without that number the cleanup takes another path, so the test checks something that never happens in use.'
+instead = 'Use dictatedTranscript(_:), or pass the confidence.'
+files = ['StenoKit/Tests/StenoKitTests/*']
+except = ['StenoKit/Tests/StenoKitTests/CleanupTestSupport.swift']
+pattern = '\bRawTranscript\((?![^()]*(?:\([^()]*\)[^()]*)*avgConfidence)'
+bad = ['RawTranscript(text: "hello")', 'RawTranscript(text: words(3), durationMS: 1_000)']
+good = ['RawTranscript(text: "hello", avgConfidence: 0.9)', 'RawTranscript(text: words(3), segments: [], avgConfidence: nil)', 'dictatedTranscript("hello")']
+
+[[rule]]
+id = 'empty-default'
+why = 'A service that forgets to write this function still builds, and then does nothing when Steno quits or needs it.'
+instead = 'Leave the function out of the extension, so that the compiler asks for it.'
+files = ['@app']
+except = ['@tools']
+pattern = '\bfunc\s+\w+\s*(?:<[^>]*>)?\((?!_ \w[^{}]*\)\s*\{)[^{}]*\)\s*(?:async\s*)?(?:throws\s*)?(?:->\s*[\w.?<>\[\]]+\s*)?\{\s*\}'
+bad = ['func shutdown() async {}', 'func settle(within limit: Duration) async { }']
+good = ['func shutdown() async { await stop() }', 'func shutdown() async', 'func windowDidMove(_ note: Notification) {}']
+
+[rule.allowed]
+'Steno/DictationController.swift' = 5
+'StenoKit/Sources/StenoKit/Protocols/Engines.swift' = 2
+'StenoKit/Sources/StenoKit/Protocols/Stores.swift' = 1
+'StenoKit/Sources/StenoKit/Protocols/UX.swift' = 6
+'StenoKit/Sources/StenoKit/Services/MacAudioCaptureService.swift' = 1
+'StenoKit/Sources/StenoKit/Services/PinnedAudioInput.swift' = 1
+
+[[rule]]
+id = 'ignored-failure'
+why = 'The error disappears, and Steno goes on as if it had worked.'
+instead = 'Handle it, or pass it on.'
+files = ['@app']
+except = ['@tools']
+pattern = '\btry\?(?!\s*await\s+Task\.sleep)'
+bad = ['try? store.save(entry)', 'let data = try? Data(contentsOf: url)']
+good = ['try store.save(entry)', 'try? await Task.sleep(for: .seconds(1))']
+level = 'note'
+
+[[rule]]
+id = 'empty-catch'
+why = 'The error disappears, and Steno goes on as if it had worked.'
+instead = 'Handle it, or pass it on.'
+files = ['@app']
+pattern = '\bcatch\b[^{}]*\{\s*(?:return\s*)?\}'
+bad = ['do { try save() } catch {}', '''catch is CancellationError {
+}''', 'do { try save() } catch { return }']
+good = ['catch { report(error) }']
+
+[rule.allowed]
+'Steno/DictationController.swift' = 1
+'Steno/OverlayReviewPlayer.swift' = 3
+'StenoKit/Sources/StenoKit/Services/ProcessWhisperRuntimeSession.swift' = 1
+'StenoKit/Sources/StenoKit/Services/SessionCoordinator.swift' = 3
+
+[[rule]]
+id = 'ignorable-result'
+why = 'The caller can then miss that macOS or the file system refused.'
+instead = 'Leave it out. The compiler then asks every caller to look.'
+files = ['@app']
+pattern = '@discardableResult'
+bad = ['@discardableResult func enable() -> Bool { true }']
+good = ['func enable() -> Bool { true }']
+level = 'note'
+
+[[rule]]
+id = 'waits-without-limit'
+why = 'If the answer never comes, Steno waits for good: a microphone, a player or the speech engine can all stop answering.'
+instead = 'Give the wait a limit, and say what happens then.'
+files = ['@app']
+except = ['@tools']
+pattern = '\bwith(?:Checked|Unsafe)(?:Throwing)?Continuation\b'
+bad = ['await withCheckedContinuation { waiter = $0 }']
+good = ['await race(limit) { await answer() }']
+level = 'note'
+
+[[rule]]
+id = 'timed-wait'
+why = 'A fixed wait is either too short on a slow Mac or slows down everyone else. One made every insertion 150 ms late.'
+instead = 'Wait for the thing itself, with a limit.'
+files = ['@app']
+except = ['@tools']
+pattern = '\bTask\.sleep\(|\basyncAfter\('
+bad = ['try await Task.sleep(for: .milliseconds(150))', 'DispatchQueue.main.asyncAfter(deadline: .now() + 1) { }']
+good = ['await activation.value']
+level = 'note'
+
+[[rule]]
+id = 'blocks-a-thread'
+why = 'This blocks one of the few threads that all of Steno shares.'
+instead = 'Use the async form, or a thread of its own as ProcessRunner does.'
+files = ['@app']
+except = ['@tools']
+pattern = '\bDispatchSemaphore\b|\.waitUntilExit\(|\breadDataToEndOfFile\b|\bavailableData\b|\bThread\.sleep\b|(?<![.\w])u?sleep\(|\.sync\s*(?:\{|\(execute)'
+bad = ['semaphore = DispatchSemaphore(value: 0)', 'process.waitUntilExit()', 'usleep(1000)', 'queue.sync { value }']
+good = ['try await Task.sleep(for: pause)']
+
+[rule.allowed]
+'Steno/DataFolderLock.swift' = 1
+'StenoKit/Sources/StenoKit/Services/MacInsertionTransports.swift' = 1
+'StenoKit/Sources/StenoKit/Services/MacMediaInterruptionService.swift' = 4
+'StenoKit/Sources/StenoKit/Services/MicrophoneTester.swift' = 1
+'StenoKit/Sources/StenoKit/Services/ProcessWhisperRuntimeSession.swift' = 1
+'StenoKit/Sources/StenoKit/Services/SessionCoordinator.swift' = 1
+'StenoKit/Sources/StenoKit/Utilities/ProcessRunner.swift' = 4
+
+[[rule]]
+id = 'child-process'
+why = 'A program that Steno starts can hang, fill its pipe or outlive it, and its last output can be lost.'
+instead = 'Use ProcessRunner.'
+files = ['@app']
+pattern = '\bProcess(?:\.init)?\(\s*\)'
+bad = ['let process = Process()']
+good = ['ProcessInfo.processInfo.processIdentifier']
+
+[rule.allowed]
+'StenoKit/Sources/StenoKit/Services/ProcessWhisperRuntimeSession.swift' = 2
+'StenoKit/Sources/StenoKit/Utilities/ProcessRunner.swift' = 1
+
+[[rule]]
+id = 'timer-stops-with-menus'
+why = 'This timer stops while a menu is open or a window is dragged, so a recording ran past its limit.'
+instead = 'Make a Timer and add it to the run loop in the .common mode.'
+files = ['@app']
+pattern = '\bTimer\.scheduledTimer\b|\bTimer\.publish\((?![^)]*\.common\b)'
+bad = ['Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in }']
+good = ['Timer(timeInterval: 1, repeats: true) { _ in }', 'Timer.publish(every: 1, on: .main, in: .common)']
+
+[[rule]]
+id = 'pipe-read-memory'
+why = 'Each read leaves its data behind until the pool is emptied. Memory grew by 25 MB for each minute spoken.'
+instead = 'Read inside autoreleasepool.'
+files = ['@app']
+except = ['@tools']
+pattern = '^(?!.*\bautoreleasepool\b).*(?:\.read\(upToCount:|\.readData\(|\.readToEnd\(|\bavailableData\b)'
+bad = ['let chunk = try handle.read(upToCount: 4096)']
+good = ['let chunk = try autoreleasepool { try handle.read(upToCount: 4096) }']
+level = 'note'
+
+[[rule]]
+id = 'regex-made-each-time'
+why = 'Making a regular expression costs more than using it. 200 corrections added 0.3 seconds to each dictation.'
+instead = 'Keep it in a static value or in the cache of PhraseMatchPlanner.'
+files = ['@app']
+pattern = '^(?!.*\bstatic\s+let\b).*\bNSRegularExpression\('
+bad = ['let pattern = try? NSRegularExpression(pattern: word)']
+good = ['private static let word = try! NSRegularExpression(pattern: "a")']
+level = 'note'
+
+[[rule]]
+id = 'files-in-views'
+why = 'A view draws again and again, and each time the window waits for the disk or for an app lookup.'
+instead = 'Look it up once, off the main thread, and give the view the answer.'
+files = ['@views']
+except = ['@tools']
+pattern = '\bFileManager\b|\bData\(contentsOf|\bString\(contentsOf|\bNSImage\(contentsOf|\bNSWorkspace\.shared\.(?:urlForApplication|icon)\b'
+bad = ['if FileManager.default.fileExists(atPath: path) { Text("ok") }', 'NSWorkspace.shared.icon(forFile: path)']
+good = ['if model.isThere { Text("ok") }']
+
+[rule.allowed]
+'Steno/DesignSystem.swift' = 2
+'Steno/EngineSettingsSection.swift' = 3
+'Steno/GeneralSettingsSection.swift' = 1
+'Steno/Grove/GroveMaterials.swift' = 2
+'Steno/History/HistoryRules.swift' = 1
+'Steno/OnboardingView.swift' = 1
+'Steno/Settings/AppIdentity.swift' = 4
+
+[[rule]]
+id = 'redraws-everything'
+why = 'Every change of a published value draws again all views that watch the object. Today once built 1,000 rows while recording.'
+instead = 'Put fast-changing values in an object that only their own view watches.'
+files = ['@app']
+except = ['@tools']
+pattern = '@Published\b'
+bad = ['@Published var level: Float = 0']
+good = ['let level = LevelFeed()']
+level = 'note'
+
+[[rule]]
+id = 'own-date-format'
+why = 'A fixed format ignores the 12 or 24 hour setting and the language of the Mac.'
+instead = 'Use DisplayTimeFormatter.'
+files = ['@app']
+pattern = '\bDateFormatter\(|\bdateFormat\b'
+bad = ['let formatter = DateFormatter()']
+good = ['date.formatted(date: .omitted, time: .shortened)']
+
+[rule.allowed]
+'StenoKit/Sources/StenoKit/Models/StorageRecovery.swift' = 2
+'StenoKit/Sources/StenoKit/Utilities/DisplayTimeFormatter.swift' = 2
+
+[[rule]]
+id = 'todays-date'
+why = 'A view that reads the clock itself still shows yesterday after midnight.'
+instead = 'Take the day from CurrentDay, or a clock as an argument.'
+files = ['@views']
+except = ['@tools']
+pattern = '^(?!.*(?:Date\s*=\s*(?:CurrentDay\.start\(of:\s*)?Date\(\)|Date\s*=\s*\{\s*Date\(\)\s*\})).*(?:\bDate\(\)|\bDate\.now\b)'
+bad = ['let today = Calendar.current.startOfDay(for: Date())']
+good = ['static func rows(now: Date = Date()) -> Int { 0 }', 'let today = currentDay']
+
+[rule.allowed]
+'Steno/Grove/GroveToday.swift' = 1
+'Steno/OnboardingView.swift' = 1
+
+[[rule]]
+id = 'fixed-text-size'
+why = 'This text ignores the text size that the person chose for the Mac.'
+instead = 'Use groveFont.'
+files = ['@app']
+except = ['@tools']
+pattern = '\.font\(\s*\.system\(\s*size\b|\bNSFont\.systemFont\('
+bad = ['.font(.system(size: 13))']
+good = ['.groveFont(13)']
+level = 'note'
+
+[[rule]]
+id = 'own-color'
+why = 'A color of its own is not in the contrast checks, nor in the five colors that a person can choose.'
+instead = 'Use the theme.'
+files = ['@app']
+except = ['@tools']
+pattern = '\b(?:Color|NSColor|CGColor)\(\s*(?:red|white|hue|srgbRed|calibrated\w*|\.sRGB|\.displayP3|displayP3Red|deviceRed)\b|\bColor\.(?:gray|secondary|blue|orange|yellow)\b'
+bad = ['Color(red: 0.2, green: 0.3, blue: 0.9)', 'Text("x").foregroundStyle(Color.gray)']
+good = ['theme.secondaryText']
+level = 'note'
+
+[[rule]]
+id = 'own-animation'
+why = 'Movement must stop when Reduce Motion is on, and an animation that ends late can hide a new dictation.'
+instead = 'Use the motion helpers, which ask for Reduce Motion.'
+files = ['@app']
+except = ['@tools']
+pattern = '\bwithAnimation\b|\.animation\((?!forKey)|\bCA(?:Basic|Keyframe|Spring)Animation\b|\brepeatForever\b|\.animator\(\)|\.symbolEffect\(|\bTimelineView\(\s*\.animation'
+bad = ['withAnimation(.easeOut) { open = true }', 'let move = CABasicAnimation(keyPath: "position")', 'window.animator().alphaValue = 0']
+good = ['motion.run { open = true }']
+level = 'note'
+
+[[rule]]
+id = 'raw-count'
+why = 'It reads "1 sessions", and large numbers have no separator.'
+instead = 'Use InsightsFormatting.count.'
+files = ['@app']
+except = ['@tools']
+in = 'both'
+pattern = '\\\([\w.]*(?:[cC]ount|[tT]otal|words|sessions)\) [a-z]'
+bad = ['Text("\(sessions.count) sessions")', '"\(count) words"']
+good = ['Text(InsightsFormatting.count(sessions.count, "session"))']
+level = 'note'
+
+[[rule]]
+id = 'percent-math'
+why = 'Two places rounded a share in two ways, so one was 1 too low and another said 100% while others had a share.'
+instead = 'Use the share function in GroveInsights.swift.'
+files = ['@app']
+except = ['@tools']
+pattern = '\*\s*100\b(?!\.0*[1-9])'
+bad = ['let percent = part * 100 / total']
+good = ['let share = Insights.share(part, of: total)']
+level = 'note'
+
+[[rule]]
+id = 'shortcut-name'
+why = 'The shortcut can be off, or another key.'
+instead = 'Name the shortcut that is on now, as WindowStatus.swift does.'
+files = ['Steno/*']
+except = ['@tools']
+in = 'text'
+pattern = '⌥|\bOption\b|\bF18\b'
+bad = ['Text("Hold Option to start")']
+good = ['Text("Hold \(status.shortcutName) to start")']
+level = 'note'
+
+[[rule]]
+id = 'developer-words'
+why = 'People who use Steno have no scripts to run.'
+instead = 'Say what they can do inside Steno.'
+files = ['Steno/*']
+except = ['@tools']
+in = 'text'
+pattern = '(?:^|[ "/])scripts/|\b[\w-]+\.sh\b|\bTerminal command\b'
+bad = ['"Run scripts/download-models.sh"']
+good = ['"Download the model again in Settings."']
+
+[[rule]]
+id = 'model-name'
+why = 'Another model can be in use.'
+instead = 'Ask the model catalog for the name.'
+files = ['Steno/*']
+except = ['@tools']
+in = 'text'
+pattern = '\bsmall\.en\b|\bggml-(?!silero)'
+bad = ['"Uses small.en"']
+good = ['WhisperModelCatalog.title(for: modelID)']
+level = 'note'
+
+[[rule]]
+id = 'version-number'
+why = 'A version written by hand is wrong after the next release.'
+instead = 'Read CFBundleShortVersionString.'
+files = ['Steno/*']
+except = ['@tools']
+in = 'text'
+pattern = '(?<![\w.-])v?\d+\.\d+\.\d+(?![\w.])'
+bad = ['"Steno 1.2.0"']
+good = ['"ggml-silero-v6.2.0.bin"', '"macOS 15.4"']
+
+[[rule]]
+id = 'word-edge'
+why = 'In a regular expression this finds no word in Chinese, Japanese or Thai, and it splits at an apostrophe.'
+instead = 'Use the word edges of PhraseMatchPlanner.'
+files = ['@app']
+in = 'text'
+pattern = '\\b'
+bad = ['#"\bword\b"#']
+good = ['#"word"#']
+level = 'note'
+
+[[rule]]
+id = 'name-contains'
+why = 'WordPress contains "word". An app is then treated as another one.'
+instead = 'Compare the whole bundle identifier.'
+files = ['@app']
+pattern = '\b(?:appName|localizedName|bundleID|bundleIdentifier|bundleId)\w*(?:\??\.lowercased\(\))?\??\.(?:contains|localizedCaseInsensitiveContains|localizedStandardContains|range)\('
+bad = ['if appName.contains("code") { }', 'bundleID.lowercased().contains("remote")']
+good = ['if knownIDs.contains(bundleID) { }']
+
+[[rule]]
+id = 'message-as-string'
+why = 'Whoever writes last wins, so a message was replaced at once, stayed after the problem was gone, or belonged to another dictation.'
+instead = 'Report a problem with its page, and work out what is shown from the state.'
+files = ['Steno/*']
+except = ['@tools']
+pattern = '\b(?:status|lastError)\s*=(?!=)'
+bad = ['status = "Settings saved."', 'lastError = error.localizedDescription']
+good = ['if status == "x" { }']
+level = 'note'
+
+[[rule]]
+id = 'catch-all-case'
+why = 'A new case then gets the old behavior without a word. VoiceOver, the cancel button and the quill all missed one that way.'
+instead = 'List every case.'
+files = ['@app']
+except = ['@tools']
+pattern = '^[ \t]*default\s*:'
+bad = ['''switch state {
+default: break
+}''']
+good = ['''switch state {
+case .idle, .done: break
+}''']
+level = 'note'
+
+[[rule]]
+id = 'selected-only-when-true'
+why = 'Nothing takes the mark away again, so VoiceOver said that two microphones were chosen.'
+instead = 'Pass the value itself.'
+files = ['@app']
+pattern = '\bsetAccessibilitySelected\(\s*true\s*\)'
+bad = ['if chosen { setAccessibilitySelected(true) }']
+good = ['setAccessibilitySelected(chosen)']
+
+[[rule]]
+id = 'shared-defaults'
+why = 'Tests, previews and a second copy share these with the Steno in daily use.'
+instead = 'Use the preferences store.'
+files = ['Steno/*', 'StenoKit/Sources/StenoKit/*']
+pattern = '\bUserDefaults\.standard\b|\bsetFrameAutosaveName\(|@AppStorage\b'
+bad = ['UserDefaults.standard.set(true, forKey: "seen")', 'window.setFrameAutosaveName("main")']
+good = ['store.save(preferences)']
+
+[rule.allowed]
+'Steno/WindowConfigurator.swift' = 2
+
+[[rule]]
+id = 'whole-preferences-write'
+why = 'Writing back a whole copy undoes a setting that changed in between.'
+instead = 'Change the one field through the update function.'
+files = ['Steno/*']
+except = ['@tools']
+pattern = '(?<!let )(?<!var )\bpreferences\s*=(?!=)'
+bad = ['preferences = edited', 'controller.preferences = copy']
+good = ['preferences.media.isOn = true', 'if preferences == saved { }', 'let preferences = $preferences', 'var preferences = AppPreferences()']
+
+[rule.allowed]
+'Steno/DictationController.swift' = 8
+'Steno/SettingsView.swift' = 4
+
+[[rule]]
+id = 'whole-preferences-compare'
+why = 'Some settings apply outside the draft, so comparing everything says there are unsaved changes when there are none.'
+instead = 'Ask the draft, with hasEdits(comparedWith:) or changes(against:).'
+files = ['Steno/*']
+pattern = '\.preferences\s*[!=]=\s*(?:\w+\??\.)+preferences\b(?!\??\.)'
+bad = ['hasUnsavedChanges: session.preferences != controller.preferences', 'if draft.preferences == controller.preferences {']
+good = ['session.draft.hasEdits(comparedWith: controller.preferences)', 'draft.preferences.recording == controller.preferences.recording', 'preferences == savedPreferences']
+
+[rule.allowed]
+'Steno/Settings/SettingsSession.swift' = 1
+
+[[rule]]
+id = 'test-sleeps'
+why = 'A slower Mac needs longer, so the test fails there or checks too early.'
+instead = 'Wait for the thing itself with the shared wait helpers.'
+files = ['@tests']
+except = ['StenoTests/HangGuard.swift', 'StenoKit/Tests/StenoKitTests/LoadTolerantWaiting.swift']
+pattern = '\bTask\.sleep\(|(?<![.\w])u?sleep\(|\bThread\.sleep\b|\basyncAfter\('
+bad = ['try await Task.sleep(for: .milliseconds(50))', 'usleep(1000)']
+good = ['try await waitUntil { controller.isReady }']
+
+[rule.allowed]
+'StenoKit/Tests/StenoBenchmarkCoreTests/LiveContextProductionCoordinatorBenchmarkTests.swift' = 1
+'StenoKit/Tests/StenoBenchmarkCoreTests/LiveContextResourceEvidenceTests.swift' = 1
+'StenoKit/Tests/StenoKitTests/AudioComponentWarmupTests.swift' = 1
+'StenoKit/Tests/StenoKitTests/InsertionServiceExactTargetTests.swift' = 1
+'StenoKit/Tests/StenoKitTests/MacAudioCaptureServiceTests.swift' = 1
+'StenoKit/Tests/StenoKitTests/MacMediaInterruptionServiceTests.swift' = 2
+'StenoKit/Tests/StenoKitTests/MicrophoneTesterTests.swift' = 2
+'StenoKit/Tests/StenoKitTests/ProcessRunnerTests.swift' = 1
+'StenoKit/Tests/StenoKitTests/ProcessWhisperRuntimeSessionTests.swift' = 1
+'StenoKit/Tests/StenoKitTests/PromptIsolationIntegrationTests.swift' = 3
+'StenoKit/Tests/StenoKitTests/RetainedWhisperLiveStartCancellationTests.swift' = 1
+'StenoKit/Tests/StenoKitTests/RetainedWhisperTranscriptionEngineTests.swift' = 3
+'StenoKit/Tests/StenoKitTests/SessionCoordinatorHistoryFailureTests.swift' = 1
+'StenoKit/Tests/StenoKitTests/SessionCoordinatorLiveContextTests.swift' = 8
+'StenoKit/Tests/StenoKitTests/SessionCoordinatorLiveRuntimeTests.swift' = 6
+'StenoKit/Tests/StenoKitTests/SessionCoordinatorRecordTests.swift' = 5
+'StenoKit/Tests/StenoKitTests/WhisperCLITranscriptionEngineTests.swift' = 1
+'StenoKit/Tests/StenoKitTests/WhisperSetupSelfTestTests.swift' = 1
+'StenoTests/AppRenderingTests.swift' = 1
+'StenoTests/ColorRenderingTests.swift' = 1
+'StenoTests/DataFolderLockTests.swift' = 1
+'StenoTests/DictationControllerCaptureTests.swift' = 5
+'StenoTests/DictationControllerHotkeyTests.swift' = 8
+'StenoTests/DictationControllerInsertionBehaviourTests.swift' = 12
+'StenoTests/DictationControllerMediaReleaseTests.swift' = 5
+'StenoTests/DictationControllerRuntimeUnloadPressTests.swift' = 2
+'StenoTests/DictationControllerShortcutTests.swift' = 7
+'StenoTests/DictationControllerStopMediaTests.swift' = 7
+'StenoTests/DictationControllerUndoWindowTests.swift' = 11
+'StenoTests/DictationRecordControllerTests.swift' = 2
+'StenoTests/DictationSleepTests.swift' = 3
+'StenoTests/GroveMenuPanelTests.swift' = 1
+'StenoTests/GroveMenuRenderingTests.swift' = 1
+'StenoTests/GroveRenderHarness.swift' = 2
+'StenoTests/IsolatedControllerFixture.swift' = 1
+'StenoTests/KeptRecordingControllerTests.swift' = 1
+'StenoTests/LiveContextHostedEvidenceTests.swift' = 3
+'StenoTests/MediaSettingsAvailabilityTests.swift' = 1
+'StenoTests/MicrophoneStartingTests.swift' = 9
+'StenoTests/OrderedPreferencesWriterTests.swift' = 2
+'StenoTests/OverlayDraggingTests.swift' = 2
+'StenoTests/OverlayTransitionFrameTests.swift' = 1
+'StenoTests/OverlayWindowTests.swift' = 7
+'StenoTests/PagePictures/PictureCanvas.swift' = 2
+'StenoTests/PasteLastAvailabilityTests.swift' = 6
+'StenoTests/PasteLastConcealmentTests.swift' = 1
+'StenoTests/PermissionRecoveryTests.swift' = 1
+'StenoTests/SettingsWindowRenderingTests.swift' = 1
+'StenoTests/SetupRenderingTests.swift' = 1
+'StenoTests/Transitions/InsightsCoverageTransitionTests.swift' = 1
+'StenoTests/Transitions/MainWindowOnboardingSwapTests.swift' = 1
+'StenoTests/Transitions/MainWindowSizeTests.swift' = 4
+'StenoTests/Transitions/TransitionHarness.swift' = 1
+'StenoTests/Transitions/WindowDictationFixture.swift' = 1
+'StenoTests/WindowFrameRecorder.swift' = 1
+'StenoTests/WindowPlaceTests.swift' = 2
+'StenoTests/WindowStartedDictationTests.swift' = 1
+
+[[rule]]
+id = 'test-blocks-a-thread'
+why = 'All tests share a few threads. One that blocks a thread can stop the whole run.'
+instead = 'Await it.'
+files = ['@tests']
+pattern = '\bDispatchSemaphore\b|\.waitUntilExit\(|\.wait\(timeout|\b\w*[gG]roup\.wait\('
+bad = ['let done = DispatchSemaphore(value: 0)']
+good = ['await done.value']
+
+[rule.allowed]
+'StenoKit/Tests/StenoBenchmarkCoreTests/LiveContextResourceEvidenceTests.swift' = 1
+'StenoKit/Tests/StenoKitTests/AudioComponentWarmupTests.swift' = 2
+'StenoKit/Tests/StenoKitTests/MacAudioCaptureServiceTests.swift' = 2
+'StenoKit/Tests/StenoKitTests/ProcessRunnerDeadlineTests.swift' = 1
+'StenoKit/Tests/StenoKitTests/ProcessRunnerTests.swift' = 6
+'StenoKit/Tests/StenoKitTests/RetainedWhisperWindowRecoveryIntegrationTests.swift' = 1
+'StenoKit/Tests/StenoKitTests/WhisperCLITranscriptionEngineTests.swift' = 1
+'StenoTests/DataFolderLockTests.swift' = 2
+'StenoTests/DictationControllerAudioWarmupTests.swift' = 3
+'StenoTests/KeptRecordingControllerTests.swift' = 3
+'StenoTests/OverlayWindowTests.swift' = 2
+'StenoTests/WindowFrameRecorder.swift' = 2
+
+[[rule]]
+id = 'test-minutes-ago'
+why = 'Sample data made some minutes before now is from yesterday just after midnight. Such tests failed only at night.'
+instead = 'Use a fixed date, or `TransitionFixtures.entry`, which keeps a day together.'
+files = ['@tests']
+pattern = '\bDate\(\)\.addingTimeInterval\(\s*-|\bDate\(timeIntervalSinceNow:\s*-'
+bad = ['TranscriptEntry(createdAt: Date().addingTimeInterval(-minutesAgo * 60))']
+good = ['let deadline = Date().addingTimeInterval(timeout)', 'createdAt: noon.addingTimeInterval(-60)']
+
+[rule.allowed]
+'StenoKit/Tests/StenoKitTests/HistoryStoreDeleteAllTests.swift' = 1
+'StenoTests/ColorRenderingTests.swift' = 1
+'StenoTests/GroveAccessibilityTests.swift' = 1
+'StenoTests/GroveBreakUIRenderingTests.swift' = 6
+'StenoTests/GroveMenuRenderingTests.swift' = 1
+'StenoTests/GroveQuillPlacementRenderingTests.swift' = 1
+'StenoTests/GroveTodayRenderingTests.swift' = 2
+'StenoTests/PagePictures/PictureScreens.swift' = 1
+
+[[rule]]
+id = 'test-own-defaults'
+why = 'The app never reads a defaults suite that the test made, so the test checks its own copy and passes whatever the app does.'
+instead = 'Go through the preferences store, or put the value in the argument domain of the standard defaults, as GroveBrandTests does.'
+files = ['@tests']
+pattern = '\bUserDefaults\(suiteName:'
+bad = ['let defaults = UserDefaults(suiteName: "Tests")!']
+good = ['let store = AppPreferencesStore(storageURL: file)']
+
+[[rule]]
+id = 'test-shared-folder'
+why = 'Everything on this Mac writes to the temporary folder, so what is in it changes during a test.'
+instead = 'Make a folder of its own inside it, and look only there.'
+files = ['@tests']
+pattern = '\w\(\s*(?:\w+:\s*)?(?:fileManager|FileManager\.default)\.temporaryDirectory\s*(?:\.path\s*)?[,)]'
+bad = ['list(fileManager.temporaryDirectory, onlyPrefix: "steno-")', 'try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)']
+good = ['let folder = FileManager.default.temporaryDirectory.appendingPathComponent(name)']
+
+[[rule]]
+id = 'test-clock'
+why = 'The test then depends on the time of day, and fails near midnight.'
+instead = 'Use a fixed date.'
+files = ['@tests']
+pattern = '\bDate\(\)|\bDate\.now\b|\bDate\(timeIntervalSinceNow'
+bad = ['let entry = TranscriptEntry(createdAt: Date())']
+good = ['let entry = TranscriptEntry(createdAt: fixedNoon)']
+level = 'note'
+
+[[rule]]
+id = 'test-measures-time'
+why = 'A busy Mac fails this without a fault in Steno.'
+instead = 'Count the work, or compare it with a smaller run through CPUTimeRatio.'
+files = ['@tests']
+pattern = '#expect\([^\n]*\b\w*(?:[eE]lapsed|[mM]illis\w*|[tT]ook)\w*[^\n]*<=?\s*(?:\.?(?:seconds|milliseconds)|\d)'
+bad = ['#expect(elapsed < .milliseconds(200))', '#expect(tookSeconds < 2)']
+good = ['#expect(ratio < 3)', '#expect(record.duration < 3)']
+
+[[rule]]
+id = 'app-kind'
+why = 'History once decided for itself which apps are code editors, so cleaning up again gave different text.'
+instead = 'Use AppContext.classified, which live dictation uses.'
+files = ['@app']
+pattern = '\bAppContext\(\s*bundleIdentifier\s*:'
+bad = ['let context = AppContext(bundleIdentifier: entry.appBundleID, appName: "", isIDE: editors.contains(entry.appBundleID))']
+good = ['let context = AppContext.classified(bundleIdentifier: entry.appBundleID, appName: name)']
+
+[rule.allowed]
+'Steno/PipelineBenchmark.swift' = 1
+'StenoKit/Sources/StenoKit/Models/AppContext.swift' = 2
+
+[[rule]]
+id = 'gradient-border'
+why = 'A border painted with a gradient is painted again for every frame of a change in height.'
+instead = 'Cut a gradient to the border with `.mask(shape.strokeBorder(lineWidth: 1))`.'
+files = ['@views']
+pattern = '\b(?:strokeBorder|stroke)\(\s*(?:Linear|Radial|Angular)Gradient\b'
+bad = ["shape.strokeBorder(\n  LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom), lineWidth: 1)"]
+good = ['LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom).mask(shape.strokeBorder(lineWidth: 1))']
+
+[[rule]]
+id = 'constant-control'
+why = 'A control bound to a constant can never be changed.'
+instead = 'Bind it to the setting, or leave the control out until the feature exists.'
+files = ['@views']
+pattern = '\b(?:isOn|selection|value)\s*:\s*(?:Binding)?\.constant\('
+bad = ['SettingsSwitch(label: "Spoken formatting", isOn: .constant(false))']
+good = ['SettingsSwitch(label: "Spoken formatting", isOn: $preferences.spokenFormatting)']
+
+[[rule]]
+id = 'empty-action'
+why = 'The control does nothing when it is pressed.'
+instead = 'Give it an action or take it out. Only Cancel in a question has none.'
+files = ['@views']
+pattern = '\bButton\s*\{\s*\}|\bButton\((?![^()\n]*role:\s*\.cancel)[^()\n]*\)\s*\{\s*\}|\baction\s*:\s*\{\s*\}|\bonTapGesture\s*(?:\([^()\n]*\))?\s*\{\s*\}'
+bad = ['Button {} label: { Image(systemName: "chevron.down") }', 'Button("Expand") {}', 'Button(action: {}) { Text("Open") }', 'row.onTapGesture { }']
+good = ['Button("Cancel", role: .cancel) {}', 'Button("Copy") { copy() }']
+
+[[rule]]
+id = 'drawing-into-a-lost-array'
+why = 'The address of the array is only good during the call, so the picture is drawn into memory that belongs to something else.'
+instead = 'Draw inside `bytes.withUnsafeMutableBytes`, or let CGContext own its memory with `data: nil`.'
+files = ['Steno/*', 'StenoKit/*', 'StenoTests/*']
+pattern = '\b(?:CGContext|CGDataProvider|CVPixelBufferCreateWithBytes)\(\s*(?:data\w*\s*:\s*)?&'
+bad = ['CGContext(data: &bytes, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16, space: space, bitmapInfo: 1)']
+good = ['CGContext(data: nil, width: 4, height: 4)', 'bytes.withUnsafeMutableBytes { CGContext(data: $0.baseAddress, width: 4) }']

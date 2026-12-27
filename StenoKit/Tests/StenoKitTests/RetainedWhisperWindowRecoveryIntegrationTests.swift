@@ -230,6 +230,6 @@ private struct WindowRecoveryFallbackEngine: TranscriptionEngine {
         _ = audioURL
         _ = request
         await state.record()
-        return RawTranscript(text: "fallback")
+        return dictatedTranscript("fallback")
     }
 }

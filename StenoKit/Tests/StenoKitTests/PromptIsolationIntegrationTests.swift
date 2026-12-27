@@ -205,7 +205,11 @@ private func runPromptTrial(
                 try await Task.sleep(for: .milliseconds(25))
             }
             try #require(await observation.hasPreview(at: capture.sampleCount), "No provisional decode of complete fixture")
-            // Allow the coordinator to reduce the just-returned engine event.
+            // The coordinator still has to show what the engine returned.
+            if !promptWords(fixture.expectedText).isEmpty {
+                #expect(await eventually { await !observation.displayed.isEmpty }, "\(fixture.id): accepted display snapshot missing")
+            }
+            // Give a wrong preview of the last audio the chance to appear. A right one may never show.
             try await Task.sleep(for: .milliseconds(100))
         }
         try await coordinator.endPressToTalkCapture(sessionID: sessionID)

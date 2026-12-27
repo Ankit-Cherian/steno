@@ -1677,7 +1677,7 @@ private func makeCoordinator(
     return SessionCoordinator(
         captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
         transcriptionEngine: StaticTranscriptionEngine { _, _ in
-            RawTranscript(text: "stenoh ships cleanly", durationMS: 8_000)
+            dictatedTranscript("stenoh ships cleanly", durationMS: 8_000)
         },
         cleanupEngine: cleanupEngine,
         insertionService: InsertionService(

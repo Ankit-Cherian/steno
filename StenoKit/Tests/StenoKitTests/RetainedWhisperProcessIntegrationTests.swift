@@ -313,7 +313,7 @@ private struct IntegrationFallbackEngine: TranscriptionEngine {
         _ = audioURL
         _ = request
         await state.record()
-        return RawTranscript(text: "fallback")
+        return dictatedTranscript("fallback")
     }
 }
 

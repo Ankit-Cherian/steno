@@ -120,12 +120,22 @@ export STENO_TEST_WHISPER_VAD="$WHISPER_ROOT/models/ggml-silero-v6.2.0.bin"
 export STENO_TEST_WHISPER_AUDIO="$WHISPER_ROOT/samples/jfk.wav"
 export STENO_SKIP_HELPER_BUILD=1
 # CI shares one Swift build between these tests, the benchmark and packaging.
-SWIFT_SCRATCH="${STENO_SWIFT_SCRATCH_PATH:-$OUTPUT/swift-build}"
+source "$ROOT_DIR/scripts/ci/retained-helper-serves.sh"
+SWIFT_TEST=(swift test --package-path "$ROOT_DIR/StenoKit" --scratch-path "${STENO_SWIFT_SCRATCH_PATH:-$OUTPUT/swift-build}")
 
 run_check() {
   local name="$1"; shift
   echo "==> $name"
   "$@" 2>&1 | tee "$OUTPUT/$name.log"
+}
+
+# The Swift client against the real helper.
+run_retained() {
+  local name="$1" status=0; shift
+  echo "==> $name"
+  retained_helper_serves "$OUTPUT/$name.log" "$OUTPUT/$name-receipts" "$@" || status=$?
+  cat "$OUTPUT/$name.log"
+  return "$status"
 }
 
 run_fast_checks() {
@@ -149,38 +159,16 @@ with wave.open(sys.argv[1], "wb") as audio:
     audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
     audio.writeframes(b"\0\0" * 32000)
 PY
-  # The Swift client against the real helper. Requiring the helper turns any
-  # fallback to the command-line engine into a failure.
-  run_check retained-silence env STENO_TEST_WHISPER_AUDIO="$OUTPUT/silence.wav" \
-    STENO_TEST_WHISPER_EXPECT_EMPTY=1 STENO_TEST_WHISPER_REPETITIONS=5 \
-    STENO_TEST_REQUIRE_RETAINED_HELPER=1 \
-    swift test --package-path "$ROOT_DIR/StenoKit" \
-    --scratch-path "$SWIFT_SCRATCH" --filter retainedProcessRuntimeMatchesCLIContract
-  run_check retained-speech env STENO_TEST_WHISPER_REPETITIONS=1 STENO_TEST_REQUIRE_RETAINED_HELPER=1 \
-    swift test --package-path "$ROOT_DIR/StenoKit" --scratch-path "$SWIFT_SCRATCH" \
-    --filter 'retainedProcessRuntimeMatchesCLIContract|retainedProcessRuntimeStreamsSpeechToOneFinal'
+  run_retained retained-silence 'requests=5 fallbacks=0 text=empty' STENO_TEST_WHISPER_AUDIO="$OUTPUT/silence.wav" \
+    STENO_TEST_WHISPER_EXPECT_EMPTY=1 STENO_TEST_WHISPER_REPETITIONS=5 -- retainedProcessRuntimeMatchesCLIContract
+  run_retained retained-speech 'requests=1 fallbacks=0 text=speech' STENO_TEST_WHISPER_REPETITIONS=1 \
+    -- retainedProcessRuntimeMatchesCLIContract retainedProcessRuntimeStreamsSpeechToOneFinal
   echo fast > "$OUTPUT/completed-stages.txt"
 }
 
 run_slow_checks() {
-  if run_check helper-protocol bash "$ROOT_DIR/scripts/test-whisper-runtime-helper-v2.sh" \
-    --vad-model "$STENO_TEST_WHISPER_VAD" --receipt "$OUTPUT/helper-protocol.json"; then
-    :
-  else
-    protocol_status=$?
-    # Additional evidence cannot turn the failed protocol gate into a pass.
-    run_check helper-diagnostic python3 "$ROOT_DIR/scripts/ci/diagnose-runtime-inference.py" \
-      --helper "$STENO_TEST_RETAINED_HELPER" --model "$STENO_TEST_WHISPER_MODEL" \
-      --audio "$STENO_TEST_WHISPER_AUDIO" || echo "Runtime diagnostic did not complete successfully."
-    run_check vad-diagnostic python3 "$ROOT_DIR/scripts/ci/diagnose-vad-runtime.py" \
-      --build-dir "$STENO_WHISPER_BUILD_DIR" --model "$STENO_TEST_WHISPER_VAD" \
-      --audio "$STENO_TEST_WHISPER_AUDIO" || echo "VAD diagnostic did not complete successfully."
-    run_check stream-diagnostic python3 "$ROOT_DIR/scripts/ci/diagnose-runtime-inference.py" \
-      --helper "$STENO_TEST_RETAINED_HELPER" --model "$STENO_TEST_WHISPER_MODEL" \
-      --audio "$STENO_TEST_WHISPER_AUDIO" --vad-model "$STENO_TEST_WHISPER_VAD" \
-      || echo "Stream diagnostic did not complete successfully."
-    exit "$protocol_status"
-  fi
+  run_check helper-protocol bash "$ROOT_DIR/scripts/test-whisper-runtime-helper-v2.sh" \
+    --vad-model "$STENO_TEST_WHISPER_VAD" --receipt "$OUTPUT/helper-protocol.json"
   verify_receipt "$OUTPUT/helper-protocol.json" | tee "$OUTPUT/backend-verification.log"
   run_check long-dictation bash "$ROOT_DIR/scripts/test-whisper-long-dictation.sh"
   run_check prompt-scoring bash "$ROOT_DIR/scripts/test-whisper-prompt-scoring.sh"

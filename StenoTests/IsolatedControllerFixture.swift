@@ -52,6 +52,7 @@ func makeTestDictationController(
     permissionStatusReader: (@MainActor () -> PermissionStatusSnapshot)? = nil,
     audioComponentWarmup: (@Sendable () async -> Duration)? = nil
 ) -> DictationController {
+    RealPointer.ignore()
     let editor = TestEditor()
     let directory = testDirectory ?? editor.directory
     let storage = StenoStorageRoot(

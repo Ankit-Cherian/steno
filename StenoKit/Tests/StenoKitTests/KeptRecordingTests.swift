@@ -23,7 +23,7 @@ struct KeptRecordingTests {
             captureService: StubAudioCaptureService(queuedAudioURLs: audio),
             transcriptionEngine: StaticTranscriptionEngine { _, _ in
                 try await script.next()
-                return RawTranscript(text: words)
+                return dictatedTranscript(words)
             },
             cleanupEngine: RuleBasedCleanupEngine(),
             insertionService: InsertionService(transports: [
@@ -98,7 +98,7 @@ struct KeptRecordingTests {
             transcriptionEngine: StaticTranscriptionEngine { _, _ in
                 if moment == .whileTranscribing || moment == .afterTranscribing { await later.coordinator?.unloadTranscriptionRuntime() }
                 if moment == .whileTranscribing { throw HelperCrashed() }
-                return RawTranscript(text: "kept words")
+                return dictatedTranscript("kept words")
             },
             cleanupEngine: RuleBasedCleanupEngine(),
             insertionService: InsertionService(transports: [
@@ -142,7 +142,7 @@ struct KeptRecordingTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let coordinator = SessionCoordinator(
             captureService: StubAudioCaptureService(queuedAudioURLs: [audio]),
-            transcriptionEngine: StaticTranscriptionEngine { _, _ in RawTranscript(text: "kept words") },
+            transcriptionEngine: StaticTranscriptionEngine { _, _ in dictatedTranscript("kept words") },
             cleanupEngine: FailingCleanup(),
             insertionService: InsertionService(transports: []),
             historyStore: history, lexiconService: PersonalLexiconService(), styleProfileService: StyleProfileService(),

@@ -105,6 +105,7 @@ cd "$REPO_ROOT"
 xcodebuild build-for-testing \
   -project Steno.xcodeproj \
   -scheme Steno \
+  -configuration Debug \
   -destination 'platform=macOS' \
   -derivedDataPath "$DERIVED_DATA" \
   CODE_SIGNING_ALLOWED=NO

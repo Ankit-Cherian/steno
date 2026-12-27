@@ -16,6 +16,7 @@ struct MainWindowSizeTests {
 
     private func shrink(_ window: NSWindow) async throws -> CGSize {
         window.setFrame(CGRect(origin: window.frame.origin, size: CGSize(width: 400, height: 300)), display: true)
+        _ = await eventuallyOnMain { window.frame.size == CGSize(width: MainWindowMetrics.minWidth, height: MainWindowMetrics.minHeight) }
         try await Task.sleep(for: .milliseconds(400))
         return window.frame.size
     }

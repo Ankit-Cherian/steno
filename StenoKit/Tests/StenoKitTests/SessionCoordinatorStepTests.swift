@@ -18,7 +18,7 @@ struct SessionCoordinatorStepTests {
         try Data().write(to: audioURL)
         let coordinator = SessionCoordinator(
             captureService: StubAudioCaptureService(queuedAudioURLs: [audioURL]),
-            transcriptionEngine: StaticTranscriptionEngine { _, _ in RawTranscript(text: text, durationMS: 1_000) },
+            transcriptionEngine: StaticTranscriptionEngine { _, _ in dictatedTranscript(text, durationMS: 1_000) },
             cleanupEngine: RuleBasedCleanupEngine(),
             insertionService: InsertionService(transports: [
                 ClosureInsertionTransport(method: .direct) { _, _ in },

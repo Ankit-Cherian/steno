@@ -179,10 +179,11 @@ struct ShellCoverageTransitionTests {
             await host.settle { isOnToday(host) }
 
             try await host.press("Dictate")
+            #expect(await host.settle { session.controller.isRecording })
             try await host.press("Stop and copy")
             #expect(await host.settle { says(host, "The speech model could not be loaded") }, "no error: \(host.names().prefix(12))")
             // Past the wait for a result that never comes, the stage is back and the error is said once.
-            #expect(await host.settle(timeout: .seconds(6)) { isOnToday(host) }, "Today did not go back to its stage: \(host.names().prefix(12))")
+            #expect(await host.settle { isOnToday(host) }, "Today did not go back to its stage: \(host.names().prefix(12))")
             let mentions = host.nodes().filter { $0.text.contains("speech model could not be loaded") }
             #expect(mentions.count == 1, "Today says it \(mentions.count) times: \(mentions.map(\.text))")
             #expect(!says(host, "That dictation didn’t finish"))

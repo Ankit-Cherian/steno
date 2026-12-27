@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Darwin
+import Testing
 
 /// Records what the window server composites for one window, many times a second, from a
 /// background thread, so a transition can be read frame by frame: the window's own pixels
@@ -54,8 +55,14 @@ final class WindowFrameRecorder: @unchecked Sendable {
 
     /// `interval` defaults to 240 captures a second, four per 60 Hz display frame, so a state
     /// that is composited for a single display frame is still seen.
-    init(windowID: CGWindowID, interval: TimeInterval = 1.0 / 240) {
-        self.windowID = windowID
+    ///
+    /// Whoever uses this Mac can have the pointer where the window appears, and it would then show
+    /// its button in the pictures. So a recorded window never notices the pointer.
+    @MainActor
+    init(window: NSWindow, interval: TimeInterval = 1.0 / 240) {
+        RealPointer.ignore()
+        window.ignoresMouseEvents = true
+        windowID = CGWindowID(window.windowNumber)
         self.interval = interval
     }
 
@@ -101,11 +108,12 @@ final class WindowFrameRecorder: @unchecked Sendable {
         return Recording(start: startTime, frames: frames, marks: marks)
     }
 
-    /// How many pictures were taken after `time`.
+    /// How many pictures were begun after `time`, leaving out those of a window that was on screen
+    /// but came back with no pixels.
     func pictures(after time: CFTimeInterval) -> Int {
         lock.lock()
         defer { lock.unlock() }
-        return frames.count { $0.time > time }
+        return frames.count { $0.time > time && (!$0.isOnscreen || $0.image != nil) }
     }
 
     /// Whether a mark containing any of `texts` has been added. Safe from any thread.
@@ -194,6 +202,17 @@ final class WindowFrameRecorder: @unchecked Sendable {
                 && pixel.blueComponent < 0.5
         }
     }()
+}
+
+@Suite("Recording a window")
+@MainActor
+struct WindowFrameRecorderTests {
+    @Test("A window that is recorded never notices the pointer of whoever uses this Mac")
+    func recordedWindowIgnoresThePointer() {
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40), styleMask: .borderless, backing: .buffered, defer: false)
+        _ = WindowFrameRecorder(window: panel)
+        #expect(panel.ignoresMouseEvents && RealPointer.isIgnored)
+    }
 }
 
 // MARK: - Reading frames

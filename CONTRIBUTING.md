@@ -2,7 +2,7 @@
 
 For local app setup, start with [QUICKSTART.md](QUICKSTART.md). This guide covers changes to the 1.2 source. Use the documentation for the branch or tag you are working on.
 
-The [CI guide](docs/ci-cd.md) explains package and hosted tests, runtime checks, the public-audio smoke benchmark, preview builds, and how to reproduce failures locally. Maintainers must complete [GitHub activation](docs/maintainers/github-setup.md) to enforce these checks. Release requirements are tracked in [the 1.2 checklist](docs/release/1.2-checklist.md).
+The [guide to the checks](docs/ci-cd.md) explains what runs where, and how a release is made. The settings on GitHub that enforce it are in [GitHub setup](docs/maintainers/github-setup.md). Release requirements are in [the 1.2 checklist](docs/release/1.2-checklist.md).
 
 ## Before You Start
 
@@ -15,7 +15,7 @@ The [CI guide](docs/ci-cd.md) explains package and hosted tests, runtime checks,
 
 - an Apple silicon Mac
 - a macOS version supported by your Xcode installation; the app's deployment target is macOS 13.0+
-- Xcode with Swift 6.2 or later; CI uses Xcode 26.3
+- Xcode with Swift 6.2 or later; CI uses Xcode 26.3. With a newer one, also install Apple's Command Line Tools for Xcode 26.3, so that `scripts/check.sh` can compile with both
 - XcodeGen (`brew install xcodegen`)
 - CMake (`brew install cmake`)
 - Python 3, for `scripts/check.sh` and the benchmark scripts
@@ -50,15 +50,19 @@ Run one command before you open a pull request:
 scripts/check.sh
 ```
 
-It requires macOS and Python 3. It runs these steps in order and stops at the first failure:
+It looks at your changes since main and runs what they need. Documents get the quick checks. The app gets the package and app tests as well. The speech engine and cleanup also get the engine tests and the public benchmark. It stops at the first failure and prints where the logs are.
 
-1. Regenerates `Steno.xcodeproj` with the pinned XcodeGen version. If that version is missing, it downloads it into `build/ci-tools` and checks its hash. It then fails if an app or hosted test file is missing from the generated project.
-2. Runs the package tests with `swift test --package-path StenoKit`.
-3. Builds the app in the Debug configuration without code signing.
-4. Runs the hosted macOS tests with `xcodebuild test`.
-5. Fails if a test helper process is still running after the tests.
+- It regenerates `Steno.xcodeproj` with the pinned XcodeGen, and fails if an app or test file is missing from the project.
+- It builds the app under a test identifier, so it doesn't touch a Steno you have installed, its settings or its History.
+- It fails if a test was skipped or lost, or if a test helper is still running at the end.
+- `--clean` starts from an empty build. Use it after a shared struct or enum changes shape, when an incremental build can compile but crash at run time.
+- `--scope app` or `--scope engine` runs more than your changes need.
 
-Pass `--clean` to discard the package build and derived data first. Use it after a shared struct or enum changes shape, when an incremental build can compile but crash at run time. CI runs the same checks in its own jobs; the script does not replace them.
+The recorded speech check uses recordings that are not in the repository. Without them the script says that it did not run, and the maintainer runs it.
+
+### After you open a pull request
+
+GitHub checks the workflows, dependencies, and C and C++ code on Linux. The maintainer reads the change, runs the Mac tests on GitHub and posts the result as `mac-tests`. You don't have to do anything for that, and you can't post it yourself. The [guide to the checks](docs/ci-cd.md) explains the rest.
 
 Check microphone capture, media interruption, editor insertion, appearance, VoiceOver, installation, and macOS 13 behavior in the app when your change affects them. Automated tests can't check those.
 
@@ -153,16 +157,15 @@ cd /path/to/steno
 swift test --package-path StenoKit --filter overlayHitTestingReturnsInteractiveButtonForNestedContent
 ```
 
-Run the hosted macOS test target after generating the project:
+Run the app tests with `scripts/check.sh --scope app`. Plain `xcodebuild test` builds the app under its real identifier, so its tests share settings with a Steno you have installed.
 
-```bash
-xcodegen generate
-xcodebuild test -project Steno.xcodeproj -scheme Steno -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
-```
+A test must wait for the thing it checks, not for something that happens just before it. Don't raise a time limit to make a test pass.
+
+Compiler warnings are errors in these checks. [`code-rules.toml`](scripts/ci/code-rules.toml) also refuses patterns that broke Steno before, and says what to write instead. The [CI guide](docs/ci-cd.md#rules-from-past-bugs) explains what to do when a rule stops you.
 
 When adding behavior:
 
-- prefer regression tests first
+- prefer a type that makes the mistake impossible, then a code rule, then a regression test
 - keep examples that must stay as spoken near the Thorough cleanup code
 - find out whether the speech model or cleanup caused a wrong word before you change either
 
@@ -204,7 +207,7 @@ Local Xcode runs require selecting an Apple Developer Team. Package tests and un
 
 ## Pull Request Checklist
 
-Before opening a PR against `main`, complete the checks that apply to the change. Documentation-only PRs need claim, link, command, and diff checks. Code changes require `scripts/check.sh`.
+Before opening a PR against `main`, complete the checks that apply to the change. For documents, also check the claims, links and commands by hand.
 
 - [ ] `scripts/check.sh` passes
 - [ ] changes to transcription, the runtime, cleanup, ranking or benchmarks passed the recorded-speech report and pipeline checks with no regression; scripted smoke results are listed separately

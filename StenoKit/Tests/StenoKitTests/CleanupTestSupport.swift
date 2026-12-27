@@ -7,13 +7,15 @@ let typicalDictationConfidence = 0.93
 
 /// A transcript shaped like `WhisperTranscriptDecoder` output: one segment whose confidence is the
 /// mean token probability, repeated as the utterance average. Pass `nil` for an unknown confidence.
-func dictatedTranscript(_ text: String, confidence: Double? = typicalDictationConfidence) -> RawTranscript {
-    guard let confidence else { return RawTranscript(text: text) }
+func dictatedTranscript(
+    _ text: String, confidence: Double? = typicalDictationConfidence, durationMS: Int = 2_000
+) -> RawTranscript {
+    guard let confidence else { return RawTranscript(text: text, durationMS: durationMS) }
     return RawTranscript(
         text: text,
-        segments: [TranscriptSegment(startMS: 0, endMS: 2_000, text: text, confidence: confidence)],
+        segments: [TranscriptSegment(startMS: 0, endMS: durationMS, text: text, confidence: confidence)],
         avgConfidence: confidence,
-        durationMS: 2_000
+        durationMS: durationMS
     )
 }
 

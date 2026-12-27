@@ -7,7 +7,7 @@ struct BeforeCleanupView: View {
     let before: String
     let after: String
     /// Whether the words came from a password field: copying a selection marks it concealed.
-    var concealsCopy = false
+    let concealsCopy: Bool
     @Binding var isExpanded: Bool
     @Environment(\.quillTheme) private var theme
 
@@ -84,7 +84,7 @@ struct BeforeCleanupView: View {
 struct BeforeCleanupWords: View {
     let before: String
     let after: String
-    var concealsCopy = false
+    let concealsCopy: Bool
     var legendSize: CGFloat = 12
     @Environment(\.quillTheme) private var theme
     @State private var diff = CleanupDiffMemo()

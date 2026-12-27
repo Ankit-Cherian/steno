@@ -76,6 +76,7 @@ private struct OwnWindowScenario {
         )
         let result = try await harness.coordinator.stopPressToTalk(sessionID: sessionID)
         let entry = try #require(await harness.historyStore.recent(limit: 1).first)
+        await service.finishPendingClipboardRestore()
         return (result, entry)
     }
 }
@@ -100,7 +101,6 @@ func ownWindowWithoutTextFocusCopiesOnly(order: [InsertionMethod]) async throws 
     #expect(scenario.pasteboard.concealedWrites.isEmpty)
     #expect(scenario.pasteboard.plainText == "Note for later")
     // The transcript stays on the clipboard; the earlier image is not put back.
-    try await Task.sleep(for: .milliseconds(200))
     #expect(scenario.pasteboard.restoreCount == 0)
     #expect(scenario.pasteboard.plainText == "Note for later")
     #expect(entry.insertionStatus == .copiedOnly)

@@ -563,7 +563,7 @@ private func makePipelineOutput(
         outcome: regressed == 0 ? .unchanged : .regressed,
         coordinatorObservations: evidenceTier == .releaseSignoff ? [
             .init(iteration: 1, latencyMS: 650, status: .success,
-                  insertResult: .init(status: .inserted, method: .direct, insertedText: cleaned), errorMessage: nil)
+                  insertResult: .init(status: .inserted, method: .direct, insertedText: cleaned, copyIsConcealed: nil), errorMessage: nil)
         ] : []
     )
     return PipelineOutput(

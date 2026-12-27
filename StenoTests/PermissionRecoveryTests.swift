@@ -25,6 +25,7 @@ private final class PermissionFixture {
     let hotkey = CountingHotkeyService()
     var permissions = PermissionStatusSnapshot(microphone: .granted, accessibility: .granted, inputMonitoring: .granted)
     private(set) var controller: DictationController!
+    private var permissionReads = 0
 
     init() {
         let directory = FileManager.default.temporaryDirectory
@@ -42,14 +43,18 @@ private final class PermissionFixture {
             legacyHistoryURL: directory.appendingPathComponent("legacy.json"),
             systemIntegrationsEnabled: false,
             applicationNotificationCenter: notifications,
-            permissionStatusReader: { [unowned self] in self.permissions }
+            permissionStatusReader: { [unowned self] in
+                self.permissionReads += 1
+                return self.permissions
+            }
         )
     }
 
     func becomeActive() async {
+        let reads = permissionReads
         notifications.post(name: NSApplication.didBecomeActiveNotification, object: nil)
-        // The observer hops to the main actor in a task.
-        for _ in 0..<20 { await Task.yield() }
+        // The observer hops to the main actor in a task, and reads and applies them there in one step.
+        #expect(await eventuallyOnMain { self.permissionReads > reads })
     }
 }
 
@@ -200,11 +205,7 @@ func modelDownloadFailureRoutesToSpeechModel() async throws {
 @Suite("Microphone message after the fix", .serialized)
 struct MicrophoneMessageTests {
     private func eventually(_ condition: @MainActor () async -> Bool) async -> Bool {
-        for _ in 0..<400 {
-            if await condition() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return await condition()
+        await eventuallyOnMain(condition)
     }
 
     @Test("Turning the microphone back on takes away the message that it is off")

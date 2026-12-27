@@ -228,6 +228,18 @@ func promptFragmentsKeepAppMetadataWithoutHotTerms() {
     )
 }
 
+@Test("A helper inside the app is started without library search paths", arguments: ["Helpers", "MacOS"])
+func bundledHelperGetsNoLibrarySearchPaths(folder: String) {
+    let env = WhisperRuntimeConfiguration.processEnvironment(
+        whisperCLIPath: "/Applications/Steno.app/Contents/\(folder)/whisper-cli",
+        modelPath: "/Applications/Steno.app/Contents/Resources/ggml-small.en.bin",
+        environment: ["HOME": "/Users/someone"],
+        fileExists: { _ in true }
+    )
+
+    #expect(env == ["HOME": "/Users/someone"])
+}
+
 @Test("processEnvironment adds local whisper library search paths")
 func processEnvironmentAddsLocalWhisperLibraryPaths() {
     let cliPath = "/tmp/whisper.cpp/build/bin/whisper-cli"

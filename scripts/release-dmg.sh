@@ -90,6 +90,8 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+source "$SCRIPT_DIR/ci/retained-helper-serves.sh"
+SWIFT_TEST=(xcrun swift test --package-path "$REPO_ROOT/StenoKit")
 DIST_DIR="${STENO_DIST_DIR:-$REPO_ROOT/build/distribution-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
 DIST_DIR="$(python3 "$SCRIPT_DIR/ci/release-guard.py" output "$DIST_DIR" --repo "$REPO_ROOT")"
 DERIVED_DATA="$DIST_DIR/DerivedData"
@@ -418,36 +420,6 @@ create_silence_wav() {
   dd if=/dev/zero bs=32000 count=1 >>"$output" 2>/dev/null
   [[ "$(wc -c <"$output" | tr -d ' ')" -eq 32044 ]] \
     || die "Unable to create the bundled-runtime silence fixture."
-}
-
-# Runs package tests that require the bundled retained helper to serve every
-# request itself. The engine falls back to the one-shot helper, which would
-# otherwise hide a broken one. Each test must also leave the expected receipt:
-# a filter that matches nothing and a test that returns early both succeed.
-# Usage: retained_helper_serves LOG RECEIPTS EXPECTED SETTING... -- TEST...
-retained_helper_serves() {
-  local log="$1" receipts="$2" expected="$3" name filter=""
-  shift 3
-  local settings=()
-  while [[ "$1" != -- ]]; do
-    settings+=("$1")
-    shift
-  done
-  shift
-  for name in "$@"; do
-    filter="${filter:+$filter|}$name"
-  done
-  mkdir "$receipts" || return 1
-  if ! env "${settings[@]}" STENO_TEST_REQUIRE_RETAINED_HELPER=1 "STENO_TEST_RETAINED_RECEIPTS=$receipts" \
-    xcrun swift test --package-path "$REPO_ROOT/StenoKit" --filter "$filter" >>"$log" 2>&1; then
-    return 1
-  fi
-  for name in "$@"; do
-    if [[ "$(cat "$receipts/$name" 2>/dev/null)" != "$expected" ]]; then
-      echo "Error: $name did not report '$expected'." | tee -a "$log" >&2
-      return 1
-    fi
-  done
 }
 
 smoke_test_bundled_runtime() {

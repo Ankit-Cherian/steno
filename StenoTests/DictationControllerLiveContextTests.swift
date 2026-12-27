@@ -235,6 +235,7 @@ func controllerFinalizesStopRequestedBeforeCapabilityPublication() async {
 
     await publicationGate.open()
     #expect(await waitForLiveContextCondition { await coordinator.completeCalls == 1 })
+    _ = await waitForLiveContextCondition { controller.status == DictationController.microphoneWasNotOn }
     #expect(capture.stopCalls == 1)
     #expect(capture.cancelCalls == 0)
     #expect(await coordinator.endCalls == 1)

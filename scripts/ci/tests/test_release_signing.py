@@ -58,7 +58,6 @@ class SigningSetupTests(unittest.TestCase):
                        APPLE_NOTARY_KEY_P8_BASE64=base64.b64encode(b'test-only').decode(),
                        APPLE_NOTARY_KEY_ID='synthetic', APPLE_NOTARY_ISSUER_ID='synthetic',
                        RELEASE_VERSION='1.0.0', RELEASE_SHA='a' * 40)
-            env.pop('STENO_RELEASE_SOURCE_ROOT', None)
             env.update(extra)
             result = subprocess.run(['/bin/bash', str(SCRIPT)], env=env, capture_output=True, text=True)
             calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
@@ -115,11 +114,6 @@ class SigningSetupTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assert_restored(calls)
         self.assertFalse(any(call[0] == 'bash' for call in calls))
-
-    def test_recovery_rejects_source_outside_workspace_before_keychain_access(self):
-        result, calls = self.exercise(STENO_RELEASE_SOURCE_ROOT=str(ROOT), GITHUB_WORKSPACE='/nonexistent/workspace')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(calls, [])
 
 
 if __name__ == '__main__':

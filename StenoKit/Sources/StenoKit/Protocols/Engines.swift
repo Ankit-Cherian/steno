@@ -156,16 +156,9 @@ public protocol ClipboardService: Sendable {
 
     /// Copies text that was meant for a password or other secure field. The
     /// user can still paste it, but the item is marked so clipboard managers
-    /// and clipboard history leave it out.
+    /// and clipboard history leave it out. There is no default: a clipboard that
+    /// can't mark it has to say so where it is written.
     func setConcealedString(_ text: String) async throws
-}
-
-extension ClipboardService {
-    /// Clipboards without a system clipboard history, such as in-memory ones,
-    /// have nothing to mark.
-    public func setConcealedString(_ text: String) async throws {
-        try await setString(text)
-    }
 }
 
 /// A strategy for inserting transcribed text into target applications.

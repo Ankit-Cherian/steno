@@ -56,7 +56,7 @@ struct WhatInsightsCountsTests {
             captureService: StubAudioCaptureService(queuedAudioURLs: [audio]),
             transcriptionEngine: StaticTranscriptionEngine { _, _ in
                 try await script.next()
-                return RawTranscript(text: text)
+                return dictatedTranscript(text)
             },
             cleanupEngine: RuleBasedCleanupEngine(),
             insertionService: InsertionService(transports: transports),

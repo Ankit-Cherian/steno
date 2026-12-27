@@ -50,7 +50,7 @@ struct TranscriptFlowTests {
     func counterMatchesView() async throws {
         for text in [Self.paragraph, "One.", String(repeating: "https://example.com/a/very/long/path/without/spaces/", count: 3)] {
             let metrics = TranscriptMetrics(flowing: 15, measure: 468)
-            let hosting = NSHostingView(rootView: TranscriptTextView(text: text, metrics: metrics).frame(width: 900, height: 600))
+            let hosting = NSHostingView(rootView: TranscriptTextView(text: text, metrics: metrics, concealsCopy: false).frame(width: 900, height: 600))
             hosting.frame = CGRect(x: 0, y: 0, width: 900, height: 600)
             hosting.layoutSubtreeIfNeeded()
             let view = try #require(Self.textView(in: hosting))
@@ -101,7 +101,8 @@ struct TranscriptMarginTests {
     @MainActor
     @Test("The onboarding sample is dictated into Steno itself, so its margin reads Steno")
     func onboardingSampleApp() {
-        #expect(SettingsPreviewData.firstDictation.appBundleID == Bundle.main.bundleIdentifier)
+        // The identifier people install. The app under test may have one of its own.
+        #expect(SettingsPreviewData.firstDictation.appBundleID == "io.stenoapp.steno")
         #expect(AppNames.name(for: SettingsPreviewData.firstDictation) == "Steno")
     }
 }
@@ -414,7 +415,7 @@ struct CleanupDiffTests {
         var segments: [CleanupDiff.Segment] = []
         var best = Duration.seconds(60)
         for _ in 0..<3 {
-            best = min(best, ContinuousClock().measure { segments = CleanupDiff.segments(before: before, after: after) })
+            best = min(best, processorTime { segments = CleanupDiff.segments(before: before, after: after) })
         }
         #expect(segments.filter { $0.kind != .added }.map(\.text).joined() == before)
         #expect(best < .milliseconds(250))

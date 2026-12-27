@@ -65,10 +65,10 @@ struct TodayMatchesInsightsTests {
         let today = TransitionHost(controller: controller) { GroveRenderHarness.window(.today, controller: controller) { GroveTodayView() } }
         defer { today.close() }
         let isTotal: (TransitionHost.Node) -> Bool = { $0.text.contains(" · ") && $0.text.contains("dictation") }
-        try #require(await today.settle(timeout: .seconds(10)) { today.nodes().contains(where: isTotal) }, "\(today.nodes().map(\.text))")
+        try #require(await today.settle { today.nodes().contains(where: isTotal) }, "\(today.nodes().map(\.text))")
         let insights = TransitionHost(controller: controller) { GroveRenderHarness.window(.insights, controller: controller) { GroveInsightsView() } }
         defer { insights.close() }
-        try #require(await insights.settle(timeout: .seconds(10)) { !InsightsTransitionTests.cells(insights).isEmpty })
+        try #require(await insights.settle { !InsightsTransitionTests.cells(insights).isEmpty })
         return (today.nodes().first(where: isTotal)?.text ?? "", InsightsTransitionTests.cells(insights).last?.accessibilityLabel() ?? "")
     }
 
@@ -122,31 +122,32 @@ struct TodayMatchesInsightsTests {
         let written = entry.wordCount
         let spoken = controller.usageAnalyticsSnapshot.totalSpokenWords, pace = controller.usageAnalyticsSnapshot.averageWordsPerMinute
         func insights() -> Int { controller.usageAnalyticsSnapshot.dailyUsage.last?.wordCount ?? -1 }
-        func both(_ step: String, _ words: Int) async {
-            #expect(await eventuallyOnMain { controller.recentEntries.first?.wordCount == words && insights() == words },
+        // The first step that differs ends the test: each one is waited for a long time.
+        func both(_ step: String, _ words: Int) async throws {
+            try #require(await eventuallyOnMain { controller.recentEntries.first?.wordCount == words && insights() == words },
                     "\(step): Today \(controller.recentEntries.first?.wordCount ?? -1), Insights \(insights()), not \(words)")
         }
-        await both("written", written)
+        try await both("written", written)
         try await controller.applyWordFix(entryID: entry.id, original: "nine", occurrence: 0, replacement: "half past nine", appliesToFuture: false)
-        await both("fixed", written + 2)
+        try await both("fixed", written + 2)
         try await controller.applyWordFix(entryID: entry.id, original: "leave", occurrence: 0, replacement: "all leave", appliesToFuture: false)
-        await both("fixed again", written + 3)
+        try await both("fixed again", written + 3)
         let drawn = try await pages(controller)
         #expect(drawn.today == "1 dictation · \(written + 3) words" && drawn.cell.contains(" \(written + 3) words, "), "\(drawn)")
         try await controller.undoLastWordFix(entryID: entry.id)
-        await both("undone", written + 2)
+        try await both("undone", written + 2)
         try await controller.undoLastWordFix(entryID: entry.id)
-        await both("undone again", written)
+        try await both("undone again", written)
 
         // Written with every filler taken out; the settings now keep "um" and "uh".
         controller.retryCleanup(for: try #require(controller.recentEntries.first))
-        await both("cleaned up again", written + 2)
+        try await both("cleaned up again", written + 2)
         try await controller.applyWordFix(entryID: entry.id, original: "nine", occurrence: 0, replacement: "half past nine", appliesToFuture: false)
-        await both("fixed after that", written + 4)
+        try await both("fixed after that", written + 4)
         controller.restoreOriginalCleanup(for: try #require(controller.recentEntries.first))
-        await both("restored", written)
+        try await both("restored", written)
         try await controller.applyWordFix(entryID: entry.id, original: "nine", occurrence: 0, replacement: "half past nine", appliesToFuture: false)
-        await both("fixed last", written + 2)
+        try await both("fixed last", written + 2)
 
         controller.deleteEntry(try #require(controller.recentEntries.first))
         #expect(await eventuallyOnMain { controller.recentEntries.isEmpty })
@@ -161,7 +162,7 @@ struct TodayMatchesInsightsTests {
         func today(_ controller: DictationController, _ expected: String) async -> Bool {
             let host = TransitionHost(controller: controller) { GroveRenderHarness.window(.today, controller: controller) { GroveTodayView() } }
             defer { host.close() }
-            let held = await host.settle(timeout: .seconds(10)) { host.nodes().contains { $0.text == expected } }
+            let held = await host.settle { host.nodes().contains { $0.text == expected } }
             if !held { Issue.record("no “\(expected)”: \(host.names().prefix(14))") }
             return host.nodes().contains { $0.text.hasPrefix("Showing your newest") }
         }

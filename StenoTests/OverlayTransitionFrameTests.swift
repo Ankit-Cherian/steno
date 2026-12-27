@@ -23,6 +23,9 @@ struct OverlayTransitionFrameTests {
     struct Step {
         let after: Duration
         var marks: [String] = []
+        /// Acts only once a picture has been taken of what the steps before this one left. The
+        /// window server can hand back nothing for a second or more on a busy Mac.
+        var seenFirst = false
         let label: String
         let action: @MainActor (WaveformOverlayPresenter) -> Void
     }
@@ -40,6 +43,10 @@ struct OverlayTransitionFrameTests {
     /// Waits until the presenter traces one of `marks`, then `after` more.
     static func wait(for marks: [String], then after: Duration = .zero) -> Step {
         Step(after: after, marks: marks, label: "wait") { _ in }
+    }
+    /// Waits, then until a picture has been taken after that.
+    static func waitUntilSeen(_ after: Duration) -> [Step] {
+        [wait(after), Step(after: .zero, seenFirst: true, label: "seen") { _ in }]
     }
     /// The trace a result writes when it starts to leave.
     static let leaving = ["fade begin"]
@@ -90,8 +97,8 @@ struct OverlayTransitionFrameTests {
     func resultLeavesOnce() async throws {
         let recording = try await record(live: true, name: "regression-a", to: Self.frameOutput, steps: [
             Self.listen(), Self.transcribe(.milliseconds(300)), Self.insert(.milliseconds(300)),
-            Self.wait(for: ["orderOut"], then: .milliseconds(300)),
-        ])
+            Self.wait(for: ["orderOut"]),
+        ] + Self.waitUntilSeen(.milliseconds(300)))
         let leaving = try #require(recording.time(of: "fade begin"), "the result left")
         let orderedOut = try #require(recording.time(of: "orderOut"), "the panel was ordered out")
         var previous = 1.0
@@ -101,8 +108,11 @@ struct OverlayTransitionFrameTests {
                     "opacity rose from \(previous) to \(opacity) at \(Int((frame.time - leaving) * 1000)) ms into leaving")
             previous = opacity
         }
-        // Captures run on their own thread; one already under way may finish just after the order-out.
-        let after = recording.visibleFrames.filter { $0.time > orderedOut + 0.02 }
+        // The window server can go on showing the faded panel for a moment after the order-out. Once
+        // it has gone, it stays gone.
+        let gone = recording.frames.filter { $0.time > orderedOut }.drop { $0.isOnscreen && $0.alpha > 0.01 }
+        #expect(!gone.isEmpty, "the panel was still on screen 300 ms after the order-out")
+        let after = gone.filter { $0.isOnscreen && $0.alpha > 0.01 }
         #expect(after.isEmpty, "\(after.count) frames drawn after the order-out, up to \(Int(((after.last?.time ?? orderedOut) - orderedOut) * 1000)) ms, alpha up to \(after.map(\.alpha).max() ?? 0)")
     }
 
@@ -130,15 +140,14 @@ struct OverlayTransitionFrameTests {
         final class Box { var rect: CGRect? }
         let label = Box()
         let recording = try await record(live: false, name: "regression-\(restart.testDescription)-b", to: Self.frameOutput, steps: [
-            // Long enough for the capture thread, which can stall for a few hundred milliseconds on a
-            // window that has just come on screen when the machine is busy.
-            Self.listen(), Self.transcribe(.milliseconds(1_000)), Self.insert(.milliseconds(300)),
+            Self.listen(),
+        ] + Self.waitUntilSeen(.milliseconds(1_000)) + [
+            Self.transcribe(.zero), Self.insert(.milliseconds(300)),
             Step(after: .milliseconds(200), label: "measure the result's words") { label.rect = $0.hostedEvidenceLayout().frames[.title] },
             restart.whileLeaving
                 ? Step(after: .zero, marks: Self.leaving, label: "call show(listening)") { $0.show(state: .listening(handsFree: false, elapsedSeconds: 0)) }
                 : Self.listen(.milliseconds(restart.milliseconds - 200)),
-            Self.wait(.milliseconds(1_200)),
-        ])
+        ] + Self.waitUntilSeen(.milliseconds(1_200)))
         let words = try #require(label.rect, "the result showed words")
         let restarted = try #require(recording.marks.last { $0.label == "call show(listening)" }?.time)
         let presented = recording.marks.filter { $0.time >= restarted && $0.label.hasPrefix("present") }
@@ -154,7 +163,13 @@ struct OverlayTransitionFrameTests {
         let settled = recording.visibleFrames.filter { $0.time > started && $0.time < stopped }
         try #require(!settled.isEmpty, "\(restart): the first listening island showed")
         let fresh = settled.map { $0.brightness(in: words) }.max() ?? 0
-        let frames = recording.visibleFrames.filter { $0.time > shown + 0.02 }
+        // The window server can go on showing the card, at its full size, for a moment after that. The
+        // card is the widest picture of the result: the last one before the restart is stamped when
+        // it was begun, and can already show the new island.
+        let inserted = try #require(recording.time(of: "call show(inserted)"))
+        let card = recording.visibleFrames.filter { $0.time > inserted && $0.time < restarted }
+            .compactMap { $0.opaqueBox() }.max { $0.width < $1.width }
+        let frames = Array(recording.visibleFrames.filter { $0.time > shown + 0.02 }.drop { card != nil && $0.opaqueBox() == card })
         // It shows, and stays: a show during the result's fade must not be faded with it.
         #expect(frames.last.map { $0.opacity > 0.9 } == true,
                 "\(restart): the listening island showed (last opacity \(frames.last?.opacity ?? 0))")
@@ -180,7 +195,10 @@ struct OverlayTransitionFrameTests {
           arguments: collapses)
     func liveWordsCollapse(collapse: Collapse) async throws {
         // Again when the Mac was too busy to take pictures of the short fold.
-        for _ in 1...4 where try await collapseWasSeen(collapse, isLast: false) { return }
+        let deadline = ContinuousClock.now + hangGuardCeiling
+        while ContinuousClock.now < deadline {
+            if try await collapseWasSeen(collapse, isLast: false) { return }
+        }
         _ = try await collapseWasSeen(collapse, isLast: true)
     }
 
@@ -194,13 +212,20 @@ struct OverlayTransitionFrameTests {
         }
         let recording = try await record(
             live: true, name: "regression-\(collapse.testDescription)-collapse", to: Self.frameOutput,
-            steps: [Self.listen(), speak, Self.transcribe(.milliseconds(900)), Self.wait(.milliseconds(900))]
+            steps: [Self.listen(), speak] + Self.waitUntilSeen(.milliseconds(900))
+                + [Self.transcribe(.zero)] + Self.waitUntilSeen(.milliseconds(900))
         ) { presenter in
             presenter.setHostedAccessibilityPreferences(.init(
                 reduceMotion: collapse.reduceMotion, reduceTransparency: false, increaseContrast: false, preferredBodyPointSize: 13
             ))
         }
         let released = try #require(recording.time(of: "call show(transcribing)"))
+        let isPictured = recording.visibleFrames.contains { $0.time < released && $0.time > released - 0.3 }
+            && recording.visibleFrames.contains { $0.time > released + 0.4 }
+        if !isPictured, !isLast {
+            print("\(collapse): no picture of the panel or the row, again")
+            return false
+        }
         // A capture is stamped when it starts and may show what was drawn a moment later, so the
         // panel is the tallest picture of the moments before the release, not the last.
         let before = try #require(
@@ -242,6 +267,7 @@ struct OverlayTransitionFrameTests {
 
     /// A presenter with a real window on the main display, with motion on.
     static func makePresenter(live: Bool) -> WaveformOverlayPresenter {
+        RealPointer.ignore()
         let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
         presenter.updateAppearance(NSAppearance(named: .darkAqua))
         presenter.setHostedAccessibilityPreferences(.init(
@@ -257,9 +283,6 @@ struct OverlayTransitionFrameTests {
         return presenter
     }
 
-    /// Someone using this Mac can have the pointer where the overlay appears, and it then shows its button.
-    static func ignorePointer(windowNumber: Int) { NSApp.window(withWindowNumber: windowNumber)?.ignoresMouseEvents = true }
-
     /// Runs `steps` on a fresh presenter while recording its window, writes the contact sheet
     /// `name`.png under `directory` when given, and returns the recording.
     @discardableResult
@@ -272,9 +295,8 @@ struct OverlayTransitionFrameTests {
         }
         let presenter = Self.makePresenter(live: live)
         configure?(presenter)
-        let windowNumber = try #require(presenter.hostedEvidenceWindowNumber())
-        Self.ignorePointer(windowNumber: windowNumber)
-        let recorder = WindowFrameRecorder(windowID: CGWindowID(windowNumber))
+        let window = try #require(presenter.hostedEvidenceWindowNumber().flatMap { NSApp.window(withWindowNumber: $0) })
+        let recorder = WindowFrameRecorder(window: window)
         presenter.setHostedTraceHandler { recorder.mark($0) }
         recorder.start()
         for step in steps {
@@ -282,6 +304,10 @@ struct OverlayTransitionFrameTests {
                 try #require(await eventuallyOnMain { recorder.hasMark(containing: step.marks) }, "no \(step.marks) traced")
             }
             if step.after > .zero { try await Task.sleep(for: step.after) }
+            if step.seenFirst {
+                let settled = CACurrentMediaTime()
+                try #require(await eventuallyOnMain { recorder.pictures(after: settled) > 0 }, "no picture was taken before \(step.label)")
+            }
             recorder.mark(step.label)
             step.action(presenter)
         }

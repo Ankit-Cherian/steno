@@ -32,10 +32,11 @@ struct RecoveryStripDismissalTransitionTests {
             for round in 0..<3 {
                 await coordinator.failNextTranscription(message + ".")
                 try await host.press("Dictate")
+                #expect(await host.settle { session.controller.isRecording })
                 try await host.press("Stop and copy")
-                #expect(await host.settle(timeout: .seconds(8)) { says(host, message) }, "round \(round): no strip: \(host.names().prefix(12))")
+                #expect(await host.settle { says(host, message) }, "round \(round): no strip: \(host.names().prefix(12))")
                 // The strip stays until it is dismissed.
-                #expect(await host.settle(timeout: .seconds(6)) { isOnToday(host) }, "round \(round): Today did not go back to its stage")
+                #expect(await host.settle { isOnToday(host) }, "round \(round): Today did not go back to its stage")
                 #expect(says(host, message), "round \(round): the strip went by itself")
                 try await host.press("Dismiss")
                 #expect(await host.settle { !says(host, message) }, "round \(round): Dismiss left the strip")

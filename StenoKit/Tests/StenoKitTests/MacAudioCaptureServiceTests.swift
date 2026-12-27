@@ -436,22 +436,19 @@ private final class SlowMicrophone: Sendable {
 
     func waitForAnswer() {
         state.withLock { $0.asked = true }
+        // The answer comes from the main thread, so waiting for it there would only take the whole limit.
+        if Thread.isMainThread {
+            Issue.record("the microphone was turned on by the main thread")
+            return
+        }
         // Reached only by a start that holds the main thread, which then can't answer. Other tests
         // can keep the main thread busy for seconds, so a short limit would blame the start for them.
-        let inTime = answer.wait(timeout: .now() + 60) == .success
+        let limit = DispatchTime.now() + .seconds(Int(eventualityCeiling.components.seconds))
+        let inTime = answer.wait(timeout: limit) == .success
         state.withLock { $0.answeredInTime = inTime }
     }
 
     func turnOn() { answer.signal() }
-}
-
-@MainActor
-private func microphoneEventually(_ condition: () async -> Bool) async -> Bool {
-    for _ in 0..<1_500 {
-        if await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(2))
-    }
-    return false
 }
 
 @MainActor
@@ -467,7 +464,7 @@ struct SlowMicrophoneTests {
         fixture.service.preferredInputDeviceID = chosen
         let sessionID = SessionID()
         let begin = Task { try await fixture.service.beginCapture(sessionID: sessionID) }
-        try #require(await microphoneEventually { microphone.wasAsked })
+        try #require(await eventuallyOnMain { microphone.wasAsked })
         // This runs on the main thread, while the start is still blocked.
         #expect(await fixture.service.canonicalCaptureURL(sessionID: sessionID) == nil)
         microphone.turnOn()
@@ -486,7 +483,7 @@ struct SlowMicrophoneTests {
         fixture.connectedDevices = ["usb": 7]
         fixture.service.preferredInputDeviceID = "usb"
         let begin = Task { try await fixture.service.beginCapture(sessionID: SessionID()) }
-        try #require(await microphoneEventually { microphone.wasAsked })
+        try #require(await eventuallyOnMain { microphone.wasAsked })
         if byQuitting { fixture.service.stopWaitingForMicrophone() } else { fixture.limitIsOver.withLock { $0 = true } }
         await #expect(throws: MacAudioCaptureError.microphoneNotResponding) { try await begin.value }
         await #expect(throws: MacAudioCaptureError.microphoneNotResponding) {
@@ -499,10 +496,20 @@ struct SlowMicrophoneTests {
         fixture.macOS = nil
         fixture.limitIsOver.withLock { $0 = false }
         let sessionID = SessionID()
-        #expect(await microphoneEventually { (try? await fixture.service.beginCapture(sessionID: sessionID)) != nil })
+        #expect(await eventuallyOnMain { (try? await fixture.service.beginCapture(sessionID: sessionID)) != nil })
         #expect(!stuck.isRecording, "the late microphone stayed on")
         #expect(!FileManager.default.fileExists(atPath: stuck.url.path))
         await fixture.service.cancelCapture(sessionID: sessionID)
+    }
+
+    @Test("A recording that can't get ready is a failed start, and the microphone is never turned on")
+    func cannotGetReady() async throws {
+        let fixture = CaptureServiceFixture(deviceName: nil)
+        fixture.failsToPrepare = true
+        await #expect(throws: MacAudioCaptureError.failedToPrepareRecorder) {
+            try await fixture.service.beginCapture(sessionID: SessionID())
+        }
+        #expect(fixture.recorders.map(\.isRecording) == [false])
     }
 
     @Test("A microphone that stops while it is turning on is a failed start; a chosen one falls back to the system input")
@@ -521,7 +528,7 @@ struct SlowMicrophoneTests {
         fixture.service.preferredInputDeviceID = "usb"
         let sessionID = SessionID()
         let begin = Task { try await fixture.service.beginCapture(sessionID: sessionID) }
-        try #require(await microphoneEventually { microphone.wasAsked })
+        try #require(await eventuallyOnMain { microphone.wasAsked })
         fixture.macOS = nil
         microphone.turnOn()
         try await begin.value
@@ -549,6 +556,7 @@ private final class CaptureServiceFixture {
     /// Held by the next recorders, for a microphone macOS is slow to turn on.
     var macOS: SlowMicrophone?
     var stopsWhileTurningOn = false
+    var failsToPrepare = false
     /// True once the 10 seconds a start may take are over.
     let limitIsOver = OSAllocatedUnfairLock(initialState: false)
     let meter = InputLevelMeter(schedulesTimer: false)
@@ -566,6 +574,7 @@ private final class CaptureServiceFixture {
                 recorder.onRecord = self.onRecord
                 recorder.macOS = self.macOS
                 recorder.stopsWhileTurningOn = self.stopsWhileTurningOn
+                recorder.failsToPrepare = self.failsToPrepare
                 self.recorders.append(recorder)
                 self.recorderDevices.append(deviceID)
                 return recorder
@@ -601,13 +610,14 @@ private final class FakeCaptureRecorder: CaptureRecorder {
     /// Holds the microphone back until the test lets it turn on.
     var macOS: SlowMicrophone?
     var stopsWhileTurningOn = false
+    var failsToPrepare = false
 
     init(url: URL) {
         self.url = url
     }
 
     func prepareToRecord() -> Bool {
-        FileManager.default.createFile(atPath: url.path, contents: Self.wav(pcmByteCount: 0, declaredDataBytes: 0))
+        !failsToPrepare && FileManager.default.createFile(atPath: url.path, contents: Self.wav(pcmByteCount: 0, declaredDataBytes: 0))
     }
 
     func startOperation() -> @Sendable () -> Bool {

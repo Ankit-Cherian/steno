@@ -235,7 +235,8 @@ struct OverlaySizeTests {
         listen(presenter)
         say(400, on: presenter)
         let start = pool(presenter), stop = part(.stop, presenter), cross = part(.discard, presenter), time = part(.time, presenter)
-        let button = onScreen(try #require(presenter.hostedEvidenceLayout().fold), presenter)
+        let fold: CGRect = try #require(presenter.hostedEvidenceLayout().fold)
+        let button = onScreen(fold, presenter)
         for piece in [start, stop, cross, time] { #expect(!button.intersects(piece)) }
         presenter.view.fold.pressAction?()
         #expect(presenter.mover.size == OverlaySize(width: 0.5, isMini: true))

@@ -31,8 +31,6 @@ final class MenuBarController: NSObject {
     }
 
     func setup(controller: DictationController) {
-        self.controller = controller
-
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = iconImage(for: .idle, frame: MenuBarIcon.staticRecordingFrame)
         item.button?.setAccessibilityLabel(MenuBarIconState.idle.accessibilityDescription)
@@ -40,7 +38,15 @@ final class MenuBarController: NSObject {
         item.button?.action = #selector(statusItemClicked(_:))
         item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
         statusItem = item
+        follow(controller)
+        refreshIcon()
+    }
 
+    /// Everything that keeps the icon and an open panel current. The one way to connect a controller,
+    /// so that a test without a status item follows the same changes as the app.
+    func follow(_ controller: DictationController) {
+        if let levelToken { self.controller?.inputLevels.remove(levelToken) }
+        self.controller = controller
         // Recording state isn't published on its own; these change with it, so re-read on each.
         controller.$isRecording.sink { [weak self] _ in self?.scheduleIconRefresh() }.store(in: &observers)
         controller.$status.sink { [weak self] _ in self?.scheduleIconRefresh() }.store(in: &observers)
@@ -51,20 +57,17 @@ final class MenuBarController: NSObject {
         controller.$recentEntries.sink { [weak self] _ in self?.scheduleIconRefresh() }.store(in: &observers)
         observeMicrophones(of: controller)
         observeInputLevel(of: controller)
-        refreshIcon()
     }
 
     /// Keeps an open panel's Microphone row and its list of inputs current.
-    func observeMicrophones(of controller: DictationController) {
+    private func observeMicrophones(of controller: DictationController) {
         controller.microphone.$devices.dropFirst().sink { [weak self] _ in self?.scheduleIconRefresh() }.store(in: &observers)
         controller.$preferences.map(\.inputDeviceID).removeDuplicates().dropFirst()
             .sink { [weak self] _ in self?.scheduleIconRefresh() }.store(in: &observers)
     }
 
     /// Draws the recording's level on the icon: the same stream the overlay and Today get.
-    func observeInputLevel(of controller: DictationController) {
-        if let levelToken { self.controller?.inputLevels.remove(levelToken) }
-        self.controller = controller
+    private func observeInputLevel(of controller: DictationController) {
         levelToken = controller.inputLevels.add { [weak self] level in
             self?.updateInputLevel(level)
         }

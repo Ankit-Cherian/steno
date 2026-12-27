@@ -149,7 +149,7 @@ func failedSettingsSaveKeepsDraftUnsaved() async throws {
         try? FileManager.default.removeItem(at: directory)
     }
     let store = AppPreferencesStore(storageURL: storageURL)
-    await store.save(.default)
+    try await store.save(.default).get()
     let savedBytes = try Data(contentsOf: storageURL)
 
     let controller = makeTestDictationController(
@@ -227,7 +227,8 @@ func storageNoticeRenders() async throws {
         ("unsaved-transcript", StorageRecoveryNotice(
             message: "This transcript was inserted but couldn't be saved to History.",
             fileURL: nil,
-            recoverableText: "Meeting notes are ready"
+            recoverableText: "Meeting notes are ready",
+            recoverableTextIsConcealed: nil
         )),
     ]
     for appearance in [ColorScheme.light, .dark] {

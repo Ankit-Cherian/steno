@@ -83,7 +83,7 @@ struct OnboardingCoverageTransitionTests {
             #expect(host.node { $0.text.contains("Click the box") } == nil)
 
             session.controller.toggleHandsFree()
-            #expect(await host.settle { says(host, "Listening") }, "not listening: \(host.names())")
+            #expect(await host.settle { session.controller.isRecording && says(host, "Listening") }, "not listening: \(host.names())")
             session.controller.stopRecording()
             #expect(await host.settle { says(host, "Transcribing") }, "not transcribing: \(host.names())")
             await coordinator.release()
@@ -104,7 +104,7 @@ struct OnboardingCoverageTransitionTests {
             defer { host.close() }
             try #require(await host.settle { says(host, "Your words appear here") })
             session.controller.toggleHandsFree()
-            try #require(await host.settle { says(host, "Listening") }, "While recording: \(host.names())")
+            try #require(await host.settle { session.controller.isRecording && says(host, "Listening") }, "While recording: \(host.names())")
             session.controller.stopRecording()
             #expect(await host.settle { says(host, "No speech detected.") }, "\(host.names())")
         }

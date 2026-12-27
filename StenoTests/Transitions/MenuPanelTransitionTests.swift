@@ -11,14 +11,15 @@ struct MenuPanelTransitionTests {
     private static let devices = [InputDeviceOption(id: "built-in", name: "MacBook Pro Microphone", isDefault: true),
                                   InputDeviceOption(id: "usb", name: "USB Microphone", isDefault: false)]
 
-    private func makePresenter() -> GroveMenuPresenter {
-        GroveMenuPresenter(installsMonitors: false, reducesTransparency: { false },
-                           present: { panel in
-                               panel.alphaValue = 0
-                               panel.ignoresMouseEvents = true
-                               panel.orderFrontRegardless()
-                           },
-                           dismiss: { $0.orderOut(nil) })
+    func makePresenter() -> GroveMenuPresenter {
+        RealPointer.ignore()
+        return GroveMenuPresenter(installsMonitors: false, reducesTransparency: { false },
+                                  present: { panel in
+                                      panel.alphaValue = 0
+                                      panel.ignoresMouseEvents = true
+                                      panel.orderFrontRegardless()
+                                  },
+                                  dismiss: { $0.orderOut(nil) })
     }
 
     private func snapshot(_ lifecycle: RecordingLifecycleState = .idle, entries: [TranscriptEntry] = [],
@@ -29,7 +30,7 @@ struct MenuPanelTransitionTests {
                                canPasteLast: !entries.isEmpty, devices: Self.devices, selectedDeviceID: device)
     }
 
-    private func show(_ presenter: GroveMenuPresenter, _ snapshot: MenuBarSnapshot) {
+    func show(_ presenter: GroveMenuPresenter, _ snapshot: MenuBarSnapshot) {
         presenter.show(snapshot: snapshot, targetAppName: "Mail", color: .forest, appearance: NSAppearance(named: .darkAqua),
                        statusItemFrame: CGRect(x: -19_000, y: -19_100, width: 28, height: 24),
                        screenFrame: CGRect(x: -20_000, y: -20_000, width: 1440, height: 900),

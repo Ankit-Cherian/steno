@@ -307,7 +307,7 @@ func editorLookupRunsAfterCaptureStarts() async throws {
     let accessibility = FakeAccessibilityClient()
     let coordinator = SessionCoordinator(
         captureService: RecordingCaptureService(events: events, audioURL: audioURL),
-        transcriptionEngine: StaticTranscriptionEngine { _, _ in RawTranscript(text: "hello") },
+        transcriptionEngine: StaticTranscriptionEngine { _, _ in dictatedTranscript("hello") },
         cleanupEngine: RuleBasedCleanupEngine(),
         insertionService: InsertionService(transports: [
             ClosureInsertionTransport(method: .direct) { _, _ in events.append("inserted") }

@@ -28,6 +28,7 @@ struct OverlayClickThroughTests {
 
     @Test("A click in the island's transparent margin reaches the window below; the capsule and its Undo keep theirs")
     func marginPassesClicksThrough() async throws {
+        RealPointer.ignore()
         let screen = try #require(NSScreen.main)
         let presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
         presenter.setHostedAccessibilityPreferences(.init(

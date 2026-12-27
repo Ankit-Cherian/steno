@@ -48,8 +48,8 @@ func pasteRestoresPreviousClipboard() async {
 func secondPasteInsideRestoreDelayRestoresUsersClipboard() async throws {
     let pasteboard = FakePasteboard(items: [copiedImageItem])
     let keys = FakeKeyPoster()
-    // Long enough that a loaded machine still finishes both pastes before the first restore.
-    let service = makeTerminalService(pasteboard: pasteboard, keys: keys, restoreDelay: .seconds(6))
+    let service = makeTerminalService(pasteboard: pasteboard, keys: keys)
+    pasteboard.holdRestores()
 
     _ = await service.insert(text: "one", target: terminalContext)
     _ = await service.insert(text: "two", target: terminalContext)
@@ -59,9 +59,9 @@ func secondPasteInsideRestoreDelayRestoresUsersClipboard() async throws {
     #expect(pasteboard.transientWrites == ["one", "two"])
     try #require(pasteboard.restoreAttemptCount == 0, "a restore ran before the second paste finished")
 
-    #expect(await eventually { pasteboard.restoreCount == 1 })
     // The first pending restore must neither leave the dictation behind nor restore twice.
-    try await Task.sleep(for: .milliseconds(200))
+    pasteboard.releaseRestores()
+    #expect(await eventually { pasteboard.restoreAttemptCount == 2 })
     #expect(pasteboard.restoreCount == 1)
     #expect(pasteboard.items == [copiedImageItem])
 }
@@ -70,17 +70,22 @@ func secondPasteInsideRestoreDelayRestoresUsersClipboard() async throws {
 func privateItemBetweenQuickPastesIsNotRestored() async throws {
     let pasteboard = FakePasteboard(items: [copiedImageItem])
     let keys = FakeKeyPoster()
-    let service = makeTerminalService(pasteboard: pasteboard, keys: keys, restoreDelay: .milliseconds(600))
+    let service = makeTerminalService(pasteboard: pasteboard, keys: keys)
     let secret = FakePasteboard.Item(representations: [
         "public.utf8-plain-text": Data("hunter2".utf8),
         "org.nspasteboard.ConcealedType": Data()
     ])
 
+    pasteboard.holdRestores()
+
     _ = await service.insert(text: "one", target: terminalContext)
     pasteboard.userCopies(secret)
     _ = await service.insert(text: "two", target: terminalContext)
 
-    try await Task.sleep(for: .milliseconds(1_500))
+    // Only the first paste has a restore to try.
+    pasteboard.releaseRestores()
+    #expect(await eventually { pasteboard.restoreAttemptCount == 1 })
+    await service.finishPendingClipboardRestore()
     #expect(pasteboard.restoreCount == 0)
     #expect(pasteboard.plainText == "two")
 }
@@ -100,7 +105,7 @@ func copyOnlyFallbackKeepsDictationOnClipboard() async throws {
 
     #expect(result.status == .copiedOnly)
     #expect(keys.events.isEmpty)
-    try await Task.sleep(for: .milliseconds(200))
+    await service.finishPendingClipboardRestore()
     #expect(pasteboard.restoreCount == 0)
     #expect(pasteboard.plainText == "git status")
 }
@@ -124,10 +129,14 @@ func copyDuringSnapshotWins() async {
 func ownRestoreDuringSnapshotStillPastes() async {
     let pasteboard = FakePasteboard(items: [copiedImageItem])
     let keys = FakeKeyPoster()
-    let service = makeTerminalService(pasteboard: pasteboard, keys: keys, restoreDelay: .milliseconds(200))
+    let service = makeTerminalService(pasteboard: pasteboard, keys: keys)
+    pasteboard.holdRestores()
 
     _ = await service.insert(text: "one", target: terminalContext)
-    pasteboard.duringNextSnapshot { _ = await eventually { pasteboard.restoreCount == 1 } }
+    pasteboard.duringNextSnapshot {
+        pasteboard.releaseRestores()
+        _ = await eventually { pasteboard.restoreCount == 1 }
+    }
     let second = await service.insert(text: "two", target: terminalContext)
 
     #expect(second.delivery == .pasteSent)
@@ -141,8 +150,8 @@ func ownRestoreDuringSnapshotStillPastes() async {
 func copyOverOwnWriteDuringSnapshotSurvives(isPrivate: Bool) async throws {
     let pasteboard = FakePasteboard(items: [copiedImageItem])
     let keys = FakeKeyPoster()
-    // Long enough that a loaded machine still reads the clipboard again before the first restore.
-    let service = makeTerminalService(pasteboard: pasteboard, keys: keys, restoreDelay: .seconds(6))
+    let service = makeTerminalService(pasteboard: pasteboard, keys: keys)
+    pasteboard.holdRestores()
     var copy = FakePasteboard.Item(representations: ["public.utf8-plain-text": Data("new copy".utf8)])
     if isPrivate { copy.representations["org.nspasteboard.ConcealedType"] = Data() }
 
@@ -152,6 +161,7 @@ func copyOverOwnWriteDuringSnapshotSurvives(isPrivate: Bool) async throws {
 
     // A private item can't be put back, so Steno leaves it alone. An ordinary copy returns after the paste.
     #expect(second.delivery == (isPrivate ? .notPasted : .pasteSent))
+    pasteboard.releaseRestores()
     #expect(await eventually { pasteboard.restoreAttemptCount == (isPrivate ? 1 : 2) })
     #expect(pasteboard.items == [copy])
 }
@@ -169,7 +179,7 @@ func pasteSkippedWhenClipboardChangedBeforeKeystroke() async throws {
     #expect(keys.events.isEmpty)
     #expect(result.status == .copiedOnly)
     #expect(result.errorMessage?.localizedCaseInsensitiveContains("clipboard changed") == true)
-    try await Task.sleep(for: .milliseconds(200))
+    await service.finishPendingClipboardRestore()
     #expect(pasteboard.restoreCount == 0)
     #expect(pasteboard.items == [other])
 }
@@ -214,7 +224,7 @@ func pasteDoesNotRestorePrivateClipboardContent(marker: String) async throws {
 
     #expect(keys.commandShortcuts.count == 1)
     #expect(result.pasteAttempted == true)
-    try await Task.sleep(for: .milliseconds(200))
+    await service.finishPendingClipboardRestore()
     #expect(pasteboard.restoreCount == 0)
     #expect(pasteboard.plainText == "git status")
     #expect(!pasteboard.items.contains(password))
@@ -266,7 +276,7 @@ func remoteDesktopPasteKeepsTranscriptOnClipboard() async throws {
     #expect(result.errorMessage == nil)
     #expect(keys.commandShortcuts.count == 1)
     // The client may fetch the clipboard long after the keystroke.
-    try await Task.sleep(for: .milliseconds(300))
+    await service.finishPendingClipboardRestore()
     #expect(pasteboard.restoreCount == 0)
     #expect(pasteboard.plainText == "remote text")
 }

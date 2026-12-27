@@ -1,4 +1,5 @@
 import AppKit
+import os
 import Testing
 @testable import Steno
 @testable import StenoKit
@@ -23,15 +24,36 @@ struct OverlayWindowTests {
         try await Task.sleep(for: .milliseconds(450))
     }
 
+    @Test("The elapsed time moves on without anything fading", arguments: [false, true])
+    func timeTicksInPlace(reduceMotion: Bool) async throws {
+        let presenter = presenter(reduceMotion: reduceMotion)
+        defer { presenter.hide() }
+        presenter.show(state: .listening(handsFree: true, elapsedSeconds: 5))
+        func fading() -> [String] {
+            func layers(_ layer: CALayer) -> [CALayer] { [layer] + (layer.sublayers ?? []).flatMap(layers) }
+            let all = presenter.view.layer.map(layers) ?? []
+            return all.flatMap { $0.animationKeys() ?? [] }.filter { ["transition", "fade", "opacity"].contains($0) }
+        }
+        func shown() -> String? { presenter.hostedEvidenceContent()?.time }
+        #expect(await eventuallyOnMain { shown() != nil && fading().isEmpty }, "still arriving: \(fading())")
+        for _ in 0..<2 {
+            let before = shown()
+            #expect(await eventuallyOnMain { shown() != before })
+            #expect(fading().isEmpty, "\(before ?? "") to \(shown() ?? "")")
+        }
+    }
+
     @Test("The drop falls from the overlay to the text cursor, speeding up, and then its window is gone")
     func falls() async throws {
         let screen = try #require(NSScreen.main)
         let presenter = presenter()
         defer { presenter.hide() }
         let caret = CGRect(x: screen.frame.midX - 260, y: screen.frame.midY, width: 1, height: 18)
-        // The first pictures of a window that has just appeared can take longer than the fall.
+        // The first pictures of a window that has just appeared can take longer than the fall, and
+        // every picture can on a busy Mac.
         var fallen: [CGPoint] = [], start = CGPoint.zero
-        for _ in 0..<10 where fallen.count < 4 {
+        let deadline = ContinuousClock.now + hangGuardCeiling
+        while fallen.count < 4, ContinuousClock.now < deadline {
             try await gather(presenter)
             presenter.show(state: inserted, insertedWords: nil, caret: caret)
             #expect(presenter.drop.isFalling)
@@ -42,8 +64,13 @@ struct OverlayWindowTests {
             #expect(abs(lands.x - caret.midX) < 1 && abs(lands.y - caret.midY) < 1, "lands at \(lands), cursor at \(caret)")
             let way = try #require((drop.animation(forKey: "position") as? CAKeyframeAnimation)?.values as? [CGPoint])
             #expect(way.last == drop.position)
+            // Only the drop is judged. The ring that marks the landing is timed from before the window
+            // is drawn, so on a busy Mac it can show first, and the pictures would then hold both.
+            let ring = try #require(panel.contentView?.layer?.sublayers?.last)
+            try #require(ring !== drop)
+            ring.isHidden = true
             start = panel.convertPoint(toScreen: try #require(way.first))
-            let recorder = WindowFrameRecorder(windowID: CGWindowID(panel.windowNumber), interval: 1.0 / 120)
+            let recorder = WindowFrameRecorder(window: panel, interval: 1.0 / 120)
             recorder.start()
             #expect(await eventuallyOnMain { !presenter.drop.isFalling })
             #expect(!panel.isVisible)
@@ -102,20 +129,49 @@ struct OverlayWindowTests {
 
     // MARK: Looking for where the words landed
 
+    /// An app that says where its cursor is only once the test lets it.
+    private final class HeldApp: Sendable {
+        private let gate = DispatchSemaphore(value: 0)
+        private let state = OSAllocatedUnfairLock(initialState: (isAsked: false, hasAnswered: false))
+        var isAsked: Bool { state.withLock { $0.isAsked } }
+        var hasAnswered: Bool { state.withLock { $0.hasAnswered } }
+
+        func answer() { gate.signal() }
+
+        func reading(_ caret: CGRect) -> CaretReading {
+            state.withLock { $0.isAsked = true }
+            _ = gate.wait(timeout: .now() + .seconds(Int(hangGuardCeiling.components.seconds)))
+            state.withLock { $0.hasAnswered = true }
+            return .arrived(caret)
+        }
+    }
+
+    /// Shows a result while an app is being asked where its cursor is: again when the overlay gave up
+    /// before a busy Mac got to ask.
+    private func showResult(_ presenter: WaveformOverlayPresenter, at caret: CGRect) async throws -> HeldApp {
+        let deadline = ContinuousClock.now + hangGuardCeiling
+        while true {
+            try await gather(presenter)
+            let app = HeldApp()
+            presenter.show(state: inserted, insertedWords: nil, landing: landing { app.reading(caret) })
+            _ = await eventuallyOnMain { app.isAsked || presenter.state == inserted }
+            if app.isAsked || ContinuousClock.now > deadline { return app }
+        }
+    }
+
     private func landing(_ reading: @escaping @Sendable () -> CaretReading) -> InsertionLanding { InsertionLanding(read: reading) }
 
     @Test("An app that never answers doesn't hold up the result, and nothing falls")
     func appHangs() async throws {
         let presenter = presenter()
         defer { presenter.hide() }
-        try await gather(presenter)
-        let caret = CGRect(x: 500, y: 500, width: 0, height: 17)
-        let asked = ContinuousClock.now
-        presenter.show(state: inserted, insertedWords: nil, landing: landing { Thread.sleep(forTimeInterval: 20); return .arrived(caret) })
+        let app = try await showResult(presenter, at: CGRect(x: 500, y: 500, width: 0, height: 17))
         #expect(await eventuallyOnMain { presenter.state == inserted })
-        try #require(ContinuousClock.now - asked < .seconds(18), "before the app answers")
+        try #require(!app.hasAnswered, "before the app answers")
         #expect(!presenter.drop.isFalling)
-        try await Task.sleep(until: asked + .milliseconds(20_300))
+        app.answer()
+        #expect(await eventuallyOnMain { app.hasAnswered })
+        try await Task.sleep(for: .milliseconds(300))
         #expect(!presenter.drop.isFalling, "a late answer changes nothing")
     }
 
@@ -134,11 +190,11 @@ struct OverlayWindowTests {
         let screen = try #require(NSScreen.main)
         let presenter = presenter()
         defer { presenter.hide() }
-        try await gather(presenter)
-        let caret = CGRect(x: screen.frame.midX, y: screen.frame.midY, width: 0, height: 17)
-        presenter.show(state: inserted, insertedWords: nil, landing: landing { Thread.sleep(forTimeInterval: 0.05); return .arrived(caret) })
+        let app = try await showResult(presenter, at: CGRect(x: screen.frame.midX, y: screen.frame.midY, width: 0, height: 17))
         let listening = OverlayState.listening(handsFree: false, elapsedSeconds: 0)
         presenter.show(state: listening)
+        app.answer()
+        #expect(await eventuallyOnMain { app.hasAnswered })
         try await Task.sleep(for: .milliseconds(400))
         #expect(presenter.state == listening && !presenter.drop.isFalling)
     }
@@ -238,20 +294,20 @@ struct OverlayWindowTests {
         presenter.color = color
         presenter.updateAppearance(NSAppearance(named: .aqua))
         // Again when the Mac was too busy to take pictures of the short fold.
-        for attempt in 1...5 {
+        let deadline = ContinuousClock.now + hangGuardCeiling
+        repeat {
             if try await noSeams(presenter, growsUp: growsUp) { return }
-            print("the fold was missed, attempt \(attempt)")
+            print("the fold was missed, again")
             presenter.hide()
-        }
-        Issue.record("no picture of the fold in five attempts")
+        } while ContinuousClock.now < deadline
+        Issue.record("no picture of the fold in any attempt")
     }
 
-    /// Returns false when no picture caught the pool drawing together.
+    /// Returns false when no picture caught the pool drawing together, or too few were taken to judge.
     private func noSeams(_ presenter: WaveformOverlayPresenter, growsUp: Bool) async throws -> Bool {
         let color = presenter.color
-        let number = try #require(presenter.hostedEvidenceWindowNumber())
-        OverlayTransitionFrameTests.ignorePointer(windowNumber: number)
-        let recorder = WindowFrameRecorder(windowID: CGWindowID(number), interval: 1.0 / 60)
+        let window = try #require(presenter.hostedEvidenceWindowNumber().flatMap { NSApp.window(withWindowNumber: $0) })
+        let recorder = WindowFrameRecorder(window: window, interval: 1.0 / 60)
         recorder.start()
         presenter.show(state: .listening(handsFree: true, elapsedSeconds: 0))
         let session = LiveTranscriptionSession(sessionID: UUID(), controllerGeneration: UUID(), runtimeGeneration: 1, runtimeIdentity: .pending)
@@ -276,7 +332,9 @@ struct OverlayWindowTests {
         let recording = recorder.stop()
 
         let frames = recording.visibleFrames
-        try #require(frames.count > 20, "only \(frames.count) pictures")
+        // Two strips are checked in each picture before the fold and one after.
+        let speaking = frames.count { $0.time < folded }, after = frames.count - speaking
+        guard speaking >= 21, after >= 10 else { return false }
         // A picture is stamped when it is asked for and can show what was drawn a little later, so the
         // last one before the fold may show it. The first ones after can still show the full pool.
         let before = try #require(frames.last { $0.time < folded }).time
@@ -328,6 +386,11 @@ struct OverlayWindowTests {
         return between > 0
     }
 
+    /// Waits until the window server shows the words of the captions.
+    private func areDrawn(_ captions: NSPanel) async {
+        _ = await eventuallyOnMain { (WindowFrameRecorder.capture(CGWindowID(captions.windowNumber)).opaqueBox()?.width ?? 0) > 200 }
+    }
+
     @Test("Captions show above the Dock, never take the keyboard, and let a click through")
     func captions() async throws {
         let screen = try #require(NSScreen.main)
@@ -343,7 +406,7 @@ struct OverlayWindowTests {
         let panel = try #require(presenter.captions.panel)
         #expect(panel.isVisible && screen.visibleFrame.contains(panel.frame))
         #expect(NSApp.keyWindow === key && !panel.isKeyWindow)
-        try await Task.sleep(for: .milliseconds(400))
+        await areDrawn(panel)
         let box = try #require(WindowFrameRecorder.capture(CGWindowID(panel.windowNumber)).opaqueBox(), "the words are drawn")
         #expect(box.width > 200)
 
@@ -383,6 +446,7 @@ struct OverlayWindowTests {
         presenter.setCaptionsEnabled(true)
         try await Task.sleep(for: .milliseconds(400))
         #expect(panel.isVisible && !presenter.hostedEvidenceCaptionLines().isEmpty)
+        await areDrawn(panel)
         let box = try #require(WindowFrameRecorder.capture(CGWindowID(panel.windowNumber)).opaqueBox(), "the words are drawn")
         #expect(box.width > 200 && presenter.hostedEvidenceVisibleTranscript() == words)
     }

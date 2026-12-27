@@ -218,7 +218,7 @@ private struct CountingFallbackTranscriptionEngine: TranscriptionEngine {
     func transcribe(audioURL: URL, request: TranscriptionRequest) async throws -> RawTranscript {
         _ = request
         await state.recordFallback()
-        return RawTranscript(text: "fallback-\(audioURL.deletingPathExtension().lastPathComponent)")
+        return dictatedTranscript("fallback-\(audioURL.deletingPathExtension().lastPathComponent)")
     }
 }
 
@@ -438,11 +438,14 @@ func retainedRuntimeConcurrentShutdownCallersAwaitCompletion() async throws {
     while !(await state.hasStartedShutdown()) {
         await Task.yield()
     }
+    let secondStarted = RetainedCompletionFlag()
     let secondCompleted = RetainedCompletionFlag()
     let second = Task {
+        await secondStarted.markCompleted()
         await engine.shutdown()
         await secondCompleted.markCompleted()
     }
+    #expect(await eventually { await secondStarted.value() })
     for _ in 0..<20 {
         await Task.yield()
     }
@@ -495,13 +498,16 @@ func retainedRuntimeReloadSerializesNewRequests() async throws {
     while !(await state.hasStartedShutdown()) {
         await Task.yield()
     }
+    let newRequestStarted = RetainedCompletionFlag()
     let newRequest = Task {
-        try await engine.transcribe(
+        await newRequestStarted.markCompleted()
+        return try await engine.transcribe(
             audioURL: URL(fileURLWithPath: "/tmp/new.wav"),
             request: .init()
         )
     }
 
+    #expect(await eventually { await newRequestStarted.value() })
     for _ in 0..<20 {
         await Task.yield()
     }

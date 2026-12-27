@@ -28,6 +28,8 @@ private actor ExactTargetCountingClipboard: ClipboardService {
         self.eventLog = eventLog
     }
 
+    func setConcealedString(_ text: String) async throws { try await setString(text) }
+
     func setString(_ text: String) async throws {
         try Task.checkCancellation()
         copyCount += 1
@@ -38,6 +40,8 @@ private actor ExactTargetCountingClipboard: ClipboardService {
 
 private actor ExactTargetThrowingClipboard: ClipboardService {
     private(set) var copyAttempts = 0
+
+    func setConcealedString(_ text: String) async throws { try await setString(text) }
 
     func setString(_ text: String) async throws {
         _ = text
@@ -52,6 +56,8 @@ private actor ExactTargetBlockingClipboard: ClipboardService {
     private var copyWaiters: [CheckedContinuation<Void, Never>] = []
     private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
     private var isReleased = false
+
+    func setConcealedString(_ text: String) async throws { try await setString(text) }
 
     func setString(_ text: String) async throws {
         try Task.checkCancellation()

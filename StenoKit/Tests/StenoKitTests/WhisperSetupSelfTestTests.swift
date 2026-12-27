@@ -15,11 +15,11 @@ private actor RecordingEngine: TranscriptionEngine {
         transcribedClips.append(audioURL)
         clipSizes.append((try? Data(contentsOf: audioURL).count) ?? 0)
         switch behavior {
-        case .succeed: return RawTranscript(text: "")
+        case .succeed: return dictatedTranscript("")
         case .fail: throw WhisperSetupSelfTest.FallbackDisabled()
         case .hang:
             try await Task.sleep(for: .seconds(60))
-            return RawTranscript(text: "")
+            return dictatedTranscript("")
         }
     }
 
@@ -46,7 +46,7 @@ struct WhisperSetupSelfTestTests {
     }
 
     @Test("Both engines transcribe a real clip and each stage is reported")
-    func bothEnginesPass() async {
+    func bothEnginesPass() async throws {
         let main = RecordingEngine(.succeed)
         let tool = RecordingEngine(.succeed)
 
@@ -59,7 +59,7 @@ struct WhisperSetupSelfTestTests {
         #expect(await tool.transcribedClips.count == 1)
         #expect(await main.shutdownCount == 1)
         #expect(await tool.shutdownCount == 1)
-        let clip = await main.transcribedClips[0]
+        let clip = try #require(await main.transcribedClips.first)
         #expect(!FileManager.default.fileExists(atPath: clip.path), "the clip is removed afterwards")
     }
 

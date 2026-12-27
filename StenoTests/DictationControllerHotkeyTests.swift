@@ -888,20 +888,22 @@ func newestSettingsRebuildOwnsInstalledRuntime() async {
         try? FileManager.default.removeItem(at: testDirectory)
     }
 
-    controller.applySettingsDraft(preferences: controller.preferences)
+    let first = controller.applySettingsDraft(preferences: controller.preferences)
     guard await waitForLifecycleEvent("owner.runtime.shutdown", in: events) else {
         Issue.record("First rebuild did not begin owner shutdown: \(await events.snapshot())")
         return
     }
 
-    controller.applySettingsDraft(preferences: controller.preferences)
+    let newest = controller.applySettingsDraft(preferences: controller.preferences)
     guard await waitForCondition({ rebuildCount == 1 }) else {
         Issue.record("Newest rebuild did not install while the older shutdown was pending")
         return
     }
 
     await ownerShutdownGate.open()
-    try? await Task.sleep(nanoseconds: 20_000_000)
+    // Each save returns once its rebuild is over.
+    _ = await first.value
+    _ = await newest.value
     controller.pressToTalkStart()
     #expect(await waitForAnyLifecycleEvent(
         ["latest.capture.start", "stale.capture.start"],

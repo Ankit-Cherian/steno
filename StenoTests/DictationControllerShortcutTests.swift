@@ -386,9 +386,10 @@ func recordingStopsAtThirtyMinutes(handsFree: Bool) async {
         defer { controller.teardown() }
         #expect(controller.recordingDurationLimit == .standard)
         // The length of the recording is only ever what the test says it is.
-        let elapsed = TestInput<TimeInterval>(0)
+        let elapsed = TestInput<TimeInterval>(0), checks = TestInput(0)
         controller.recordingLimitClock = { [weak controller] in
-            (controller?.recordingStartedAt ?? Date()).addingTimeInterval(elapsed.value)
+            checks.value += 1
+            return (controller?.recordingStartedAt ?? Date()).addingTimeInterval(elapsed.value)
         }
 
         if handsFree {
@@ -405,9 +406,9 @@ func recordingStopsAtThirtyMinutes(handsFree: Bool) async {
         }, "\(presenter.hostedEvidenceUserFacingStrings())")
         #expect(controller.status == "Recording stops automatically in one minute.")
 
-        // Long enough for a check to see it.
         elapsed.value = last
-        try? await Task.sleep(for: .milliseconds(1_300))
+        let checked = checks.value
+        #expect(await waitForShortcutCondition { checks.value > checked })
         #expect(controller.isRecording)
         #expect(await events.count(of: "transcription.start") == 0)
 

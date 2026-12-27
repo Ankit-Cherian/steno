@@ -165,31 +165,21 @@ def parse_workflow(source):
 
 
 PINNED_ACTION = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-fA-F]{40}')
-ALLOWED_EVENTS = {'push', 'pull_request', 'merge_group', 'schedule', 'workflow_dispatch', 'workflow_call'}
+ALLOWED_EVENTS = {'push', 'pull_request', 'schedule', 'workflow_dispatch', 'workflow_call'}
 
 
 # Every job that may write to the repository, sign in to another service or use a
 # protected environment, with exactly what it may use. Any other job is read-only.
 SCAN_UPLOAD = (None, {'security-events'})
 PRIVILEGED = {
-    'security.yml': dict.fromkeys(('actions', 'native-swift', 'native-cpp', 'native-swift-second', 'native-cpp-second'), SCAN_UPLOAD),
+    'security.yml': dict.fromkeys(('actions', 'native-swift', 'native-cpp'), SCAN_UPLOAD),
     'release.yml': {
-        'security': SCAN_UPLOAD,
         'sign': ('release', {'id-token', 'attestations'}),
         'draft': ('release-draft', {'contents'}),
-        'publish': ('release-publish', {'contents'}),
-    },
-    'publish-release.yml': {
-        'security': SCAN_UPLOAD,
         'publish': ('release-publish', {'contents'}),
     },
     'release-rehearsal.yml': {
         'rehearse': ('release', set()),
-    },
-    'recover-release.yml': {
-        'sign': ('release', {'id-token', 'attestations'}),
-        'draft': ('release-draft', {'contents'}),
-        'publish': ('release-publish', {'contents'}),
     },
 }
 
@@ -272,7 +262,7 @@ def check_workflow(source):
             runners = matrix.get(matrix_runner.group(1), []) if isinstance(matrix, dict) else []
             if 'include' in matrix:
                 errors.append(f'{name}: runner matrices must use explicit scalar lists, without include overrides')
-        if not isinstance(runners, list) or not runners or any(value not in ('ubuntu-24.04', 'macos-15', 'macos-15-intel', 'macos-26') for value in runners):
+        if not isinstance(runners, list) or not runners or any(value not in ('ubuntu-24.04', 'ubuntu-24.04-arm', 'macos-15', 'macos-26') for value in runners):
             errors.append(f'{name}: use an explicit approved GitHub-hosted runner')
         steps = job.get('steps')
         if not isinstance(steps, list):

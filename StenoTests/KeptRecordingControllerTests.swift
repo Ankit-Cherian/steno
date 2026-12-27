@@ -11,7 +11,7 @@ private extension HistoryStore {
     /// Keeps every other call waiting until `end`, as a slow disk would.
     func hold(until end: DispatchSemaphore, whenHeld: @Sendable () -> Void) {
         whenHeld()
-        _ = end.wait(timeout: .now() + 30)
+        _ = end.wait(timeout: .now() + .seconds(Int(hangGuardCeiling.components.seconds)))
     }
 }
 
@@ -54,7 +54,7 @@ struct KeptRecordingControllerTests {
         #expect(recordedAudio(in: harness.directory).count == 1)
         #expect(file.pathComponents.contains("KeptRecordings"), "out of the temporary folder")
         #expect(await harness.history.recent(limit: 5).isEmpty)
-        #expect(harness.media.endedMatchesBegun())
+        #expect(await eventually { harness.media.endedMatchesBegun() })
 
         pressTryAgain(harness)
         // Pressed twice, and from the window too: one try.

@@ -76,7 +76,8 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
             editorTarget: nil,
             insertionGuard: nil,
             clipboardRecoveryText: text,
-            commitAuthorization: nil
+            commitAuthorization: nil,
+            concealsCopy: false
         )
     }
 
@@ -92,7 +93,8 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
             editorTarget: editorTarget,
             insertionGuard: nil,
             clipboardRecoveryText: text,
-            commitAuthorization: nil
+            commitAuthorization: nil,
+            concealsCopy: false
         )
     }
 
@@ -108,7 +110,8 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
             editorTarget: editorTarget,
             insertionGuard: nil,
             clipboardRecoveryText: clipboardRecoveryText,
-            commitAuthorization: nil
+            commitAuthorization: nil,
+            concealsCopy: false
         )
     }
 
@@ -125,7 +128,8 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
             editorTarget: editorTarget,
             insertionGuard: nil,
             clipboardRecoveryText: clipboardRecoveryText,
-            commitAuthorization: commitAuthorization
+            commitAuthorization: commitAuthorization,
+            concealsCopy: false
         )
     }
 
@@ -213,7 +217,7 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
         insertionGuard: InsertionTargetGuard?,
         clipboardRecoveryText: String,
         commitAuthorization: InsertionCommitAuthorization?,
-        concealsCopy: Bool = false
+        concealsCopy: Bool
     ) async -> InsertResult {
         await InsertionTrace.run(hasTarget: true) {
             var result = await insertThroughTransports(
@@ -239,7 +243,7 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
         insertionGuard: InsertionTargetGuard?,
         clipboardRecoveryText: String,
         commitAuthorization: InsertionCommitAuthorization?,
-        concealsCopy: Bool = false
+        concealsCopy: Bool
     ) async -> InsertResult {
         #if os(macOS)
         // Started from Steno's own window with no text field focused, typing or
@@ -383,7 +387,7 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
                 #endif
                 InsertionTrace.note("\(transport.method.rawValue) ok", since: transportStartedAt)
                 let status: InsertionStatus = transport.method == .clipboardPaste ? .copiedOnly : .inserted
-                return InsertResult(status: status, method: transport.method, insertedText: text)
+                return InsertResult(status: status, method: transport.method, insertedText: text, copyIsConcealed: concealsCopy ? true : nil)
             } catch is CancellationError {
                 return Self.cancelledResult(text: text)
             } catch {
@@ -414,7 +418,8 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
                         status: .failed,
                         method: transport.method,
                         insertedText: text,
-                        errorMessage: error.localizedDescription
+                        errorMessage: error.localizedDescription,
+                        copyIsConcealed: concealsCopy ? true : nil
                     )
                 }
                 #endif
@@ -427,7 +432,8 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
                             status: .failed,
                             method: transport.method,
                             insertedText: text,
-                            errorMessage: error.localizedDescription
+                            errorMessage: error.localizedDescription,
+                            copyIsConcealed: concealsCopy ? true : nil
                         )
                     }
                 }
@@ -454,7 +460,7 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
         message: String,
         reportsMessageWhenCopied: Bool = true,
         copyReason: InsertionCopyReason,
-        concealsCopy: Bool = false,
+        concealsCopy: Bool,
         text: String,
         clipboardRecoveryText: String,
         commitAuthorization: InsertionCommitAuthorization?
@@ -503,7 +509,8 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
             status: .failed,
             method: .none,
             insertedText: text,
-            errorMessage: "Insertion canceled."
+            errorMessage: "Insertion canceled.",
+            copyIsConcealed: nil
         )
     }
 
@@ -515,7 +522,8 @@ public struct InsertionService: InsertionServiceProtocol, Sendable {
             status: .failed,
             method: method,
             insertedText: text,
-            errorMessage: "Insertion outcome is already committed or indeterminate."
+            errorMessage: "Insertion outcome is already committed or indeterminate.",
+            copyIsConcealed: nil
         )
     }
 
@@ -562,6 +570,9 @@ public actor MemoryClipboardService: ClipboardService {
     public private(set) var latestValue: String = ""
 
     public init() {}
+
+    /// Kept in memory, so no clipboard history sees it.
+    public func setConcealedString(_ text: String) async throws { try await setString(text) }
 
     public func setString(_ text: String) async throws {
         try Task.checkCancellation()
@@ -775,7 +786,8 @@ public struct ClipboardInsertionTransport: InsertionTransport {
             insertionGuard: nil,
             exactTargetText: text,
             commitAuthorization: nil,
-            commitLease: nil
+            commitLease: nil,
+            concealed: false
         )
     }
 
@@ -794,7 +806,8 @@ public struct ClipboardInsertionTransport: InsertionTransport {
             insertionGuard: nil,
             exactTargetText: exactTargetText,
             commitAuthorization: nil,
-            commitLease: nil
+            commitLease: nil,
+            concealed: false
         )
     }
 
@@ -806,7 +819,7 @@ public struct ClipboardInsertionTransport: InsertionTransport {
         exactTargetText: String,
         commitAuthorization: InsertionCommitAuthorization?,
         commitLease: InsertionCommitLease?,
-        concealed: Bool = false
+        concealed: Bool
     ) async throws -> AutoPasteOutcome {
         try Task.checkCancellation()
         guard commitAuthorization?.canStartNewCommit != false else {
@@ -935,7 +948,7 @@ public struct ClipboardInsertionTransport: InsertionTransport {
     /// clipboard managers leave it out.
     func copyForRecovery(
         _ text: String,
-        concealed: Bool = false,
+        concealed: Bool,
         commitAuthorization: InsertionCommitAuthorization?,
         commitLease: InsertionCommitLease?
     ) async throws {
@@ -1008,7 +1021,7 @@ public struct ClipboardInsertionTransport: InsertionTransport {
     @discardableResult
     private func commitClipboard(
         _ text: String,
-        concealed: Bool = false,
+        concealed: Bool,
         authorization: InsertionCommitAuthorization?,
         lease: InsertionCommitLease?
     ) async throws -> Int? {
@@ -1029,7 +1042,7 @@ public struct ClipboardInsertionTransport: InsertionTransport {
     private func commitClipboardForAutoPaste(
         _ text: String,
         restoresPreviousClipboard: Bool,
-        concealed: Bool = false,
+        concealed: Bool,
         authorization: InsertionCommitAuthorization?,
         lease: InsertionCommitLease?
     ) async throws -> AutoPasteClipboardWrite? {

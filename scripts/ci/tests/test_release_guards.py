@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -60,11 +61,10 @@ class ReleaseIdentityTests(unittest.TestCase):
             with mock.patch.object(guard, 'run', side_effect=[SHA, SHA]), mock.patch.object(guard.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'git')), self.assertRaises(subprocess.CalledProcessError):
                 guard.validate_source(repo, '1.0.0', SHA)
 
-    def test_remote_tag_and_main_ancestry_are_rechecked(self):
-        for status in ['identical', 'behind']:
-            with mock.patch.object(guard, 'run', side_effect=[json.dumps({'sha': SHA}), json.dumps({'status': status})]):
-                guard.validate_remote('owner/repo', '1.0.0', SHA)
-        for responses in [[{'sha': 'b' * 40}], [{'sha': SHA}, {'status': 'ahead'}], [{'sha': SHA}, {'status': 'diverged'}]]:
+    def test_the_remote_tag_and_main_must_both_be_at_the_release_commit(self):
+        with mock.patch.object(guard, 'run', side_effect=[json.dumps({'sha': SHA}), json.dumps({'status': 'identical'})]):
+            guard.validate_remote('owner/repo', '1.0.0', SHA)
+        for responses in [[{'sha': 'b' * 40}], [{'sha': SHA}, {'status': 'behind'}], [{'sha': SHA}, {'status': 'ahead'}], [{'sha': SHA}, {'status': 'diverged'}]]:
             with mock.patch.object(guard, 'run', side_effect=[json.dumps(r) for r in responses]), self.assertRaises(ValueError):
                 guard.validate_remote('owner/repo', '1.0.0', SHA)
 
@@ -133,8 +133,7 @@ class BundledHelperProofTests(unittest.TestCase):
     NAMES = ('retainedProcessRuntimeMatchesCLIContract', 'retainedProcessRuntimeStreamsSpeechToOneFinal')
 
     def prove(self, swift, expected='requests=1 fallbacks=0 text=speech', names=NAMES):
-        source = (ROOT / 'scripts/release-dmg.sh').read_text()
-        function = source[source.index('retained_helper_serves() {'):source.index('\nsmoke_test_bundled_runtime() {')]
+        function = (ROOT / 'scripts/ci/retained-helper-serves.sh').read_text() + '\nSWIFT_TEST=(xcrun swift test)\n'
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             # Stands in for the package tests.
@@ -177,10 +176,25 @@ class BundledHelperProofTests(unittest.TestCase):
             self.assertIn(expected, smoke)
         # Only the function that requires receipts may start the package tests.
         self.assertNotIn('swift test', smoke)
+        self.assertIn('source "$SCRIPT_DIR/ci/retained-helper-serves.sh"', source)
         tests = (ROOT / 'StenoKit/Tests/StenoKitTests/RetainedWhisperProcessIntegrationTests.swift').read_text()
         for name in self.NAMES:
             self.assertIn(f'func {name}()', tests)
             self.assertIn(f'"{name}"', tests)
+
+
+class PackagingOrderTests(unittest.TestCase):
+    # Each prepares or proves what the next one sends on. The practice run on GitHub does these
+    # steps too, but only before a release.
+    STEPS = ('copy_runtime ', 'validate_runtime_bundle ', 'sign_nested_code ', 'sign_code ', 'codesign --verify ',
+             'smoke_test_bundled_runtime ', 'scan_distribution_hygiene ', 'create_dmg ', 'sign_dmg ',
+             'xcrun notarytool submit ', 'xcrun stapler staple ', 'xcrun stapler validate ', 'spctl -a ')
+
+    def test_nothing_is_sent_to_apple_before_it_is_signed_and_checked(self):
+        # Only lines without an indent count: one inside a function or a condition may never run.
+        lines = (ROOT / 'scripts/release-dmg.sh').read_text().splitlines()
+        steps = [step for line in lines for step in self.STEPS if line.startswith(step)]
+        self.assertEqual(steps, list(self.STEPS))
 
 
 class DistributionHygieneTests(unittest.TestCase):
@@ -250,19 +264,39 @@ class ReleaseAssetTests(unittest.TestCase):
         digest = hashlib.sha256((root / filename).read_bytes()).hexdigest()
         (root / 'SHA256SUMS').write_text(f'{digest}  {filename}\n')
         manifest = {'version': '1.0.0', 'source_sha': SHA, 'tag': 'v1.0.0', 'asset': filename,
-                    'sha256': digest, 'notarized': True, 'architecture': 'arm64', 'minimum_macos': '13.0'}
+                    'sha256': digest, 'notarized': True, 'architecture': 'arm64', 'minimum_macos': '13.0',
+                    'workflow_run': 'https://github.com/owner/repo/actions/runs/7'}
         (root / 'release-manifest.json').write_text(json.dumps(manifest))
+        return manifest
+
+    def test_the_manifest_holds_exactly_what_the_signing_script_writes(self):
+        script = (ROOT / 'scripts/ci/release-sign.sh').read_text()
+        written = re.findall(r"'(\w+)': ", script[script.index('manifest = {'):])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = self.write_assets(root)
+            self.assertEqual(set(written), set(manifest))
+            wrong = [{**manifest, key: value} for key, values in {
+                'notarized': (False, 1, 'true', None), 'version': ('1.0.1',), 'source_sha': ('b' * 40,), 'tag': ('v1.0.1',),
+                'asset': ('Steno.dmg',), 'sha256': ('0' * 64,), 'architecture': ('x86_64',), 'minimum_macos': (13.0, '14.0'),
+                'workflow_run': ('https://github.com/other/repo/actions/runs/7', 'https://github.com/owner/repo/actions/runs/7?x', 7, None),
+                'extra': ('field',)}.items() for value in values]
+            wrong += [{key: value for key, value in manifest.items() if key != missing} for missing in manifest]
+            for document in wrong:
+                with self.subTest(document), self.assertRaises(ValueError):
+                    (root / 'release-manifest.json').write_text(json.dumps(document))
+                    publish.validate_assets(root, '1.0.0', SHA, 'owner/repo')
 
     def test_only_matching_final_assets_can_be_published(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             self.write_assets(root)
-            self.assertEqual(len(publish.validate_assets(root, '1.0.0', SHA)), 3)
+            self.assertEqual(len(publish.validate_assets(root, '1.0.0', SHA, 'owner/repo')), 3)
             with self.assertRaises(ValueError):
-                publish.validate_assets(root, '1.0.0', 'b' * 40)
+                publish.validate_assets(root, '1.0.0', 'b' * 40, 'owner/repo')
             (root / 'Steno-1.0.0.dmg').write_bytes(b'modified after attestation')
             with self.assertRaises(ValueError):
-                publish.validate_assets(root, '1.0.0', SHA)
+                publish.validate_assets(root, '1.0.0', SHA, 'owner/repo')
 
     def test_private_receipts_and_links_cannot_enter_public_assets(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -271,19 +305,19 @@ class ReleaseAssetTests(unittest.TestCase):
             extra = root / 'notary-log.json'
             extra.write_text('{}')
             with self.assertRaises(ValueError):
-                publish.validate_assets(root, '1.0.0', SHA)
+                publish.validate_assets(root, '1.0.0', SHA, 'owner/repo')
             extra.unlink()
             sums = root / 'SHA256SUMS'
             sums.unlink()
             sums.symlink_to(root / 'release-manifest.json')
             with self.assertRaises(ValueError):
-                publish.validate_assets(root, '1.0.0', SHA)
+                publish.validate_assets(root, '1.0.0', SHA, 'owner/repo')
 
     def test_final_publication_requires_exact_draft_and_uploaded_remote_digests(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             self.write_assets(root)
-            assets = publish.validate_assets(root, '1.0.0', SHA)
+            assets = publish.validate_assets(root, '1.0.0', SHA, 'owner/repo')
             receipt = {'id': 42, 'draft': True, 'prerelease': False, 'target_commitish': SHA, 'assets': [
                 {'name': Path(p).name, 'state': 'uploaded',
                  'digest': 'sha256:' + hashlib.sha256(Path(p).read_bytes()).hexdigest()} for p in assets]}
@@ -301,7 +335,7 @@ class ReleaseAssetTests(unittest.TestCase):
         source.mkdir()
         self.write_assets(source)
         payloads = {index: path.read_bytes() for index, path in enumerate(sorted(source.iterdir()), 1)}
-        receipt = {'id': 42, 'draft': True, 'prerelease': False, 'target_commitish': SHA, 'tag_name': 'v1.0.0',
+        receipt = {'id': 42, 'draft': True, 'prerelease': False, 'target_commitish': SHA, 'tag_name': 'v1.0.0', 'body': 'What changed.',
                    'assets': [{'id': index, 'name': path.name, 'state': 'uploaded',
                                'size': path.stat().st_size,
                                'digest': 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()}
@@ -319,7 +353,7 @@ class ReleaseAssetTests(unittest.TestCase):
             with mock.patch.object(publish, 'release_receipt', return_value=receipt), mock.patch.object(publish.subprocess, 'run', side_effect=download) as call:
                 publish.download_existing('owner/repo', '1.0.0', SHA, '42', root / 'download')
                 self.assertEqual(call.call_count, 3)
-            self.assertEqual(len(publish.validate_assets(root / 'download', '1.0.0', SHA)), 3)
+            self.assertEqual(len(publish.validate_assets(root / 'download', '1.0.0', SHA, 'owner/repo')), 3)
 
     def test_existing_draft_download_rejects_wrong_id_or_unsafe_asset_before_writes(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -359,14 +393,17 @@ class ReleaseAssetTests(unittest.TestCase):
             self.write_assets(root)
             env = {'RELEASE_VERSION': '1.0.0', 'RELEASE_SHA': SHA,
                    'RELEASE_ASSETS': temp, 'GITHUB_REPOSITORY': 'owner/repo'}
-            with mock.patch.dict(publish.os.environ, env), mock.patch.object(publish.subprocess, 'check_output', return_value='[[{"tag_name":"v1.0.0","draft":true}]]'), mock.patch.object(publish.subprocess, 'run') as create:
+            with mock.patch.object(publish.sys, 'argv', ['release-publish.py']), mock.patch.dict(publish.os.environ, env), mock.patch.object(publish.subprocess, 'check_output', return_value='[[{"tag_name":"v1.0.0","draft":true}]]'), mock.patch.object(publish.subprocess, 'run') as create:
                 with self.assertRaises(ValueError):
                     publish.main()
                 create.assert_not_called()
-            with mock.patch.dict(publish.os.environ, env), mock.patch.object(publish.subprocess, 'check_output', side_effect=subprocess.CalledProcessError(1, 'gh')), mock.patch.object(publish.subprocess, 'run') as create:
+            with mock.patch.object(publish.sys, 'argv', ['release-publish.py']), mock.patch.dict(publish.os.environ, env), mock.patch.object(publish.subprocess, 'check_output', side_effect=subprocess.CalledProcessError(1, 'gh')), mock.patch.object(publish.subprocess, 'run') as create:
                 with self.assertRaises(subprocess.CalledProcessError):
                     publish.main()
                 create.assert_not_called()
+
+
+DIGEST = 'the checksum of the prepared files'
 
 
 class LatestReleaseTests(unittest.TestCase):
@@ -397,7 +434,10 @@ class LatestReleaseTests(unittest.TestCase):
 
     def publication_fixture(self, root):
         draft, _ = self.download_fixture(root)
-        assets = publish.validate_assets(root / 'source', '1.0.0', SHA)
+        assets = publish.validate_assets(root / 'source', '1.0.0', SHA, 'owner/repo')
+        fixed = mock.patch.object(publish, 'draft_digest', return_value=DIGEST)
+        fixed.start()
+        self.addCleanup(fixed.stop)
         published = dict(draft, draft=False, published_at='2026-09-13T00:00:00Z',
                          html_url='https://github.com/owner/repo/releases/tag/v1.0.0')
         return draft, assets, published
@@ -406,7 +446,7 @@ class LatestReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             draft, assets, published = self.publication_fixture(Path(temp))
             responses = [json.dumps([[self.stable('0.2.0')]]), json.dumps(published), json.dumps(published)]
-            with mock.patch.dict(publish.os.environ, {'RELEASE_ID': '42'}), mock.patch.object(publish, 'release_receipt', return_value=draft), mock.patch.object(publish.subprocess, 'check_output', side_effect=responses) as read, mock.patch.object(publish.subprocess, 'run') as write:
+            with mock.patch.dict(publish.os.environ, {'RELEASE_ID': '42', 'RELEASE_DIGEST': DIGEST}), mock.patch.object(publish, 'release_receipt', return_value=draft), mock.patch.object(publish.subprocess, 'check_output', side_effect=responses) as read, mock.patch.object(publish.subprocess, 'run') as write:
                 publish.publish_existing('owner/repo', '1.0.0', SHA, assets)
                 write.assert_called_once()
                 command = write.call_args.args[0]
@@ -420,15 +460,49 @@ class LatestReleaseTests(unittest.TestCase):
             for receipt, pages in [(dict(draft, prerelease=True), [[]]),
                                    (draft, [[self.stable('1.0.0')]]),
                                    (draft, [[self.stable('2.0.0')]])]:
-                with self.subTest(receipt=receipt, pages=pages), mock.patch.dict(publish.os.environ, {'RELEASE_ID': '42'}), mock.patch.object(publish, 'release_receipt', return_value=receipt), mock.patch.object(publish.subprocess, 'check_output', return_value=json.dumps(pages)), mock.patch.object(publish.subprocess, 'run') as write:
+                with self.subTest(receipt=receipt, pages=pages), mock.patch.dict(publish.os.environ, {'RELEASE_ID': '42', 'RELEASE_DIGEST': DIGEST}), mock.patch.object(publish, 'release_receipt', return_value=receipt), mock.patch.object(publish.subprocess, 'check_output', return_value=json.dumps(pages)), mock.patch.object(publish.subprocess, 'run') as write:
                     with self.assertRaises(ValueError):
                         publish.publish_existing('owner/repo', '1.0.0', SHA, assets)
                     write.assert_not_called()
 
+    def test_only_the_tried_disk_image_with_written_notes_is_published(self):
+        with tempfile.TemporaryDirectory() as temp:
+            draft, assets, _ = self.publication_fixture(Path(temp))
+            for digest, body, reason in [('', 'What changed.', 'not the files'), ('0' * 64, 'What changed.', 'not the files'),
+                                         (DIGEST, publish.PLACEHOLDER_NOTES + '\n', 'no release notes'), (DIGEST, ' ', 'no release notes'),
+                                         (DIGEST, None, 'no release notes')]:
+                with self.subTest(digest=digest, body=body), mock.patch.dict(publish.os.environ, {'RELEASE_ID': '42', 'RELEASE_DIGEST': digest}), \
+                        mock.patch.object(publish, 'release_receipt', return_value=dict(draft, body=body)), \
+                        mock.patch.object(publish.subprocess, 'check_output', return_value='[[]]'), mock.patch.object(publish.subprocess, 'run') as write:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        publish.publish_existing('owner/repo', '1.0.0', SHA, assets)
+                    write.assert_not_called()
+
+    def test_the_approved_checksum_covers_all_three_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.write_assets(root)
+            assets = [str(path) for path in root.iterdir()]
+            approved = publish.draft_digest(assets)
+            self.assertEqual(publish.draft_digest(assets[::-1]), approved)
+            for path in map(Path, assets):
+                original = path.read_bytes()
+                path.write_bytes(original + b' ')
+                self.assertNotEqual(publish.draft_digest(assets), approved, path.name)
+                path.write_bytes(original)
+
+    def test_an_unclear_command_does_nothing(self):
+        env = {'RELEASE_VERSION': '1.0.0', 'RELEASE_SHA': SHA, 'RELEASE_ASSETS': '/nonexistent', 'GITHUB_REPOSITORY': 'owner/repo'}
+        for options in (['--download', '--publish'], ['--publsh'], ['--publish', '--publish']):
+            with self.subTest(options=options), mock.patch.dict(publish.os.environ, env), mock.patch.object(publish.sys, 'argv', ['x', *options]), \
+                    mock.patch.object(publish.subprocess, 'run') as write, self.assertRaisesRegex(ValueError, '--download or --publish'):
+                publish.main()
+            write.assert_not_called()
+
     def test_failed_listing_never_attempts_publication(self):
         with tempfile.TemporaryDirectory() as temp:
             draft, assets, _ = self.publication_fixture(Path(temp))
-            with mock.patch.dict(publish.os.environ, {'RELEASE_ID': '42'}), mock.patch.object(publish, 'release_receipt', return_value=draft), mock.patch.object(publish.subprocess, 'check_output', side_effect=subprocess.CalledProcessError(1, 'gh')), mock.patch.object(publish.subprocess, 'run') as write:
+            with mock.patch.dict(publish.os.environ, {'RELEASE_ID': '42', 'RELEASE_DIGEST': DIGEST}), mock.patch.object(publish, 'release_receipt', return_value=draft), mock.patch.object(publish.subprocess, 'check_output', side_effect=subprocess.CalledProcessError(1, 'gh')), mock.patch.object(publish.subprocess, 'run') as write:
                 with self.assertRaises(subprocess.CalledProcessError):
                     publish.publish_existing('owner/repo', '1.0.0', SHA, assets)
                 write.assert_not_called()
@@ -439,7 +513,7 @@ class LatestReleaseTests(unittest.TestCase):
             for change in [{'id': 43}, {'tag_name': 'v0.2.0'}, {'target_commitish': 'b' * 40},
                            {'prerelease': True}, {'draft': True}, {'assets': []}]:
                 responses = [json.dumps([[]]), json.dumps(published), json.dumps(dict(published, **change))]
-                with self.subTest(change=change), mock.patch.dict(publish.os.environ, {'RELEASE_ID': '42'}), mock.patch.object(publish, 'release_receipt', return_value=draft), mock.patch.object(publish.subprocess, 'check_output', side_effect=responses), mock.patch.object(publish.subprocess, 'run') as write:
+                with self.subTest(change=change), mock.patch.dict(publish.os.environ, {'RELEASE_ID': '42', 'RELEASE_DIGEST': DIGEST}), mock.patch.object(publish, 'release_receipt', return_value=draft), mock.patch.object(publish.subprocess, 'check_output', side_effect=responses), mock.patch.object(publish.subprocess, 'run') as write:
                     with self.assertRaises(ValueError):
                         publish.publish_existing('owner/repo', '1.0.0', SHA, assets)
                     write.assert_called_once()
@@ -451,7 +525,7 @@ class LatestReleaseTests(unittest.TestCase):
                 responses = [json.dumps([[]]), subprocess.CalledProcessError(1, 'gh')]
                 if failure_at == 'latest-read':
                     responses.insert(1, json.dumps(published))
-                with self.subTest(failure_at=failure_at), mock.patch.dict(publish.os.environ, {'RELEASE_ID': '42'}), mock.patch.object(publish, 'release_receipt', return_value=draft), mock.patch.object(publish.subprocess, 'check_output', side_effect=responses), mock.patch.object(publish.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'gh') if failure_at == 'patch' else None) as write:
+                with self.subTest(failure_at=failure_at), mock.patch.dict(publish.os.environ, {'RELEASE_ID': '42', 'RELEASE_DIGEST': DIGEST}), mock.patch.object(publish, 'release_receipt', return_value=draft), mock.patch.object(publish.subprocess, 'check_output', side_effect=responses), mock.patch.object(publish.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'gh') if failure_at == 'patch' else None) as write:
                     with self.assertRaises(subprocess.CalledProcessError):
                         publish.publish_existing('owner/repo', '1.0.0', SHA, assets)
                     write.assert_called_once()
@@ -617,7 +691,7 @@ class ReleasePlanTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, '--previous-tag'):
             guard.latest_release_tag('owner/repo')
         with self.assertRaises(ValueError):
-            guard.latest_release_tag('owner/repo; rm -rf /')
+            guard.latest_release_tag('owner/repo; echo injected')
 
     def test_checked_entitlements_are_the_ones_the_distribution_build_signs_with(self):
         self.assertIn(f'DIST_ENTITLEMENTS="$REPO_ROOT/{guard.DISTRIBUTION_ENTITLEMENTS}"',

@@ -294,7 +294,7 @@ struct KeyboardAccessTransitionTests {
 
             await typeOnKeyboard(host, "Deliver")
             await host.keyPress(36, characters: "\r")
-            #expect(await host.settle(timeout: .seconds(2)) { reader()?.contains("Deliver") == true },
+            #expect(await host.settle { reader()?.contains("Deliver") == true },
                     "typing and Return did not fix the word: \(reader() ?? "nothing")")
         }
     }

@@ -20,12 +20,21 @@ func eventually(
 /// `eventually` for state owned by the main actor.
 @MainActor
 func eventuallyOnMain(
-    _ condition: @MainActor () -> Bool
+    _ condition: @MainActor () async -> Bool
 ) async -> Bool {
     let deadline = ContinuousClock.now + eventualityCeiling
     while ContinuousClock.now < deadline {
-        if condition() { return true }
+        if await condition() { return true }
         try? await Task.sleep(for: .milliseconds(10))
     }
-    return condition()
+    return await condition()
+}
+
+/// Returns once everything already queued for the main thread has run. A callback
+/// that was on its way has arrived by then, however slow the machine is.
+@MainActor
+func mainQueueToDrain() async {
+    await withCheckedContinuation { drained in
+        DispatchQueue.main.async { drained.resume() }
+    }
 }

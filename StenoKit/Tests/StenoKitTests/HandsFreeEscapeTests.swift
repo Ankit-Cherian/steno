@@ -182,7 +182,7 @@ struct MacHotkeyMonitorEscapeTests {
         monitor.discardsHandsFreeWithEscape = true
         #expect(try tap.press(.keyDown, flags: flag))
         #expect(try tap.press(.keyUp, flags: flag))
-        try await Task.sleep(for: .milliseconds(20))
+        await mainQueueToDrain()
         #expect(discards == 0)
     }
 
@@ -197,7 +197,7 @@ struct MacHotkeyMonitorEscapeTests {
         defer { monitor.stop() }
         #expect(try tap.press(.keyDown))
         #expect(try tap.press(.keyUp))
-        try await Task.sleep(for: .milliseconds(20))
+        await mainQueueToDrain()
         #expect(discards == 0 && monitor.hasEventTap)
     }
 

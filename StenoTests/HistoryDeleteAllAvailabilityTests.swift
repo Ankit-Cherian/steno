@@ -40,9 +40,9 @@ struct HistoryDeleteAllAvailabilityTests {
             GroveRenderHarness.window(.history, controller: controller, feedback: feedback) { GroveHistoryView() }
         }
         defer { host.close() }
-        _ = await host.settle(timeout: .seconds(10)) { host.views(NSPopUpButton.self).contains { $0.menu?.indexOfItem(withTitle: "Delete All History…") ?? -1 >= 0 } }
+        _ = await host.settle { host.views(NSPopUpButton.self).contains { $0.menu?.indexOfItem(withTitle: "Delete All History…") ?? -1 >= 0 } }
         try await host.choose(menuItem: "Delete All History…")
-        return await host.settle(timeout: .seconds(10)) { host.node(named: "Delete all History?") != nil }
+        return await host.settle { host.node(named: "Delete all History?") != nil }
     }
 
     @Test("Delete all history is available when the History file couldn't be read")
@@ -92,7 +92,8 @@ struct HistoryDeleteAllAvailabilityTests {
         fixture.controller.storageNotice = StorageRecoveryNotice(
             message: "This transcript was copied but couldn't be saved to History.",
             fileURL: nil,
-            recoverableText: "Fictional latest transcript"
+            recoverableText: "Fictional latest transcript",
+            recoverableTextIsConcealed: nil
         )
 
         await HistoryRules.deleteAllHistory(using: fixture.controller)
@@ -108,7 +109,7 @@ struct HistoryDeleteAllAvailabilityTests {
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         defer { fixture.controller.teardown() }
         await fixture.controller.refreshHistory()
-        let unsaved = StorageRecoveryNotice(message: "It couldn't be saved to History.", fileURL: nil, recoverableText: "Fictional text")
+        let unsaved = StorageRecoveryNotice(message: "It couldn't be saved to History.", fileURL: nil, recoverableText: "Fictional text", recoverableTextIsConcealed: nil)
         fixture.controller.storageNotice = unsaved
         await fixture.controller.refreshHistory()
         #expect(fixture.controller.storageNotice == unsaved, "the only copy of unsaved text was dropped")

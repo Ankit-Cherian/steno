@@ -34,22 +34,6 @@ jobs:
 '''
 
 
-def jobs_that_run(jobs, failed):
-    """The jobs GitHub starts when one fails: by default a failure or a skip stops
-    every job that needs it, directly or not, unless its condition says otherwise."""
-    started, stopped = set(), set()
-    while len(started) + len(stopped) < len(jobs):
-        for name, job in jobs.items():
-            needs = job.get('needs', [])
-            needs = {needs} if isinstance(needs, str) else set(needs)
-            if name in started | stopped or not needs <= started | stopped:
-                continue
-            overrides = re.search(r'\b(always|cancelled|failure)\(', str(job.get('if', '')))
-            blocked = needs & (stopped | {failed})
-            (stopped if blocked and not overrides else started).add(name)
-    return started
-
-
 class WorkflowPolicyTests(unittest.TestCase):
     def assert_rejected(self, source, fragment):
         errors = POLICY.check_workflow(source)
@@ -160,6 +144,11 @@ class WorkflowPolicyTests(unittest.TestCase):
         for value in ('0', '121', '${{ inputs.timeout }}'):
             self.assert_rejected(VALID.replace('timeout-minutes: 10', 'timeout-minutes: ' + value), 'timeout-minutes')
 
+    def test_no_check_on_main_may_take_longer_than_45_minutes(self):
+        # Recognition tests grew to 70 minutes once, with more threads than the Mac has cores.
+        jobs = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())['jobs']
+        self.assertEqual({name: job['timeout-minutes'] for name, job in jobs.items() if int(job['timeout-minutes']) > 45}, {})
+
     def test_step_timeout_does_not_substitute_for_job_timeout(self):
         source = VALID.replace('    timeout-minutes: 10\n', '').replace('      - name: Check', '      - name: Check\n        timeout-minutes: 10')
         self.assert_rejected(source, 'timeout-minutes')
@@ -261,7 +250,7 @@ class WorkflowPolicyTests(unittest.TestCase):
     def test_ci_avoids_duplicate_feature_pushes_and_keeps_validation_entrypoints(self):
         workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/ci.yml').read_text())
         self.assertEqual(workflow['on']['push'], {'branches': ['main']})
-        self.assertTrue({'pull_request', 'merge_group', 'workflow_dispatch'} <= set(workflow['on']))
+        self.assertTrue({'pull_request', 'workflow_dispatch'} <= set(workflow['on']))
         self.assertEqual(workflow['jobs']['validate']['uses'], './.github/workflows/validate.yml')
         self.assertNotIn('if', workflow['jobs']['validate'])
         # Weekly full validation of main, an hour after the weekly Security scan.
@@ -285,7 +274,8 @@ class WorkflowPolicyTests(unittest.TestCase):
 
     def test_security_workflow_dispatches_cpp_review_and_preserves_gate_failure(self):
         workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/security.yml').read_text())
-        for job, category in (('native-cpp', '/language:c-cpp'), ('native-swift', '/language:swift')):
+        for job, category, root in (('native-cpp', '/language:c-cpp', '.'), ('cpp-source', '/language:c-cpp-source', 'build/cpp-source'),
+                                    ('native-swift', '/language:swift', None)):
             steps = [step for step in workflow['jobs'][job]['steps']
                      if step.get('name') == 'Block high and critical findings']
             self.assertEqual(len(steps), 1)
@@ -293,9 +283,8 @@ class WorkflowPolicyTests(unittest.TestCase):
                 with self.subTest(job=job, status=status):
                     expected = ['scripts/ci/check-sarif.py', '--directory', 'build/codeql-results',
                                 '--category', category]
-                    if category == '/language:c-cpp':
-                        expected += ['--reviewed-dispositions', 'scripts/ci/reviewed-findings.json',
-                                     '--source-root', '.']
+                    if root:
+                        expected += ['--reviewed-findings', 'scripts/ci/reviewed-findings.json', '--source-root', root]
                     self.assertEqual(self.run_with_fake_python(steps[0]['run'], status), expected)
 
     def test_each_compiled_scan_analyzes_exactly_its_language(self):
@@ -315,13 +304,12 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertNotIn('native', workflow['jobs'])
         builds = {job: [step.get('run', '') for step in workflow['jobs'][job]['steps']] for job in ('native-swift', 'native-cpp')}
         self.assertTrue(any('xcodebuild build' in run for run in builds['native-swift']))
-        # CMake may configure before tracing starts. The complete build comes after it.
+        # The complete build comes after tracing starts.
         cpp = workflow['jobs']['native-cpp']
         helper = 'bash scripts/build-whisper-runtime-helper.sh'
         position = next(index for index, step in enumerate(cpp['steps'])
                         if str(step.get('uses', '')).startswith('github/codeql-action/init@'))
-        native = [(index > position, run) for index, run in enumerate(builds['native-cpp']) if 'native-build' in run or helper in run]
-        self.assertEqual(native, [(False, 'bash scripts/ci/configure-native-build.sh'), (True, helper)])
+        self.assertEqual([index > position for index, run in enumerate(builds['native-cpp']) if helper in run], [True])
         self.assertEqual(cpp['env']['CMAKE_EXPORT_COMPILE_COMMANDS'], 'ON')
         # The tracer must see the whole build. Tracing only the compilers kept every
         # file in the scan but dropped a finding, so nothing may turn it off.
@@ -331,7 +319,37 @@ class WorkflowPolicyTests(unittest.TestCase):
                 self.assertNotIn('SWIFT_EXEC', str(step))
                 self.assertNotIn('COMPILER_LAUNCHER', str(step))
 
-    def test_each_compiled_scan_proves_which_sources_it_read(self):
+    def test_the_scan_without_a_build_reads_the_shipped_files_with_the_same_rules(self):
+        job = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/security.yml').read_text())['jobs']['cpp-source']
+        # Steno ships only the engine's Arm code. An Intel machine would read other code.
+        self.assertEqual(job['runs-on'], 'ubuntu-24.04-arm')
+        self.assertNotIn('permissions', job)
+        runs = [step.get('run', '') for step in job['steps']]
+        stage = runs.index('python3 scripts/ci/stage-cpp-scan.py --engine vendor/whisper.cpp --output build/cpp-source')
+        # The scan action's mode without a build reads the whole checkout, so only the scanner is taken from it.
+        actions = [str(step['uses']).split('@')[0] for step in job['steps'] if 'codeql-action' in str(step.get('uses', ''))]
+        self.assertEqual(actions, ['github/codeql-action/setup-codeql'])
+        scan = next(index for index, step in enumerate(job['steps']) if step.get('name') == 'Scan')
+        self.assertLess(stage, scan)
+        self.assertEqual(job['steps'][scan]['env'], {'CODEQL': '${{ steps.codeql.outputs.codeql-path }}'})
+        with tempfile.TemporaryDirectory() as directory:
+            scanner = Path(directory) / 'codeql'
+            scanner.write_text('#!/bin/sh\necho "$@" >> "$RUNNER_TEMP/calls"\n[ "$2" != "$FAIL" ]\n')
+            scanner.chmod(0o755)
+            for fail, count in (('', 2), ('create', 1), ('analyze', 2)):
+                (Path(directory) / 'calls').write_text('')
+                result = subprocess.run(['bash', '-e', '-c', runs[scan]], cwd=directory,
+                                        env={**os.environ, 'CODEQL': str(scanner), 'RUNNER_TEMP': directory, 'FAIL': fail})
+                self.assertEqual(result.returncode == 0, not fail)
+                calls = (Path(directory) / 'calls').read_text().splitlines()
+                self.assertEqual(len(calls), count)
+        for option in ('--language=cpp', '--build-mode=none', '--source-root=build/cpp-source'):
+            self.assertIn(option, calls[0].split())
+        for option in ('codeql/cpp-queries:codeql-suites/cpp-security-extended.qls', '--sarif-category=/language:c-cpp-source',
+                       '--output=build/codeql-results/cpp.sarif'):
+            self.assertIn(option, calls[1].split())
+
+    def test_each_scan_proves_which_sources_it_read(self):
         workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/security.yml').read_text())
         for job, language, build in (('native-swift', 'swift', []), ('native-cpp', 'cpp', ['--build', 'vendor/whisper.cpp/build-steno'])):
             with self.subTest(job=job):
@@ -345,20 +363,13 @@ class WorkflowPolicyTests(unittest.TestCase):
                 for status in (0, 1):
                     self.assertEqual(self.run_with_fake_python(command, status),
                                      ['scripts/ci/check-codeql-sources.py', '--language', language, '--databases', 'locations', *build])
-
-    def test_reviewed_sources_are_checked_on_every_event(self):
-        workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/security.yml').read_text())
-        job = workflow['jobs']['review-sources']
-        self.assertNotIn('if', job)
-        self.assertNotIn('needs', job)
-        self.assertNotIn('permissions', job)
-        self.assertEqual(job['runs-on'], 'ubuntu-24.04')
-        runs = [step['run'] for step in job['steps'] if 'run' in step]
-        self.assertEqual(len(runs), 1)
-        self.assertEqual(self.run_with_fake_python(runs[0], 0), [
-            'scripts/ci/check-sarif.py', '--check-reviewed-sources', 'scripts/ci/reviewed-findings.json',
-            '--source-root', '.', '--runtime-lock', 'scripts/ci/runtime-lock.json'])
-        self.assertEqual(self.run_with_fake_python(runs[0], 1)[1], '--check-reviewed-sources')
+        steps = workflow['jobs']['cpp-source']['steps']
+        check = steps[next(index for index, step in enumerate(steps) if step.get('name') == 'Scan') + 1]
+        command = check['run'].replace('$RUNNER_TEMP', '/temporary')
+        for status in (0, 1):
+            self.assertEqual(self.run_with_fake_python(command, status),
+                             ['scripts/ci/check-codeql-sources.py', '--language', 'cpp-source', '--root', 'build/cpp-source',
+                              '--databases', '{"cpp": "/temporary/cpp-source-database"}'])
 
     def test_only_pull_request_runs_can_be_cancelled_by_a_newer_run(self):
         for path, prefix in (('ci.yml', 'ci-'), ('security.yml', 'security-')):
@@ -379,22 +390,6 @@ class WorkflowPolicyTests(unittest.TestCase):
                 changed = source.replace('    runs-on: macos-15\n', f'    runs-on: {runner}\n', 1)
                 self.assertNotEqual(changed, source)
                 self.assertTrue(any('approved GitHub-hosted runner' in error for error in POLICY.check_workflow(changed)))
-
-    def test_a_private_repository_stops_before_any_macos_job(self):
-        # Standard runners are billed there. Every macOS job needs this one.
-        for path in ('validate.yml', 'security.yml'):
-            jobs = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows' / path).read_text())['jobs']
-            step = jobs['changes']['steps'][0]
-            self.assertEqual(step['env'], {'PRIVATE': '${{ github.event.repository.private }}'})
-            for private, status in (('true', 1), ('false', 0)):
-                with self.subTest(workflow=path, private=private):
-                    result = subprocess.run(['bash', '-e', '-c', step['run']], env={**os.environ, 'PRIVATE': private})
-                    self.assertEqual(result.returncode, status)
-            for name, job in jobs.items():
-                if job['runs-on'] != 'ubuntu-24.04':
-                    first = name.removesuffix('-second')
-                    self.assertEqual(job['needs'], 'changes' if first == name else first, name)
-                    self.assertEqual(jobs[first]['needs'], 'changes', name)
 
     def test_runtime_job_uploads_preview_before_slow_suites_and_runs_both_stages(self):
         workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/validate.yml').read_text())
@@ -428,23 +423,35 @@ class WorkflowPolicyTests(unittest.TestCase):
         runs = '\n'.join(steps)
         # Every test starts after both builds, and nothing else compiles the app.
         build = steps.index('bash scripts/ci/build-tests.sh')
-        first_test = min(index for index, run in enumerate(steps) if 'swift test ' in run or 'hosted-tests.py' in run)
+        first_test = min(index for index, run in enumerate(steps) if 'package-tests.py' in run or 'hosted-tests.py' in run)
         self.assertLess(build, first_test)
         self.assertNotIn('xcodebuild build', runs)
         script = (Path(__file__).parents[1] / 'build-tests.sh').read_text()
         self.assertEqual(script.count('xcodebuild build-for-testing '), 1)
         self.assertIn('-enableCodeCoverage YES', script)
-        # The same options as the build, and the whole package suite.
-        self.assertIn('swift build --package-path StenoKit --build-tests --enable-code-coverage --disable-index-store', script)
-        self.assertIn('swift test --package-path StenoKit --enable-code-coverage --disable-index-store 2>&1', runs)
+        # The same options as the build, or everything compiles again, and the whole package suite.
+        [command] = re.findall(r'swift build --package-path StenoKit --build-tests ([^&>]*)', script.replace('\\\n', ' '))
+        [options] = re.findall(r"'--package-path', str\(PACKAGE\), (.*?)\]", (Path(__file__).parents[1] / 'package-tests.py').read_text(), re.S)
+        self.assertEqual([word for word in command.split() if not word.startswith('"')][:8], re.findall(r"'([^']+)'", options))
+        self.assertIn('-warnings-as-errors', options)
+        # In this order, or a deprecation in a newer Xcode stops every build.
+        self.assertIn("'OTHER_SWIFT_FLAGS=$(inherited) -warnings-as-errors -Wwarning DeprecatedDeclaration'", script)
+        self.assertNotIn('SWIFT_TREAT_WARNINGS_AS_ERRORS=', script)
+        self.assertIn('python3 scripts/ci/package-tests.py --log build/ci/package-tests.log', runs)
         self.assertNotIn('--filter', runs)
         self.assertNotIn('--skip', runs)
-        self.assertEqual(runs.count('scripts/ci/hosted-tests.py '), 1)
+        # Two whole runs, each with its own folders. The second runs even when the first failed.
+        hosted = [step for step in job['steps'] if 'hosted-tests.py' in step.get('run', '')]
+        self.assertEqual(len(hosted), 2)
+        self.assertEqual(hosted[0]['run'].replace('-1', '-2'), hosted[1]['run'])
+        for number, step in enumerate(hosted, 1):
+            self.assertEqual(step['if'], "${{ !cancelled() && steps.build.outcome == 'success' }}")
+            self.assertEqual(job['steps'][build]['id'], 'build')
+            self.assertIn(f'--output build/ci/hosted-{number} --renders build/ci/renders-{number}', step['run'])
         self.assertNotIn('--no-coverage', runs)
         # Every hosted run goes through the script that compares it with the sources.
         for direct in ('xcodebuild test ', 'test-without-building', '-only-testing', '-skip-testing'):
             self.assertNotIn(direct, runs)
-        self.assertIn('test -s build/ci/renders/app/render-matrix.csv', runs)
 
     def test_swift_analysis_resolves_packages_before_tracing_the_same_build(self):
         workflow = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/security.yml').read_text())
@@ -467,41 +474,13 @@ class WorkflowPolicyTests(unittest.TestCase):
         root = Path(__file__).parents[3]
         lock = json.loads((root / 'scripts/ci/runtime-lock.json').read_text())['whisper']
         workflow = POLICY.parse_workflow((root / '.github/workflows/security.yml').read_text())
-        checkouts = [step['with'] for step in workflow['jobs']['native-cpp']['steps']
-                     if str(step.get('uses', '')).startswith('actions/checkout@')
-                     and 'repository' in step.get('with', {})]
-        self.assertEqual(len(checkouts), 1)
-        self.assertEqual(f"https://github.com/{checkouts[0]['repository']}.git", lock['repository'])
-        self.assertEqual(checkouts[0]['ref'], lock['revision'])
-
-    def test_release_signs_only_after_full_validation_of_the_same_run(self):
-        root = Path(__file__).parents[3] / '.github/workflows'
-        release = POLICY.parse_workflow((root / 'release.yml').read_text())['jobs']
-        publish = POLICY.parse_workflow((root / 'publish-release.yml').read_text())['jobs']
-        for jobs in (release, publish):
-            for name in ('validate', 'security'):
-                self.assertEqual(jobs[name]['uses'], f'./.github/workflows/{name}.yml')
-                self.assertEqual(jobs[name]['needs'], 'preflight')
-                self.assertNotIn('if', jobs[name])
-        self.assertTrue({'preflight', 'validate', 'security'} <= set(release['sign']['needs']))
-        self.assertNotIn('if', release['sign'])
-        self.assertEqual(release['draft']['needs'], 'sign')
-        self.assertNotIn('if', release['draft'])
-        self.assertEqual(release['publish']['needs'], 'draft')
-        self.assertEqual(release['publish']['if'], 'inputs.publish_release')
-        self.assertTrue({'preflight', 'validate', 'security'} <= set(publish['publish']['needs']))
-        self.assertNotIn('if', publish['publish'])
-
-    def test_no_release_job_runs_after_a_failed_validation_or_scan(self):
-        # A dropped first try fails the called workflow even when its second try
-        # satisfies the gate, so a release then waits for a rerun.
-        root = Path(__file__).parents[3] / '.github/workflows'
-        checks = {'preflight', 'validate', 'security'}
-        for path in ('release.yml', 'publish-release.yml'):
-            jobs = POLICY.parse_workflow((root / path).read_text())['jobs']
-            for failed in (None, 'validate', 'security'):
-                with self.subTest(workflow=path, failed=failed):
-                    self.assertEqual(jobs_that_run(jobs, failed), set(jobs) if failed is None else checks)
+        for job in ('native-cpp', 'cpp-source'):
+            checkouts = [step['with'] for step in workflow['jobs'][job]['steps']
+                         if str(step.get('uses', '')).startswith('actions/checkout@')
+                         and 'repository' in step.get('with', {})]
+            self.assertEqual(len(checkouts), 1)
+            self.assertEqual(f"https://github.com/{checkouts[0]['repository']}.git", lock['repository'])
+            self.assertEqual(checkouts[0]['ref'], lock['revision'])
 
     def test_release_transfers_have_bounded_downloads_within_a_longer_job(self):
         jobs = POLICY.parse_workflow((Path(__file__).parents[3] / '.github/workflows/release.yml').read_text())['jobs']
@@ -509,11 +488,12 @@ class WorkflowPolicyTests(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertEqual(jobs[name]['timeout-minutes'], '30')
                 downloads = [step for step in jobs[name]['steps']
-                             if str(step.get('uses', '')).startswith('actions/download-artifact@')]
+                             if str(step.get('uses', '')).startswith('actions/download-artifact@') or '--download' in step.get('run', '')]
                 self.assertEqual(len(downloads), 1)
                 self.assertEqual(downloads[0].get('timeout-minutes'), '10')
                 # The download precedes every step that writes a release.
-                writes = [index for index, step in enumerate(jobs[name]['steps']) if 'release-publish.py' in step.get('run', '')]
+                writes = [index for index, step in enumerate(jobs[name]['steps'])
+                          if 'release-publish.py' in step.get('run', '') and '--download' not in step['run']]
                 self.assertTrue(writes)
                 self.assertLess(jobs[name]['steps'].index(downloads[0]), min(writes))
 

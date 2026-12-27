@@ -85,7 +85,6 @@ actor AppPreferencesStore {
 
     /// Writes `preferences`, keeping the previous file as a single backup copy.
     /// Fails without touching the file when an unreadable original can't be kept.
-    @discardableResult
     func save(_ preferences: AppPreferences) -> Result<Void, AppPreferencesStoreError> {
         var normalized = preferences
         normalized.normalize()

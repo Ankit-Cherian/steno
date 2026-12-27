@@ -12,6 +12,7 @@ struct PasteLastAvailabilityTests {
     // MARK: - The menu panel, driven the way MenuFlowTransitionTests drives it
 
     private func menu(for controller: DictationController) -> (MenuBarController, () -> GroveMenuPresenter?) {
+        RealPointer.ignore()
         var made: GroveMenuPresenter?
         let menu = MenuBarController(makePanelPresenter: {
             let presenter = GroveMenuPresenter(installsMonitors: false, reducesTransparency: { false },
@@ -24,7 +25,7 @@ struct PasteLastAvailabilityTests {
             made = presenter
             return presenter
         })
-        menu.observeInputLevel(of: controller)
+        menu.follow(controller)
         return (menu, { made })
     }
 

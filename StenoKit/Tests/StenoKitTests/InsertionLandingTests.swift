@@ -19,7 +19,7 @@ struct InsertionLandingTests {
     @Test("The cursor is found once the field shows it past the words")
     func arrives() async {
         // Tests share the processors, so this one is given all the time it needs.
-        let (landing, reads) = landing([.waiting, .waiting, .arrived(caret)], patience: .seconds(30))
+        let (landing, reads) = landing([.waiting, .waiting, .arrived(caret)], patience: eventualityCeiling)
         #expect(await landing.caret() == caret)
         #expect(reads.withLock { $0 } == 3)
     }
@@ -69,7 +69,8 @@ struct InsertionLandingTests {
         let field = Field()
         let landing = InsertionLanding(before: snapshot(selecting: .init(location: 40, length: selected)), inserted: text, client: field)
         field.cursor.withLock { $0 = 40 + text.utf16.count }
-        #expect(await landing.caret() == field.caret)
+        // An answer slower than the overlay's patience is refused, so a busy machine may need to ask again.
+        #expect(await eventually { await landing.caret() == field.caret })
         // One place short, one past, and what a click or an arrow key leaves.
         for elsewhere in [40 + text.utf16.count - 1, 40 + text.utf16.count + 1, 40, 41, 3, 190] {
             field.cursor.withLock { $0 = elsewhere }
@@ -83,8 +84,12 @@ struct InsertionLandingTests {
         let landing = InsertionLanding(before: snapshot(selecting: .init(location: 0, length: 0)), inserted: "Hello.", client: field)
         #expect(field.reads.withLock { $0 } == 0)
         field.cursor.withLock { $0 = 6 }
-        #expect(await landing.caret() == field.caret)
-        #expect(field.reads.withLock { $0 } == 1)
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        #expect(await eventually {
+            asked.withLock { $0 += 1 }
+            return await landing.caret() == field.caret
+        })
+        #expect(field.reads.withLock { $0 } == asked.withLock { $0 })
     }
 
     @Test("A cursor outside the window it is typed in doesn't count")

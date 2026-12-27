@@ -81,8 +81,12 @@ private final class SystemAudioInputEngine: AudioInputEngine {
     func removeTap() { engine.inputNode.removeTap(onBus: 0) }
     func startOperation() -> @Sendable () throws -> Void {
         // Handed over whole, as for the recorder: the engine is left alone until this returns.
-        nonisolated(unsafe) let engine = engine
-        return { try engine.start() }
+        // Xcode 26.3 doesn't know that an engine may cross threads.
+        struct Start: @unchecked Sendable {
+            let engine: AVAudioEngine
+            func run() throws { try engine.start() }
+        }
+        return Start(engine: engine).run
     }
     func stop() { engine.stop() }
 

@@ -26,7 +26,7 @@ struct DictationControllerCancelInteractionTests {
 
         #expect(await cancelTestEventually { @MainActor in controller.recordingLifecycleState == .idle })
         #expect(controller.status == "Transcription canceled.")
-        #expect(harness.media.ended == harness.media.begun)
+        #expect(await cancelTestEventually { @MainActor in harness.media.ended == harness.media.begun })
         #expect(await harness.transport.texts().isEmpty)
         #expect(await harness.history.recent(limit: 10).isEmpty)
         #expect(await harness.usage.recordedCount() == 0)

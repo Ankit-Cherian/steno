@@ -47,20 +47,19 @@ struct MicrophoneSettingsWiringTests {
 
     @Test("The open menu bar panel follows a microphone that connects and one chosen elsewhere")
     func openPanelFollowsMicrophones() async throws {
-        var connected = [Self.devices[0]]
-        let controller = controller(tester: Tester(), devices: { connected })
+        let connected = TestInput([Self.devices[0]])
+        let controller = controller(tester: Tester(), devices: { connected.value })
         defer { controller.teardown() }
         controller.microphone.refreshDevices()
         let presenter = GroveMenuPresenter(installsMonitors: false, present: { _ in }, dismiss: { _ in })
         let menuBar = MenuBarController(makePanelPresenter: { presenter })
-        menuBar.observeInputLevel(of: controller)
-        menuBar.observeMicrophones(of: controller)
+        menuBar.follow(controller)
         menuBar.toggleGrovePanel(keyboardInitiated: false)
         #expect(presenter.state.snapshot.devices.map(\.id) == ["builtin"])
 
-        connected = Self.devices
+        connected.value = Self.devices
         controller.microphone.refreshDevices()
-        _ = await eventuallyOnMain { presenter.state.snapshot.devices.count == 2 }
+        try #require(await eventuallyOnMain { presenter.state.snapshot.devices.count == 2 }, "the open panel kept its old list")
         #expect(presenter.state.snapshot.devices.map(\.id) == ["builtin", "usb"])
 
         controller.preferences.inputDeviceID = "usb"

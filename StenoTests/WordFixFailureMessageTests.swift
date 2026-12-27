@@ -19,7 +19,7 @@ struct WordFixFailureMessageTests {
     func failedFixShowsAMessage() async throws {
         let entry = F.entry("Dana met Bryan.")
         try await withDictation(entries: [entry]) { session, _ in
-            let feedback = GroveFeedback()
+            let feedback = GroveFeedback(), notes = ShownNotes(feedback)
             var announced: [String] = []
             feedback.announce = { announced.append($0) }
             let host = TransitionHost(controller: session.controller) {
@@ -43,10 +43,10 @@ struct WordFixFailureMessageTests {
             try #require(feedback.notice == nil, "probe: nothing is shown yet")
 
             try await host.press("Fix")
-            try #require(await host.settle { feedback.notice != nil }, "nothing was said: \(host.names())")
-            let message = try #require(feedback.notice?.text)
+            try #require(await host.settle { !notes.all.isEmpty }, "nothing was said: \(host.names())")
+            let note = try #require(notes.all.last), message = note.text
             #expect(!message.isEmpty)
-            #expect(feedback.notice?.tone == .caution)
+            #expect(note.tone == .caution)
             #expect(announced == [message], "VoiceOver heard \(announced)")
         }
     }
@@ -86,7 +86,7 @@ struct WordFixFailureMessageTests {
 
     @Test("A fix that History cannot save says so and leaves the words as they were")
     func unsavedFixShowsAMessage() async throws {
-        let feedback = GroveFeedback()
+        let feedback = GroveFeedback(), notes = ShownNotes(feedback)
         var announced: [String] = []
         feedback.announce = { announced.append($0) }
         try await withReader(feedback: feedback) { session, host in
@@ -94,10 +94,10 @@ struct WordFixFailureMessageTests {
 
             try setHistoryFolderWritable(false, of: session)
             try await host.press("Fix")
-            try #require(await host.settle { feedback.notice != nil }, "nothing was said: \(host.names())")
-            let message = try #require(feedback.notice?.text)
+            try #require(await host.settle { !notes.all.isEmpty }, "nothing was said: \(host.names())")
+            let note = try #require(notes.all.last), message = note.text
             #expect(message == "Unable to persist transcript history")
-            #expect(feedback.notice?.tone == .caution)
+            #expect(note.tone == .caution)
             #expect(announced == [message], "VoiceOver heard \(announced)")
             #expect(readerText(host)?.contains("Bryan") == true, "the reader says \(readerText(host) ?? "")")
         }
@@ -105,7 +105,7 @@ struct WordFixFailureMessageTests {
 
     @Test("An Undo that History cannot save says so and keeps the fix")
     func unsavedUndoShowsAMessage() async throws {
-        let feedback = GroveFeedback()
+        let feedback = GroveFeedback(), notes = ShownNotes(feedback)
         var announced: [String] = []
         feedback.announce = { announced.append($0) }
         try await withReader(feedback: feedback) { session, host in
@@ -117,10 +117,10 @@ struct WordFixFailureMessageTests {
 
             try setHistoryFolderWritable(false, of: session)
             try await host.press("Undo")
-            try #require(await host.settle { feedback.notice != nil }, "nothing was said: \(host.names())")
-            let message = try #require(feedback.notice?.text)
+            try #require(await host.settle { !notes.all.isEmpty }, "nothing was said: \(host.names())")
+            let note = try #require(notes.all.last), message = note.text
             #expect(message == "Unable to persist transcript history")
-            #expect(feedback.notice?.tone == .caution)
+            #expect(note.tone == .caution)
             #expect(announced == [message], "VoiceOver heard \(announced)")
             #expect(readerText(host)?.contains("Brian") == true, "the reader says \(readerText(host) ?? "")")
         }

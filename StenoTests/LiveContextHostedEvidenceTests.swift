@@ -1780,6 +1780,8 @@ private actor HostedClipboard: ClipboardService {
         self.ledger = ledger
     }
 
+    func setConcealedString(_ text: String) async throws { try await setString(text) }
+
     func setString(_ text: String) async throws {
         await ledger.record(.clipboardRecovery, data: Data(text.utf8))
         writes += 1
@@ -2481,12 +2483,7 @@ private func makeHostedWAV(
 
 @MainActor
 private func waitForHostedCondition(
-    attempts: Int = 400,
     condition: @escaping @MainActor () async -> Bool
 ) async throws {
-    for _ in 0..<attempts {
-        if await condition() { return }
-        try await Task.sleep(for: .milliseconds(5))
-    }
-    throw HostedEvidenceError.timedOut
+    guard await eventuallyOnMain(condition) else { throw HostedEvidenceError.timedOut }
 }

@@ -918,7 +918,8 @@ public actor SessionCoordinator {
     /// of it, including a refusal or recovery copy, is marked concealed.
     public func insertText(_ text: String, into target: AppContext, concealed: Bool) async -> InsertResult {
         guard !isShutDown else {
-            return InsertResult(status: .failed, method: .none, insertedText: text, errorMessage: "Steno is shutting down.")
+            return InsertResult(status: .failed, method: .none, insertedText: text, errorMessage: "Steno is shutting down.",
+                                copyIsConcealed: concealed ? true : nil)
         }
         #if os(macOS)
         let insertionGuard = InsertionTargetGuard(
@@ -1281,7 +1282,7 @@ public actor SessionCoordinator {
     }
 
     private func noSpeechResult() -> InsertResult {
-        InsertResult(status: .noSpeech, method: .none, insertedText: "")
+        InsertResult(status: .noSpeech, method: .none, insertedText: "", copyIsConcealed: nil)
     }
 
     private static func containsLetterOrDigit(_ text: String) -> Bool {

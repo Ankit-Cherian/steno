@@ -249,7 +249,7 @@ private struct FakeLiveFallbackEngine: TranscriptionEngine {
     func transcribe(audioURL: URL, request: TranscriptionRequest) async throws -> RawTranscript {
         _ = request
         try await state.recordFallback()
-        return RawTranscript(text: "fallback-\(audioURL.deletingPathExtension().lastPathComponent)")
+        return dictatedTranscript("fallback-\(audioURL.deletingPathExtension().lastPathComponent)")
     }
 }
 

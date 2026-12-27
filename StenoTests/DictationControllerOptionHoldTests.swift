@@ -53,16 +53,6 @@ private final class WatchdogClock {
 }
 
 @MainActor
-private func pollOnMain(seconds: Double, _ condition: @MainActor () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .milliseconds(Int(seconds * 1000))
-    while ContinuousClock.now < deadline {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(5))
-    }
-    return condition()
-}
-
-@MainActor
 @Suite("DictationControllerOptionHoldTests", .serialized)
 struct DictationControllerOptionHoldTests {
     /// 6 periods = 3 s; a stop needs only 2 readings without Option.
@@ -214,9 +204,9 @@ struct DictationControllerOptionHoldTests {
         try #require(!presenter.hostedEvidenceShownStates().contains { $0.isListening })
 
         hotkey.holdPastConfirmationWindow()
-        let isRecording = await pollOnMain(seconds: 5) { controller.isRecording }
-        let startedAt = await pollOnMain(seconds: 1) { controller.recordingStartedAt != nil }
-        let listening = await pollOnMain(seconds: 1) { presenter.hostedEvidenceShownStates().contains { $0.isListening } }
+        let isRecording = await eventuallyOnMain { controller.isRecording }
+        let startedAt = await eventuallyOnMain { controller.recordingStartedAt != nil }
+        let listening = await eventuallyOnMain { presenter.hostedEvidenceShownStates().contains { $0.isListening } }
         #expect(isRecording, "isRecording stayed false after the press was confirmed")
         #expect(startedAt, "recordingStartedAt stayed nil after the press was confirmed")
         #expect(listening, "the island never showed the listening state: \(presenter.hostedEvidenceShownStates())")
@@ -247,9 +237,9 @@ struct DictationControllerOptionHoldTests {
         try #require(!controller.isRecording)
 
         hotkey.holdPastConfirmationWindow()
-        let isRecording = await pollOnMain(seconds: 5) { controller.isRecording }
-        let startedAt = await pollOnMain(seconds: 1) { controller.recordingStartedAt != nil }
-        let listening = await pollOnMain(seconds: 1) { presenter.hostedEvidenceShownStates().contains { $0.isListening } }
+        let isRecording = await eventuallyOnMain { controller.isRecording }
+        let startedAt = await eventuallyOnMain { controller.recordingStartedAt != nil }
+        let listening = await eventuallyOnMain { presenter.hostedEvidenceShownStates().contains { $0.isListening } }
         #expect(isRecording)
         #expect(startedAt)
         #expect(listening)

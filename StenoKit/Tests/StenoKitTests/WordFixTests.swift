@@ -289,7 +289,7 @@ struct WordFixTests {
             LexiconEntry(term: "Kubernetis", preferred: "Kubernetes", scope: .global),
         ])
         let cleaned = try await RuleBasedCleanupEngine().cleanup(
-            raw: RawTranscript(text: "kubernetis is up"),
+            raw: dictatedTranscript("kubernetis is up"),
             profile: Self.profile,
             lexicon: await lexicon.snapshot()
         )
@@ -317,7 +317,7 @@ struct WordFixTests {
         #expect(fixed.futureCorrectionForLastFix() == LexiconEntry(term: "Kubernetis", preferred: "Kubernetes", scope: .global))
 
         let cleaned = try await RuleBasedCleanupEngine().cleanup(
-            raw: RawTranscript(text: "send teh plan to kubernetis"),
+            raw: dictatedTranscript("send teh plan to kubernetis"),
             profile: Self.profile,
             lexicon: await lexicon.snapshot()
         )

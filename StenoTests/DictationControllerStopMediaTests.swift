@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import Testing
 @testable import Steno
 @testable import StenoKit
@@ -191,7 +192,7 @@ struct QuitDuringMediaPauseTests {
         )
         let controller = makeTestDictationController(
             hotkey: ConfirmingHotkey(),
-            mediaInterruption: ObservedMediaService(inner: service, events: events),
+            mediaInterruption: ObservedMediaService(inner: service, events: events, settleLimit: hangGuardCeiling),
             coordinator: MediaReleaseCoordinator(events: events)
         )
         controller.pressToTalkStart()
@@ -217,27 +218,33 @@ struct QuitDuringMediaPauseTests {
     func quitNeverPlaysAnUnconfirmedPause() async throws {
         let events = MediaReleaseEventLog()
         let driver = IgnoredPauseMediaDriver(events: events)
+        // The waits Steno asks for are added up, because a slow Mac can take longer over them.
+        let asked = OSAllocatedUnfairLock(initialState: Duration.zero)
         let service = MacMediaInterruptionService(
             driver: driver,
             verificationDelays: MacMediaInterruptionService.defaultVerificationDelays,
             resumeVerificationDelays: productionResumeDelays,
-            sleep: { try? await Task.sleep(nanoseconds: $0) },
+            sleep: { nanoseconds in
+                asked.withLock { $0 += .nanoseconds(Int64(nanoseconds)) }
+                try? await Task.sleep(nanoseconds: nanoseconds)
+            },
             systemSupportsMediaPausing: true
         )
+        let media = ObservedMediaService(inner: service, events: events)
         let controller = makeTestDictationController(
             hotkey: ConfirmingHotkey(),
-            mediaInterruption: ObservedMediaService(inner: service, events: events),
+            mediaInterruption: media,
             coordinator: MediaReleaseCoordinator(events: events)
         )
         controller.pressToTalkStart()
         controller.pressToTalkConfirmed()
         let paused = await events.waitForCount("media.command.pause", 1)
         controller.pressToTalkStop()
-        let started = ContinuousClock.now
         await controller.teardownAndWait()
         try #require(paused)
         #expect(driver.commands.allSatisfy { $0 == .pause })
-        #expect(ContinuousClock.now - started < .seconds(6))
+        let limit = try #require(media.settleLimits.max(), "the quit never waited for the media")
+        #expect(limit + asked.withLock { $0 } < .seconds(6))
     }
 }
 

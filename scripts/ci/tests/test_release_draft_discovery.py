@@ -1,7 +1,9 @@
 """Draft creation receipts are verified without publishing or contacting GitHub."""
+import contextlib
 import copy
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -19,10 +21,7 @@ def load(name):
 
 
 publisher = load('release-publish')
-recovery = load('release-recovery')
-REPOSITORY = recovery.REPOSITORY
-VERSION = recovery.VERSION
-SHA = recovery.SOURCE
+REPOSITORY, VERSION, SHA = 'owner/repo', '1.0.0', 'a' * 40
 
 
 class DraftDiscoveryTests(unittest.TestCase):
@@ -39,8 +38,9 @@ class DraftDiscoveryTests(unittest.TestCase):
         (self.assets_root / 'release-manifest.json').write_text(json.dumps({
             'version': VERSION, 'source_sha': SHA, 'tag': 'v' + VERSION,
             'asset': filename, 'sha256': digest, 'notarized': True,
-            'architecture': 'arm64', 'minimum_macos': '13.0'}))
-        self.assets = publisher.validate_assets(self.assets_root, VERSION, SHA)
+            'architecture': 'arm64', 'minimum_macos': '13.0',
+            'workflow_run': f'https://github.com/{REPOSITORY}/actions/runs/7'}))
+        self.assets = publisher.validate_assets(self.assets_root, VERSION, SHA, REPOSITORY)
         self.receipt = {
             'id': 42, 'draft': True, 'prerelease': False,
             'tag_name': 'v' + VERSION, 'target_commitish': SHA,
@@ -58,14 +58,9 @@ class DraftDiscoveryTests(unittest.TestCase):
     def discover(self):
         return publisher.created_draft_receipt(REPOSITORY, VERSION, SHA, self.assets)
 
-    def run_create(self, recovery_path):
-        if recovery_path:
-            with mock.patch.object(recovery, 'verify_assets', return_value=(publisher, self.assets)), \
-                    mock.patch.object(recovery, 'release_notes', return_value='Reviewed notes'):
-                recovery.draft()
-        else:
-            with mock.patch.object(publisher.sys, 'argv', ['release-publish.py']):
-                publisher.main()
+    def create(self):
+        with mock.patch.object(publisher.sys, 'argv', ['release-publish.py']), contextlib.redirect_stdout(io.StringIO()):
+            publisher.main()
 
     def test_later_page_draft_is_refetched_by_numeric_id(self):
         pages = [[{'tag_name': 'v0.2.0'}], [self.receipt]]
@@ -120,52 +115,41 @@ class DraftDiscoveryTests(unittest.TestCase):
                     self.assertRaises(ValueError):
                 self.discover()
 
-    def test_both_creation_paths_retain_exact_verified_id(self):
-        for recovery_path in [False, True]:
-            self.output.write_text('')
-            with self.subTest(recovery_path=recovery_path), mock.patch.dict(publisher.os.environ, self.env), \
-                    mock.patch.object(publisher.subprocess, 'run') as create, \
-                    mock.patch.object(publisher.subprocess, 'check_output', side_effect=[
-                        '[[]]', json.dumps([[self.receipt]]), json.dumps(self.receipt)]) as read:
-                self.run_create(recovery_path)
-            create.assert_called_once()
-            self.assertEqual(create.call_args.args[0][:3], ['gh', 'release', 'create'])
-            self.assertIn('--verify-tag', create.call_args.args[0])
-            self.assertIn('--draft', create.call_args.args[0])
-            self.assertEqual(self.output.read_text(), 'release_id=42\n')
-            self.assertFalse(any('/releases/tags/' in str(call) for call in read.call_args_list))
-
-    def test_both_paths_stop_without_retry_on_ambiguous_create_or_read_failure(self):
-        for recovery_path in [False, True]:
-            for stage in ['create', 'listing', 'refetch', 'ambiguous']:
-                self.output.write_text('')
-                failure = subprocess.CalledProcessError(1, 'gh')
-                responses = ['[[]]']
-                if stage == 'listing':
-                    responses += [failure]
-                elif stage == 'refetch':
-                    responses += [json.dumps([[self.receipt]]), failure]
-                elif stage == 'ambiguous':
-                    responses += [json.dumps([[self.receipt, self.receipt]])]
-                with self.subTest(recovery_path=recovery_path, stage=stage), \
-                        mock.patch.dict(publisher.os.environ, self.env), \
-                        mock.patch.object(publisher.subprocess, 'run',
-                            side_effect=failure if stage == 'create' else None) as create, \
-                        mock.patch.object(publisher.subprocess, 'check_output', side_effect=responses), \
-                        self.assertRaises((ValueError, subprocess.CalledProcessError)):
-                    self.run_create(recovery_path)
-                create.assert_called_once()
-                self.assertEqual(self.output.read_text(), '')
-
-    def test_recovery_requires_reviewed_notes_before_exporting_id(self):
-        with mock.patch.dict(publisher.os.environ, self.env), \
-                mock.patch.object(publisher.subprocess, 'run'), \
+    def test_a_new_draft_reports_its_exact_id_and_disk_image(self):
+        summary = self.root / 'summary'
+        with mock.patch.dict(publisher.os.environ, {**self.env, 'GITHUB_STEP_SUMMARY': str(summary)}), \
+                mock.patch.object(publisher.subprocess, 'run') as create, \
                 mock.patch.object(publisher.subprocess, 'check_output', side_effect=[
-                    '[[]]', json.dumps([[self.receipt]]),
-                    json.dumps(dict(self.receipt, body='Unexpected notes'))]), \
-                self.assertRaises(ValueError):
-            self.run_create(True)
-        self.assertFalse(self.output.exists())
+                    '[[]]', json.dumps([[self.receipt]]), json.dumps(self.receipt)]) as read:
+            self.create()
+        create.assert_called_once()
+        command = create.call_args.args[0]
+        self.assertEqual(command[:3], ['gh', 'release', 'create'])
+        self.assertEqual(command[3], 'v' + VERSION)
+        for flag in ('--verify-tag', '--draft'):
+            self.assertIn(flag, command)
+        for option, value in (('--repo', REPOSITORY), ('--target', SHA)):
+            self.assertEqual(command[command.index(option) + 1], value)
+        self.assertEqual(command[-3:], self.assets)
+        digest = publisher.draft_digest(self.assets)
+        self.assertEqual(self.output.read_text(), f'release_id=42\ndigest={digest}\n')
+        self.assertIn(f'42:{digest}', summary.read_text())
+        self.assertIn(hashlib.sha256(b'test installer').hexdigest(), summary.read_text())
+        self.assertFalse(any('/releases/tags/' in str(call) for call in read.call_args_list))
+
+    def test_creation_stops_without_retry_on_ambiguous_create_or_read_failure(self):
+        for stage in ['create', 'listing', 'refetch', 'ambiguous']:
+            self.output.write_text('')
+            failure = subprocess.CalledProcessError(1, 'gh')
+            responses = {'create': [], 'listing': [failure], 'refetch': [json.dumps([[self.receipt]]), failure],
+                         'ambiguous': [json.dumps([[self.receipt, self.receipt]])]}[stage]
+            with self.subTest(stage=stage), mock.patch.dict(publisher.os.environ, self.env), \
+                    mock.patch.object(publisher.subprocess, 'run', side_effect=failure if stage == 'create' else None) as create, \
+                    mock.patch.object(publisher.subprocess, 'check_output', side_effect=['[[]]', *responses]), \
+                    self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                self.create()
+            create.assert_called_once()
+            self.assertEqual(self.output.read_text(), '')
 
 
 if __name__ == '__main__':

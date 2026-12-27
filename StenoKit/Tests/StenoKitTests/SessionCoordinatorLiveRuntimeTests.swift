@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import StenoKitTestSupport
 @testable import StenoKit
@@ -154,7 +155,7 @@ private final class GuardedLiveRuntimeFactory: WhisperRuntimeSessionFactory, @un
 
 private struct FallbackMarkerEngine: TranscriptionEngine {
     func transcribe(audioURL: URL, request: TranscriptionRequest) async throws -> RawTranscript {
-        RawTranscript(text: "fallback final")
+        dictatedTranscript("fallback final")
     }
 }
 
@@ -347,7 +348,7 @@ private actor RecordingLiveEngine: LiveTranscriptionEngine {
         request: TranscriptionRequest
     ) async throws -> RawTranscript {
         finishCalls += 1
-        return RawTranscript(text: "hello world")
+        return dictatedTranscript("hello world")
     }
 
     func cancelLiveTranscription(session: LiveTranscriptionSession) async {
@@ -355,7 +356,7 @@ private actor RecordingLiveEngine: LiveTranscriptionEngine {
     }
 
     func transcribe(audioURL: URL, request: TranscriptionRequest) async throws -> RawTranscript {
-        RawTranscript(text: "hello world")
+        dictatedTranscript("hello world")
     }
 }
 
@@ -578,14 +579,16 @@ func stopBetweenPollAndAppendKeepsLiveFinal() async throws {
     let sessionID = try await startLiveDictation(coordinator)
 
     await gate.arm()
-    for _ in 0..<500 where !(await gate.hasReached()) {
-        try await Task.sleep(for: .milliseconds(2))
-    }
-    try #require(await gate.hasReached())
-    // The pump holds a polled frame it has not appended yet.
+    try #require(await eventually { await gate.hasReached() })
+    // The pump holds a polled frame it has not appended yet. The completion has to be waiting
+    // for that frame before it moves on, and a slow machine must not use up its patience.
+    let completionWaits = OSAllocatedUnfairLock(initialState: false)
+    await coordinator.setLiveAppendWaitObserver { completionWaits.withLock { $0 = true } }
+    let stopped = ContinuousClock.now
+    await coordinator.setLiveAppendGraceClock(.init(now: { stopped }, sleep: { try await Task.sleep(for: $0) }))
     try await coordinator.endPressToTalkCapture(sessionID: sessionID)
     let completion = Task { try await coordinator.completePressToTalk(sessionID: sessionID) }
-    try await Task.sleep(for: .milliseconds(20))
+    #expect(await eventually { completionWaits.withLock { $0 } })
     await gate.release()
 
     let final = await outcome(of: completion)

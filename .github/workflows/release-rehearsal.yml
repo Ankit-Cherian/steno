@@ -17,6 +17,16 @@ on:
         default: signing
         type: choice
         options: [signing, full]
+      accept_failures:
+        description: 'For full: numbers of failed jobs on this commit that you looked into and accept, separated by commas'
+        required: false
+        default: ''
+        type: string
+      accept_entitlements_change:
+        description: 'The app asks macOS for other permissions than the last release did, and I reviewed that'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -37,6 +47,10 @@ jobs:
     env:
       RELEASE_VERSION: ${{ inputs.version }}
     steps:
+      - name: Refuse to run where machines cost money
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" = public
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -45,10 +59,12 @@ jobs:
       - name: Check hand-edited release facts at this commit
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/release-guard.py plan "$RELEASE_VERSION"
+        run: |
+          python3 scripts/ci/release-guard.py plan "$RELEASE_VERSION" ${{ inputs.accept_entitlements_change && '--accept-entitlements-change' || '' }}
 
   rehearse:
-    name: Rehearse release signing
+    # The name shows which rehearsal ran: only a full one builds and notarizes.
+    name: Rehearse release (${{ inputs.mode }})
     needs: plan
     runs-on: macos-15
     timeout-minutes: 120
@@ -56,12 +72,15 @@ jobs:
     environment: release
     permissions:
       contents: read
+      actions: read
+      checks: read
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       GGML_METAL_DEVICES: '0'
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_SHA: ${{ github.sha }}
       REHEARSAL_MODE: ${{ inputs.mode }}
+      ACCEPTED_FAILURES: ${{ inputs.accept_failures }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,6 +112,12 @@ jobs:
       - name: Prepare verified runtime source and models
         if: inputs.mode == 'full'
         run: bash scripts/ci/prepare-runtime.sh --root "$RUNNER_TEMP/steno-release-runtime"
+      # An approval can wait for days, and this signs a build that Apple records.
+      - name: Require complete and recent runs of this commit on main
+        if: inputs.mode == 'full'
+        run: python3 scripts/ci/main_runs.py release --sha "$RELEASE_SHA" --accept "$ACCEPTED_FAILURES"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Build, sign, notarize once, staple and verify with the release scripts
         if: inputs.mode == 'full'
         run: bash scripts/ci/release-sign.sh
@@ -125,7 +150,7 @@ jobs:
             "$RUNNER_TEMP"/steno-release-distribution/*.dmg
       - name: Preserve sanitized notarization receipt
         if: always() && inputs.mode == 'full'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notary-rehearsal-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/steno-release-distribution/release-notary-receipt.json
@@ -133,7 +158,7 @@ jobs:
           retention-days: 14
       - name: Preserve rehearsal hash summary
         if: always() && inputs.mode == 'full'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rehearsal-summary-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/steno-rehearsal-summary/rehearsal-summary.json

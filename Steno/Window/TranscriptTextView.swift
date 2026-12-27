@@ -29,7 +29,7 @@ struct TranscriptTextView: NSViewRepresentable {
     /// drawn in place of others (same UTF-16 length). Copying a selection writes this, not `text`.
     var storedText: String?
     /// Whether copying a selection marks it concealed, for words dictated into a password field.
-    var concealsCopy = false
+    let concealsCopy: Bool
     @Environment(\.quillTheme) private var theme
 
     func makeCoordinator() -> Coordinator { Coordinator() }

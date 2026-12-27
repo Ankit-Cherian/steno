@@ -432,7 +432,11 @@ struct DictationControllerInsertionBehaviourTests {
 
         controller.pasteLastDictation()
 
-        #expect(await insertionEventually { await harness.clipboard.latestValue == "Earlier words." })
+        // The copy comes first, then the status and the overlay in one step.
+        _ = await insertionEventually { @MainActor in
+            controller.status == "Secure text field—final text copied instead of typed."
+        }
+        #expect(await harness.clipboard.latestValue == "Earlier words.")
         #expect(await harness.transport.texts().isEmpty)
         #expect(controller.status == "Secure text field—final text copied instead of typed.")
         #expect(harness.presenter.hostedEvidenceRequestedStates().contains(
@@ -466,6 +470,7 @@ struct DictationControllerInsertionBehaviourTests {
         hotkey.onPasteLastShortcut?()
 
         #expect(await insertionEventually { await harness.transport.texts() == ["Earlier words."] })
+        _ = await insertionEventually { @MainActor in controller.status == "Last dictation typed." }
         try await Task.sleep(for: .milliseconds(300))
         #expect(await harness.transport.texts() == ["Earlier words."])
         #expect(await harness.engine.transcriptionCount() == 0)
@@ -529,7 +534,7 @@ struct DictationControllerInsertionBehaviourTests {
         #expect(controller.preferences.general.successNoticesShown == 20)
         #expect(harness.announcements.isEmpty)
 
-        let saved = await harness.preferencesStore.load()
+        let saved = await harness.savedPreferences { $0.general.successNoticesShown == 20 }
         #expect(saved.general.successNoticesShown == 20)
         await harness.finish()
     }
@@ -578,9 +583,10 @@ struct DictationControllerInsertionBehaviourTests {
 
         try await harness.dictate()
         #expect(await save.value)
-        try await Task.sleep(for: .milliseconds(100))
 
-        let saved = await harness.preferencesStore.load()
+        let saved = await harness.savedPreferences {
+            !$0.media.pauseDuringHandsFree && $0.general.successNoticesShown == 1
+        }
         #expect(saved.media.pauseDuringHandsFree == false)
         #expect(saved.general.successNoticesShown == 1)
         await harness.finish()
@@ -599,9 +605,10 @@ struct DictationControllerInsertionBehaviourTests {
         session.save(controller: controller)
 
         try await harness.dictate()
-        try await Task.sleep(for: .milliseconds(200))
 
-        let saved = await harness.preferencesStore.load()
+        let saved = await harness.savedPreferences {
+            !$0.media.pauseDuringHandsFree && $0.general.successNoticesShown == 1
+        }
         #expect(saved.media.pauseDuringHandsFree == false)
         #expect(saved.general.successNoticesShown == 1)
         #expect(controller.preferences.media.pauseDuringHandsFree == false)
@@ -798,14 +805,22 @@ final class InsertionBehaviourHarness {
         try #require(await insertionEventually { @MainActor in self.media.ended == self.media.begun })
     }
 
-    /// Records with Option and inserts.
+    /// Records with Option and inserts. Nothing is awaited before the press: a Settings save under
+    /// way may be replacing the runtime by then, and a press in that moment records nothing.
     func dictate() async throws {
-        let inserted = await transport.texts().count
         controller.pressToTalkStart()
+        let inserted = await transport.texts().count
         try #require(await insertionEventually { @MainActor in self.controller.isRecording })
         controller.pressToTalkStop()
         try #require(await insertionEventually { await self.transport.texts().count == inserted + 1 })
         try #require(await insertionEventually { @MainActor in self.controller.recordingLifecycleState == .idle })
+    }
+
+    /// The saved file once it holds what `condition` asks for, or as it is when that never comes.
+    func savedPreferences(_ condition: @escaping @Sendable (AppPreferences) -> Bool) async -> AppPreferences {
+        let store = preferencesStore
+        _ = await insertionEventually { condition(await store.load()) }
+        return await store.load()
     }
 
     func finish() async {

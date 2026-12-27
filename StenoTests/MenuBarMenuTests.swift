@@ -269,7 +269,7 @@ struct MenuBarLevelTests {
         let menuBar = MenuBarController()
         menuBar.reducesMotion = { false }
         menuBar.iconState = .recording
-        menuBar.observeInputLevel(of: controller)
+        menuBar.follow(controller)
 
         controller.inputLevels.send(0.9)
         #expect(menuBar.levelGate.frame == 3)
@@ -277,7 +277,7 @@ struct MenuBarLevelTests {
         let quiet = MenuBarController()
         quiet.reducesMotion = { true }
         quiet.iconState = .recording
-        quiet.observeInputLevel(of: controller)
+        quiet.follow(controller)
         controller.inputLevels.send(0.0)
         #expect(quiet.levelGate.frame == MenuBarIcon.staticRecordingFrame)
     }

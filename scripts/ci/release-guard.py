@@ -70,8 +70,8 @@ def validate_remote(repository, version, sha):
     if commit['sha'] != sha:
         raise ValueError("Remote release tag moved or no longer matches requested SHA")
     comparison = json.loads(run('gh', 'api', f'repos/{repository}/compare/main...{sha}'))
-    if comparison['status'] not in ('behind', 'identical'):
-        raise ValueError("Release commit is not on remote main")
+    if comparison['status'] != 'identical':
+        raise ValueError("Remote main has moved. It must stay at the release commit until the release is out")
 
 
 def setting(text, key):

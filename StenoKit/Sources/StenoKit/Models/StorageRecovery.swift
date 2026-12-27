@@ -16,14 +16,19 @@ public struct StorageRecoveryNotice: Sendable, Equatable, Identifiable {
         id: UUID = UUID(),
         message: String,
         fileURL: URL?,
-        recoverableText: String? = nil,
-        recoverableTextIsConcealed: Bool? = nil
+        recoverableText: String?,
+        recoverableTextIsConcealed: Bool?
     ) {
         self.id = id
         self.message = message
         self.fileURL = fileURL
         self.recoverableText = recoverableText
         self.recoverableTextIsConcealed = recoverableTextIsConcealed
+    }
+
+    /// A notice without any of the person's words.
+    public init(id: UUID = UUID(), message: String, fileURL: URL?) {
+        self.init(id: id, message: message, fileURL: fileURL, recoverableText: nil, recoverableTextIsConcealed: nil)
     }
 }
 

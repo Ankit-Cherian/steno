@@ -67,7 +67,6 @@ struct LiveTranscriptTrailTests {
         // Every spoken word carries its own number, so a missing or doubled one is certain.
         #expect(Set(shown).count == shown.count, "a word shows twice")
         #expect(shown == shown.sorted(), "words are out of order")
-        let missing = Set(0..<rehearsal.spokenCount).subtracting(shown)
         // A word the decoder misheard as it left the window stays misheard, but keeps its place. The
         // last word of all hasn't been decoded yet.
         let misheard = trail.words.text.split(separator: " ").filter { $0 == "hmm" || $0 == "um" }.count

@@ -86,7 +86,7 @@ func failedSaveRoutesToSavedPage() async throws {
         try? FileManager.default.removeItem(at: directory)
     }
     let store = AppPreferencesStore(storageURL: directory.appendingPathComponent("preferences.json"))
-    await store.save(.default)
+    try await store.save(.default).get()
     let controller = makeRoutingController(preferencesStore: store)
     defer { controller.teardown() }
     var draft = controller.preferences

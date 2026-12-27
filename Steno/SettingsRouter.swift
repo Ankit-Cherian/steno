@@ -58,11 +58,16 @@ final class SettingsRouter: ObservableObject {
     func openMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
         if let window = NSApp.windows.first(where: Self.isMainWindow) {
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            window.makeKeyAndOrderFront(nil)
+            Self.bringForward(window)
         } else {
             openWindow?(id: Self.mainWindowID)
         }
+    }
+
+    /// Ordering a window front leaves it in the Dock when it is minimized.
+    static func bringForward(_ window: NSWindow) {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
     }
 
     private static func isMainWindow(_ window: NSWindow) -> Bool {

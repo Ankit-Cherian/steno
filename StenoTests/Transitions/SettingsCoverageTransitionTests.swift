@@ -221,6 +221,24 @@ struct SettingsCoverageTransitionTests {
         #expect(await host.settle { host.node(named: "Remove kwill") == nil })
     }
 
+    @Test("A saved correction that can't apply says so next to it")
+    func correctionsThatCannotApply() async throws {
+        let controller = F.sampleController()
+        let steno = LexiconEntry(term: "stenoh", preferred: "Steno", scope: .global)
+        controller.preferences.lexiconEntries = [
+            steno,
+            LexiconEntry(term: "stenno", preferred: "Stenography", scope: .global, aliases: ["stenoh"]),
+            LexiconEntry(term: "code", preferred: "VS Code", scope: .global),
+            LexiconEntry(term: "kwill", preferred: "quill", scope: .app(bundleID: "")),
+        ]
+        let (host, _) = host(controller, section: .corrections)
+        defer { host.close() }
+        await host.settle { host.node(named: "Remove kwill") != nil }
+        let warnings = host.nodes().map(\.text).filter { $0.hasPrefix("Never applies") || $0.hasPrefix("Not used") }
+        #expect(warnings.count == 3, "\(warnings)")
+        #expect(warnings.contains { $0.contains("“code”") }, "nothing says that “code” is kept as spoken")
+    }
+
     @Test("A text shortcut typed and added appears in the list as a draft, and Remove takes it out")
     func textShortcuts() async throws {
         let controller = F.sampleController()
@@ -409,13 +427,15 @@ struct SettingsCoverageTransitionTests {
             guard let button = host.node(named: "Stop Test"), let meter = host.node(named: "Input level") else { return false }
             return meter.screenFrame.maxY <= button.screenFrame.minY
         }
-        #expect(await host.settle(timeout: .seconds(5)) { meterIsUnderTheButton() }, "the meter stayed beside the button")
+        #expect(await host.settle { meterIsUnderTheButton() }, "the meter stayed beside the button")
         #expect(host.nodes(named: "Input level").count == 1, "VoiceOver finds \(host.nodes(named: "Input level").count) input levels")
         try await host.press("Stop Test")
     }
 
     @Test("A test that cannot start says why, and the next one that runs clears it")
     func microphoneTestRefused() async throws {
+        MicrophoneTestModel.duration = .seconds(600)
+        defer { MicrophoneTestModel.duration = .seconds(5) }
         let tester = Tester()
         tester.refusal = .microphoneUnavailable
         let (host, controller) = microphoneHost(tester)

@@ -220,7 +220,7 @@ struct HistoryTransitionTests {
         let kept = F.entry(WindowSampleData.groceries, minutesAgo: 3)
         let (controller, directory) = try await storedController([doomed, kept])
         defer { controller.teardown(); try? FileManager.default.removeItem(at: directory) }
-        let feedback = GroveFeedback()
+        let feedback = GroveFeedback(), notes = ShownNotes(feedback)
         feedback.announce = { _ in }
         let host = host(controller, feedback: feedback, selected: doomed.id)
         defer { host.close() }
@@ -241,7 +241,7 @@ struct HistoryTransitionTests {
         #expect(host.node(named: HistoryRules.deleteOneTitle) == nil)
         #expect(await host.settle { readerText(host) == GroveFlowText.displayText(kept.cleanText) },
                 "the reader still shows the deleted dictation")
-        #expect(await host.settle { feedback.notice?.text == "Dictation deleted" })
+        #expect(await host.settle { notes.include("Dictation deleted") })
     }
 
     @Test("Clean Up Again rewrites the words in place with a note, and Restore puts the original back")

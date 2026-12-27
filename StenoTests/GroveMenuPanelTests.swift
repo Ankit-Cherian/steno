@@ -13,7 +13,7 @@ struct GroveMenuDesignSwitchTests {
         let menuBar = MenuBarController(makePanelPresenter: { presenter })
         let controller = makeTestDictationController(hotkey: NoHotkey())
         defer { controller.teardown() }
-        menuBar.observeInputLevel(of: controller)
+        menuBar.follow(controller)
 
         menuBar.toggleGrovePanel(keyboardInitiated: false)
         #expect(presenter.isShown)
@@ -103,7 +103,7 @@ struct GroveMenuPanelWindowTests {
         #expect(frame.minX == 1000)
         let before = frame.height
         presenter.state.toggle(.earlier)
-        try await Task.sleep(for: .milliseconds(100))
+        _ = await eventuallyOnMain { presenter.panel.frame.height > before }
         #expect(presenter.panel.frame.height > before)
         #expect(presenter.panel.frame.maxY == frame.maxY)
         presenter.close()
