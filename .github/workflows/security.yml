@@ -133,7 +133,7 @@ jobs:
           "$CODEQL" database create "$RUNNER_TEMP/cpp-source-database" --language=cpp --build-mode=none \
             --source-root=build/cpp-source --threads=0
           "$CODEQL" database analyze "$RUNNER_TEMP/cpp-source-database" codeql/cpp-queries:codeql-suites/cpp-security-extended.qls \
-            --format=sarif-latest --sarif-category=/language:c-cpp-source --output=build/codeql-results/cpp.sarif --threads=0
+            --format=sarifv2.1.0 --sarif-include-diagnostics --sarif-category=/language:c-cpp-source --output=build/codeql-results/cpp.sarif --threads=0
       - name: Require every shipped source in the scan
         if: steps.scope.outputs.needed != 'false'
         run: |

@@ -233,7 +233,7 @@ def inspect_sarif(document, category, records=None):
                 if object_value(notification, 'notification').get('level') == 'error':
                     message = notification.get('message')
                     text = message.get('text') if isinstance(message, dict) else None
-                    raise ScanError(f'CodeQL reported an execution error: {str(text)[:2000]}')
+                    raise ScanError(f'CodeQL reported an execution error: {json.dumps(str(text)[:2000])}')
         extensions = array_value(tool.get('extensions', []), 'tool.extensions')
         components = [driver] + extensions
         rule_maps = []
