@@ -29,7 +29,7 @@ struct GroveFlowText: View {
     var picksWord = false
     var onPickWord: ((NSRange) -> Void)?
     /// Whether the words came from a password field: copying a selection marks it concealed.
-    var concealsCopy = false
+    let concealsCopy: Bool
     /// The width the text flows to, kept by the owner so a popover can anchor to a word.
     @Binding var width: CGFloat
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize

@@ -59,7 +59,7 @@ protocol CaptureRecorder: AnyObject {
 extension AVAudioRecorder: CaptureRecorder {
     func startOperation() -> @Sendable () -> Bool {
         // Handed over whole: the capture service leaves the recorder alone until this returns.
-        nonisolated(unsafe) let recorder = self
+        let recorder = self
         return { recorder.record() }
     }
 
@@ -500,7 +500,6 @@ public final class MacAudioCaptureService: NSObject, AudioCaptureService, AVAudi
         _ recorder: AVAudioRecorder,
         _ body: @escaping @MainActor @Sendable (MacAudioCaptureService, AVAudioRecorder) -> Void
     ) {
-        nonisolated(unsafe) let recorder = recorder
         if Thread.isMainThread {
             MainActor.assumeIsolated { body(self, recorder) }
         } else {

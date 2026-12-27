@@ -213,7 +213,7 @@ public struct InsertResult: Sendable, Codable, Equatable {
         usageAnalyticsWarning: String? = nil,
         pasteAttempted: Bool? = nil,
         copyReason: InsertionCopyReason? = nil,
-        copyIsConcealed: Bool? = nil
+        copyIsConcealed: Bool?
     ) {
         self.status = status
         self.method = method

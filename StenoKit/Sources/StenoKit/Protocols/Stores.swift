@@ -143,7 +143,8 @@ public extension InsertionServiceProtocol {
                 status: .failed,
                 method: .none,
                 insertedText: text,
-                errorMessage: "Insertion canceled."
+                errorMessage: "Insertion canceled.",
+                copyIsConcealed: nil
             )
         }
         return await insert(
@@ -201,13 +202,13 @@ public extension InsertionServiceProtocol {
         commitAuthorization: InsertionCommitAuthorization
     ) async -> InsertResult {
         _ = reason
-        _ = concealed
         _ = commitAuthorization
         return InsertResult(
             status: .failed,
             method: .none,
             insertedText: text,
-            errorMessage: "No clipboard is available to copy the text."
+            errorMessage: "No clipboard is available to copy the text.",
+            copyIsConcealed: concealed ? true : nil
         )
     }
     #endif

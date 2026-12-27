@@ -191,7 +191,7 @@ public struct UsageEvent: Codable, Sendable, Equatable, Identifiable {
 
     /// The same, for a dictation whose counts are already exact: they are kept, so its text is not read.
     static func backfilled(from entry: TranscriptEntry, keepingCountsOf saved: UsageEvent) -> UsageEvent {
-        let duration = max(0, entry.durationMS ?? 0)
+        let duration = max(0, entry.durationMS)
         return UsageEvent(
             id: entry.id,
             createdAt: entry.createdAt,

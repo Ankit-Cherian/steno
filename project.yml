@@ -62,6 +62,13 @@ targets:
       # The acceptance sources compile here with their flag so their tests can
       # run without launching the acceptance app.
       - path: Steno/Acceptance
+      # Shared with the package tests.
+      - path: StenoKit/Tests/StenoKitTests/GuardProblem.swift
+      - path: StenoKit/Tests/StenoKitTests/InsertionProductionPathSupport.swift
+      - path: StenoKit/Tests/StenoKitTests/JSONPlace.swift
+      - path: StenoKit/Tests/StenoKitTests/OrdinaryWords.swift
+      - path: StenoKit/Tests/StenoKitTests/SimulatedMediaMac.swift
+      - path: StenoKit/Tests/StenoKitTests/TestDirectory.swift
     settings:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) STENO_ACCEPTANCE"
@@ -74,3 +81,5 @@ targets:
       - target: Steno
       - package: StenoKit
         product: StenoBenchmarkCore
+      - package: StenoKit
+        product: StenoKitTestSupport

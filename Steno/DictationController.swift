@@ -135,7 +135,7 @@ extension DictationSessionCoordinating {
     func restoreDiscardedRecording(sessionID: SessionID) async {}
 
     func insertText(_ text: String, into target: AppContext) async -> InsertResult {
-        InsertResult(status: .failed, method: .none, insertedText: text, errorMessage: "Insertion is unavailable.")
+        InsertResult(status: .failed, method: .none, insertedText: text, errorMessage: "Insertion is unavailable.", copyIsConcealed: nil)
     }
 
     /// A coordinator that cannot conceal a copy inserts as before.

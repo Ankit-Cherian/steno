@@ -141,7 +141,12 @@ public struct BenchmarkArtifactIdentity: Sendable, Codable, Equatable {
         )
     }
 
-    private static func repositoryRoot(startingAt url: URL) -> URL? {
+    static func repositoryRoot(
+        startingAt url: URL,
+        holdsRepository: (URL) -> Bool = {
+            FileManager.default.fileExists(atPath: $0.appendingPathComponent(".git").path)
+        }
+    ) -> URL? {
         var candidate = url.standardizedFileURL
         var isDirectory: ObjCBool = false
         if !FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory)
@@ -150,9 +155,7 @@ public struct BenchmarkArtifactIdentity: Sendable, Codable, Equatable {
         }
 
         while true {
-            if FileManager.default.fileExists(
-                atPath: candidate.appendingPathComponent(".git").path
-            ) {
+            if holdsRepository(candidate) {
                 return candidate
             }
 

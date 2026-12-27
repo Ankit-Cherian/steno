@@ -81,7 +81,7 @@ private final class SystemAudioInputEngine: AudioInputEngine {
     func removeTap() { engine.inputNode.removeTap(onBus: 0) }
     func startOperation() -> @Sendable () throws -> Void {
         // Handed over whole, as for the recorder: the engine is left alone until this returns.
-        nonisolated(unsafe) let engine = engine
+        let engine = engine
         return { try engine.start() }
     }
     func stop() { engine.stop() }
