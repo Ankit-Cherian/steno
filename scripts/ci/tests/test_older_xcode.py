@@ -30,8 +30,8 @@ class OlderXcodeTests(unittest.TestCase):
         return tools
 
     def test_only_the_same_compiler_and_sdk_count(self):
-        for version, sdk, problem in ((OLDER.SWIFT, OLDER.SDK, None), ('6.4.2', OLDER.SDK, 'have Swift 6.4.2'),
-                                      (OLDER.SWIFT + '.1', OLDER.SDK, 'have Swift'), (OLDER.SWIFT, '27.2', 'no macOS')):
+        for version, sdk, problem in (('6.2.4', OLDER.SDK, None), ('6.2.3', OLDER.SDK, None), ('6.4.2', OLDER.SDK, 'have Swift 6.4.2'),
+                                      ('6.2.4.1', OLDER.SDK, 'have Swift'), ('6.2.4', '27.2', 'no macOS')):
             with self.subTest(version=version, sdk=sdk), tempfile.TemporaryDirectory() as folder:
                 found = OLDER.tools_problem(self.tools(folder, version, sdk))
                 if problem:
@@ -46,7 +46,8 @@ class OlderXcodeTests(unittest.TestCase):
         self.assertNotIn('@Entry', result)
         for part in ('defaultValue: Int? { nil }', 'defaultValue: Bool { false }', 'defaultValue: Theme { .resolve(x: 1) }', 'var c: Theme { get {'):
             self.assertIn(part, result)
-        self.assertEqual(OLDER.written_out('// About @Entry var\n'), '// About @Entry var\n')
+        for comment in ('// About @Entry var\n', '    // @Entry var count = 0\n', '/// Like @Entry var theme: Theme\n'):
+            self.assertEqual(OLDER.written_out(comment), comment)
 
     def test_an_entry_that_cannot_be_read_stops_the_check(self):
         for source in ('@Entry var a = Theme()\n', '@Entry var a: Theme\n', '@Entry public var a: Int?\n'):
@@ -62,6 +63,21 @@ class OlderXcodeTests(unittest.TestCase):
         listed = {name for name in tests if name.startswith('StenoKit/')}
         self.assertEqual(listed, set(re.findall(r'- path: (StenoKit/\S+\.swift)', (ROOT / 'project.yml').read_text())))
         self.assertTrue(listed)
+
+    def test_a_shared_file_that_cannot_be_read_stops_the_check(self):
+        for line, readable in (('- path: "StenoKit/Tests/A.swift"', True), ('- path: StenoKit/Tests/A.swift', True),
+                               ('- {path: StenoKit/Tests/A.swift}', False), ('- path: StenoKit/Tests/Folder', False)):
+            with self.subTest(line=line), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder) / 'root'
+                for name in ('Steno/App.swift', 'StenoTests/AppTests.swift', 'StenoKit/Tests/A.swift'):
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).touch()
+                (root / 'project.yml').write_text(f'sources:\n  {line}\n')
+                if readable:
+                    self.assertIn('StenoKit/Tests/A.swift', OLDER.copy_sources(root, Path(folder) / 'copy')[1])
+                else:
+                    with self.assertRaises(ValueError):
+                        OLDER.copy_sources(root, Path(folder) / 'copy')
 
     def test_missing_tools_are_reported_and_never_pass(self):
         script = (ROOT / 'scripts/ci/older-xcode.py').read_text().replace("TOOLS = Path('/Library/Developer/CommandLineTools')", "TOOLS = Path('/nowhere')")

@@ -225,7 +225,10 @@ def inspect_sarif(document, category, records=None):
         if not isinstance(identifier, str) or not (identifier == category or identifier.startswith(category + '/')):
             raise ScanError(f'analysis category does not match {category}: {identifier}')
         matched = True
-        for invocation in array_value(run.get('invocations', []), 'invocations'):
+        invocations = array_value(run.get('invocations'), 'invocations')
+        if not invocations:
+            raise ScanError('CodeQL did not say whether it finished')
+        for invocation in invocations:
             invocation = object_value(invocation, 'invocation')
             if invocation.get('executionSuccessful') is not True:
                 raise ScanError('CodeQL reported an unsuccessful invocation')

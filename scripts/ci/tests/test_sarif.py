@@ -129,6 +129,14 @@ class SarifGateTests(unittest.TestCase):
             with self.assertRaises(GATE.ScanError):
                 GATE.inspect_sarif(self.document, CATEGORY)
 
+    def test_a_scan_that_does_not_say_it_finished_fails(self):
+        self.run['invocations'] = []
+        with self.assertRaises(GATE.ScanError):
+            GATE.inspect_sarif(self.document, CATEGORY)
+        del self.run['invocations']
+        with self.assertRaises(GATE.ScanError):
+            GATE.inspect_sarif(self.document, CATEGORY)
+
     def test_an_execution_error_says_what_went_wrong(self):
         self.run['invocations'] = [{'executionSuccessful': True, 'toolExecutionNotifications': [
             {'level': 'error', 'message': {'text': 'Extraction failed in engine/src/a.cpp'}}]}]
@@ -170,6 +178,7 @@ class ReviewedFindingTests(unittest.TestCase):
         self.source.write_text(SOURCE)
         self.document = {'version': '2.1.0', 'runs': [{
             'automationDetails': {'id': SCAN + '/'},
+            'invocations': [{'executionSuccessful': True}],
             'tool': {'driver': {'name': 'CodeQL', 'rules': [
                 {'id': name, 'properties': {'security-severity': '7.5', 'tags': ['security']}} for name in ('cpp/path-injection', 'cpp/other')]}},
             'results': [self.finding()]}]}

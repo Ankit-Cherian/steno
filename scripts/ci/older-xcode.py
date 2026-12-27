@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Compile Steno with the compiler that GitHub and the releases use.
+"""Compile Steno with the compiler that GitHub and the releases use, or its closest relative.
 
 GitHub's Macs have an older Xcode than the maintainer may have. Code that only the
 newer one accepts would pass every check here and stop main after the merge. Apple's
-Command Line Tools for that Xcode hold the same compiler and SDK, so this compiles
-the package, its tests, the app and the app tests with them. It runs nothing.
+Command Line Tools for that Xcode hold the same compiler and SDK, and those for the
+one before it the same SDK and a compiler that is one small update older. This compiles
+the package, its tests, the app and the app tests with either. It runs nothing.
 
 Those tools have no macro for @Entry, so the app is compiled from a copy in which
 each one is written out by hand.
@@ -20,12 +21,14 @@ import sys
 import time
 
 # What GitHub builds with. test_older_xcode.py compares it with every workflow.
-XCODE, SWIFT, SDK = '26.3', '6.2.3', '26.2'
+XCODE, SDK = '26.3', '26.2'
+# Xcode 26.3 has Swift 6.2.4, and 26.2 has 6.2.3.
+SWIFT = ('6.2.4', '6.2.3')
 TOOLS = Path('/Library/Developer/CommandLineTools')
 ROOT = Path(__file__).resolve().parents[2]
 # As in build-tests.sh.
 STRICT = ['-warnings-as-errors', '-Wwarning', 'DeprecatedDeclaration']
-ENTRY = re.compile(r'@Entry\s+var\s+(\w+)[ \t]*(?::([^=\n]+))?(?:=(.+))?')
+ENTRY = re.compile(r'^([ \t]*)@Entry\s+var\s+(\w+)[ \t]*(?::([^=\n]+))?(?:=(.+))?', re.MULTILINE)
 
 
 def tools_problem(tools):
@@ -35,8 +38,8 @@ def tools_problem(tools):
     except (OSError, subprocess.CalledProcessError):
         return f'there are no Command Line Tools in {tools}'
     found = re.search(r'Apple Swift version (\S+)', version)
-    if not found or found[1] != SWIFT:
-        return f'the Command Line Tools have Swift {found[1] if found else "of an unknown version"}, not {SWIFT}'
+    if not found or found[1] not in SWIFT:
+        return f'the Command Line Tools have Swift {found[1] if found else "of an unknown version"}, not {SWIFT[0]}'
     if not (tools / f'SDKs/MacOSX{SDK}.sdk').is_dir():
         return f'the Command Line Tools have no macOS {SDK} SDK'
     return None
@@ -45,15 +48,15 @@ def tools_problem(tools):
 def written_out(source):
     """The source with each @Entry as the code that the macro stands for."""
     def expand(match):
-        name, kind, value = match[1], (match[2] or '').strip(), (match[3] or '').strip()
+        indent, name, kind, value = match[1], match[2], (match[3] or '').strip(), (match[4] or '').strip()
         if not kind and value in ('true', 'false'):
             kind = 'Bool'
         if not value and kind.endswith('?'):
             value = 'nil'
         if not kind or not value:
             raise ValueError(f'give {name} a type, so that this check can write out its @Entry')
-        return (f'var {name}: {kind} {{ get {{ self[EntryKey_{name}.self] }} set {{ self[EntryKey_{name}.self] = newValue }} }}\n'
-                f'    private struct EntryKey_{name}: EnvironmentKey {{ static var defaultValue: {kind} {{ {value} }} }}')
+        return (f'{indent}var {name}: {kind} {{ get {{ self[EntryKey_{name}.self] }} set {{ self[EntryKey_{name}.self] = newValue }} }}\n'
+                f'{indent}private struct EntryKey_{name}: EnvironmentKey {{ static var defaultValue: {kind} {{ {value} }} }}')
     result = ENTRY.sub(expand, source)
     if re.search(r'^[^/\n"]*@Entry\b', result, re.MULTILINE):
         raise ValueError('an @Entry is written in a way that this check cannot read')
@@ -63,7 +66,10 @@ def written_out(source):
 def copy_sources(root, copy):
     """The Swift files of the app and of its tests, as project.yml groups them.
     Only these are compiled, so a file left in the copy by an earlier run does no harm."""
-    shared = re.findall(r'- path: (StenoKit/Tests/\S+\.swift)', (root / 'project.yml').read_text())
+    project = (root / 'project.yml').read_text()
+    shared = re.findall(r'''^\s*- path: ["']?(StenoKit/Tests/[^"'\s]+\.swift)["']?\s*$''', project, re.MULTILINE)
+    if len(shared) != project.count('StenoKit/Tests/'):
+        raise ValueError('project.yml lists package test files in a way that this check cannot read')
     app, tests = [], []
     for path in sorted([*(root / 'Steno').rglob('*.swift'), *(root / 'StenoTests').rglob('*.swift'), *(root / name for name in shared)]):
         name = path.relative_to(root)
@@ -116,7 +122,7 @@ def main():
     testing = ['-F', str(TOOLS / 'Library/Developer/Frameworks'), '-plugin-path', str(TOOLS / 'usr/lib/swift/host/plugins/testing'),
                '-Xfrontend', '-disable-cross-import-overlays']
     package = ['xcrun', 'swift', 'build', '--build-tests', '--disable-index-store', '--package-path', str(ROOT / 'StenoKit'),
-               '--scratch-path', str(output / 'package')]
+               '--scratch-path', str(output / 'package'), '--sdk', str(TOOLS / f'SDKs/MacOSX{SDK}.sdk')]
     for option in [*STRICT, *testing]:
         package += ['-Xswiftc', option]
     try:
@@ -145,9 +151,9 @@ def main():
     with ThreadPoolExecutor(2) as pool:
         passed = [future.result() for future in [pool.submit(check_app), pool.submit(check_tests)]]
     if not all(passed):
-        print(f'Error: Xcode {XCODE}, which GitHub and the releases use, does not accept this code.', file=sys.stderr)
+        print(f'Error: the older compiler does not accept this code, so Xcode {XCODE} on GitHub would probably refuse it too.', file=sys.stderr)
         return 1
-    print(f'Xcode {XCODE} accepts the package, the app and their tests.')
+    print('The older compiler accepts the Debug code of the package, the app and their tests.')
     return 0
 
 

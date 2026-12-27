@@ -50,7 +50,7 @@ The recorded speech check needs recordings that are not in the repository. Witho
 
 #### The older Xcode
 
-GitHub and the releases build with Xcode 26.3. A newer one accepts some code that it refuses, and main would then fail after the merge. `older-xcode.py` compiles the package, the app and their tests with the same compiler and SDK. They come with Apple's "Command Line Tools for Xcode 26.3", which can be installed beside a newer Xcode. If a macOS update replaces them, `check.sh` says so and the result does not count for a merge until you install them again from [Apple's downloads](https://developer.apple.com/download/all/).
+GitHub and the releases build with Xcode 26.3. A newer one accepts some code that it refuses, and main would then fail after the merge. `older-xcode.py` compiles the package, the app and their tests with the tools from Apple's "Command Line Tools for Xcode 26.3", which can be installed beside a newer Xcode. Those for Xcode 26.2 also count: they have the same SDK, and Swift 6.2.3 instead of 6.2.4. If a macOS update replaces them, `check.sh` says so and the result does not count for a merge until you install them again from [Apple's downloads](https://developer.apple.com/download/all/).
 
 ### Test, post and merge
 
@@ -102,7 +102,7 @@ GitHub also emails about a failed run on main if [notifications](maintainers/git
 - **Two C++ scans.** Pull requests use one that needs no Mac and no build. It reads the files listed in `cpp-scan-files.txt` from the patched engine and the helper. The scan on main follows a real build. It fails if it read a shipped file that the list leaves out.
 - **The Swift scan** needs a Mac and more than 20 minutes, so it runs only on main. A Swift finding can therefore appear just after a merge. It stops the next merge and any release.
 
-- **The older Xcode.** `older-xcode.py` finds code that the compiler of GitHub and the releases refuses. It doesn't link or run anything with it, so a difference that shows only when Steno runs still appears first on main.
+- **The older Xcode.** `older-xcode.py` finds code that the compiler of GitHub and the releases refuses. It compiles the Debug code and runs nothing. Code that is only in a Release build, and a difference that shows only when Steno runs, still appear first on main.
 
 Microphones, inserting text in other apps, permissions, media apps and the oldest supported macOS need a person. They are on the [release checklist](release/1.2-checklist.md).
 
