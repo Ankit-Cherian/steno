@@ -104,14 +104,13 @@ The speech helper communicates through inherited process pipes, with no HTTP ser
 
 ## 5) Automated checks
 
-Run `scripts/check.sh` before you open a pull request. It regenerates `Steno.xcodeproj` with the pinned XcodeGen, runs the StenoKit package tests, builds the app, and runs the hosted tests. It fails if a test helper process is still running at the end. Add `--clean` to discard the package build and derived data first. CI runs the same checks in its own jobs, which the [CI guide](docs/ci-cd.md) explains.
+Run `scripts/check.sh` before you open a pull request. It runs what your changes need, from the package and app tests to the speech engine tests, and builds the app under a test identifier so that an installed Steno is left alone. Add `--clean` to start from an empty build. The [contribution guide](CONTRIBUTING.md#local-checks) explains the options.
 
 You can also run the steps yourself. These checks do not require a signed app, microphone session, or media player:
 
 ```bash
 swift test --package-path StenoKit
 xcodegen generate
-xcodebuild test -project Steno.xcodeproj -scheme Steno -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
 xcodebuild build -project Steno.xcodeproj -scheme Steno -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
 ```
 
