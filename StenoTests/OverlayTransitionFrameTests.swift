@@ -116,15 +116,14 @@ struct OverlayTransitionFrameTests {
     }
 
     /// Two pictures begun within one display frame can come back in either order, and the fade starts
-    /// fast. Puts such a pair right, once, when they are no further apart than the fade goes in that time.
+    /// fast. Puts the first such pair right, and no other, when they are no further apart than the fade
+    /// goes in that time.
     private static func inOrder(_ pictures: [(time: CFTimeInterval, opacity: Double)]) -> [(time: CFTimeInterval, opacity: Double)] {
-        var ordered = pictures, index = 1
-        while index < ordered.count {
-            let (one, two) = (ordered[index - 1], ordered[index])
-            let isPair = two.time - one.time < 1.0 / 60 && (0.05...0.25).contains(two.opacity - one.opacity)
-            if isPair { ordered.swapAt(index - 1, index) }
-            index += isPair ? 2 : 1
+        var ordered = pictures
+        let pair = pictures.indices.dropFirst().first {
+            pictures[$0].time - pictures[$0 - 1].time < 1.0 / 60 && (0.05...0.25).contains(pictures[$0].opacity - pictures[$0 - 1].opacity)
         }
+        if let pair { ordered.swapAt(pair - 1, pair) }
         return ordered
     }
 
@@ -132,6 +131,7 @@ struct OverlayTransitionFrameTests {
         ([1, 0.918, 0.976, 0.7, 0], true),
         ([1, 0.9, 0.1, 0.9, 0.1, 0], false),
         ([1, 0.6, 0.8, 0.6, 0.8, 0], false),
+        ([1, 0.8, 1, 0.6, 0.8, 0.4], false),
         ([0.5, 0, 1], false),
     ])
     func swappedPictures(opacities: [Double], areFine: Bool) {

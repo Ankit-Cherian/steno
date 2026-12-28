@@ -411,6 +411,8 @@ private final class UndoWindowHarness {
         )
         presenter = WaveformOverlayPresenter(observeAccessibilityChanges: false)
         presenter.hostedEvidencePrepareOffscreen()
+        // Undo stays up until it is pressed, also on a busy Mac.
+        presenter.clock = { 0 }
         var provider: (@MainActor () -> AppContext)?
         controller = DictationController(
             hotkey: hotkey,
