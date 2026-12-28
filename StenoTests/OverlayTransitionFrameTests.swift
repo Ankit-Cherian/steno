@@ -137,6 +137,17 @@ struct OverlayTransitionFrameTests {
           .enabled("the window server must be drawing; it is not while the displays sleep") { await WindowFrameRecorder.canCaptureWindows },
           arguments: restarts)
     func restartAppearsFresh(restart: Restart) async throws {
+        // Again when the restart came too late or no picture shows the card. A Mac that is slow to hand
+        // back a picture can let the result leave first, and that is another test.
+        let deadline = ContinuousClock.now + hangGuardCeiling
+        while ContinuousClock.now < deadline {
+            if try await restartWasSeen(restart, isLast: false) { return }
+        }
+        _ = try await restartWasSeen(restart, isLast: true)
+    }
+
+    /// Returns false, with nothing judged, when the restart didn't come over a card in a picture.
+    private func restartWasSeen(_ restart: Restart, isLast: Bool) async throws -> Bool {
         final class Box { var rect: CGRect? }
         let label = Box()
         let recording = try await record(live: false, name: "regression-\(restart.testDescription)-b", to: Self.frameOutput, steps: [
@@ -144,12 +155,26 @@ struct OverlayTransitionFrameTests {
         ] + Self.waitUntilSeen(.milliseconds(1_000)) + [
             Self.transcribe(.zero), Self.insert(.milliseconds(300)),
             Step(after: .milliseconds(200), label: "measure the result's words") { label.rect = $0.hostedEvidenceLayout().frames[.title] },
-            restart.whileLeaving
-                ? Step(after: .zero, marks: Self.leaving, label: "call show(listening)") { $0.show(state: .listening(handsFree: false, elapsedSeconds: 0)) }
-                : Self.listen(.milliseconds(restart.milliseconds - 200)),
-        ] + Self.waitUntilSeen(.milliseconds(1_200)))
+        ] + (restart.whileLeaving
+            ? [Step(after: .zero, marks: Self.leaving, label: "call show(listening)") { $0.show(state: .listening(handsFree: false, elapsedSeconds: 0)) }]
+            // The full card has to be in a picture, or one shown a moment too long can't be told from a fault.
+            : Self.waitUntilSeen(.milliseconds(restart.milliseconds - 200)) + [Self.listen()])
+        + Self.waitUntilSeen(.milliseconds(1_200)))
         let words = try #require(label.rect, "the result showed words")
         let restarted = try #require(recording.marks.last { $0.label == "call show(listening)" }?.time)
+        let inserted = try #require(recording.time(of: "call show(inserted)"))
+        // The window server can go on showing the card, at its full size, for a moment after the restart.
+        // The card is the widest picture of the result: the last one before the restart is stamped when
+        // it was begun, and can already show the new island.
+        let seen = recording.visibleFrames.filter { $0.time > inserted && $0.time < restarted }
+            .compactMap { $0.opaqueBox() }.max { $0.width < $1.width }
+        let hadLeft = recording.marks(after: inserted, upTo: restarted).contains { mark in Self.leaving.contains { mark.label.contains($0) } }
+        if seen == nil || hadLeft != restart.whileLeaving, !isLast {
+            print("\(restart): no restart over a card in a picture, again")
+            return false
+        }
+        let card = try #require(seen, "\(restart): the result showed before the restart")
+        try #require(hadLeft == restart.whileLeaving, "\(restart): the restart came at the wrong moment")
         let presented = recording.marks.filter { $0.time >= restarted && $0.label.hasPrefix("present") }
         #expect(presented.first?.label.contains("visible=false") == true,
                 "\(restart): presented as \(presented.first?.label ?? "nothing")")
@@ -163,21 +188,16 @@ struct OverlayTransitionFrameTests {
         let settled = recording.visibleFrames.filter { $0.time > started && $0.time < stopped }
         try #require(!settled.isEmpty, "\(restart): the first listening island showed")
         let fresh = settled.map { $0.brightness(in: words) }.max() ?? 0
-        // The window server can go on showing the card, at its full size, for a moment after that. The
-        // card is the widest picture of the result: the last one before the restart is stamped when
-        // it was begun, and can already show the new island.
-        let inserted = try #require(recording.time(of: "call show(inserted)"))
-        let card = recording.visibleFrames.filter { $0.time > inserted && $0.time < restarted }
-            .compactMap { $0.opaqueBox() }.max { $0.width < $1.width }
-        let frames = Array(recording.visibleFrames.filter { $0.time > shown + 0.02 }.drop { card != nil && $0.opaqueBox() == card })
+        let frames = Array(recording.visibleFrames.filter { $0.time > shown + 0.02 }.drop { $0.opaqueBox() == card })
         // It shows, and stays: a show during the result's fade must not be faded with it.
         #expect(frames.last.map { $0.opacity > 0.9 } == true,
                 "\(restart): the listening island showed (last opacity \(frames.last?.opacity ?? 0))")
         for frame in frames {
             let ink = frame.brightness(in: words)
             #expect(ink <= fresh + 0.03,
-                    "\(restart): the result's words showed at \(Int((frame.time - shown) * 1000)) ms (brightness \(ink), fresh \(fresh))")
+                    "\(restart): the result's words showed at \(Int((frame.time - shown) * 1000)) ms (brightness \(ink), fresh \(fresh)), drawn at \(frame.opaqueBox() ?? .zero); the card was at \(card)")
         }
+        return true
     }
 
     struct Collapse: Sendable, CustomTestStringConvertible {
@@ -194,7 +214,8 @@ struct OverlayTransitionFrameTests {
           .enabled("the window server must be drawing; it is not while the displays sleep") { await WindowFrameRecorder.canCaptureWindows },
           arguments: collapses)
     func liveWordsCollapse(collapse: Collapse) async throws {
-        // Again when the Mac was too busy to take pictures of the short fold.
+        // Again when no picture shows the short fold. A Mac too busy to draw it looks the same as an
+        // overlay that snaps, so only a fold that is missing every time is a fault.
         let deadline = ContinuousClock.now + hangGuardCeiling
         while ContinuousClock.now < deadline {
             if try await collapseWasSeen(collapse, isLast: false) { return }
@@ -202,7 +223,7 @@ struct OverlayTransitionFrameTests {
         _ = try await collapseWasSeen(collapse, isLast: true)
     }
 
-    /// Returns false, with nothing judged, when there were too few pictures of the fold to tell.
+    /// Returns false, with nothing judged, when no picture shows the fold.
     private func collapseWasSeen(_ collapse: Collapse, isLast: Bool) async throws -> Bool {
         let speak = Step(after: .milliseconds(150), label: "speak") { presenter in
             let session = LiveTranscriptionSession(sessionID: UUID(), controllerGeneration: UUID(), runtimeGeneration: 1, runtimeIdentity: .pending)
@@ -245,16 +266,15 @@ struct OverlayTransitionFrameTests {
         let fading = after.map { $0.alpha(at: probe) }.filter { $0 > 0.15 && $0 < 0.85 }
         let trace = heights.map { Int($0) }.reduce(into: [Int]()) { if $0.last != $1 { $0.append($1) } }
             .map(String.init).joined(separator: " ")
+        if collapse.reduceMotion {
+            #expect(between.count < 3, "\(collapse): under Reduce Motion the shell moved through \(between.count) sizes: \(trace)")
+        }
         let isSeen = collapse.reduceMotion ? !fading.isEmpty : between.count >= 3
-        let during = after.map(\.time).filter { $0 < released + 0.3 }
-        // A pause between pictures as long as this can hide the whole fade.
-        let pause = zip([released] + during, during).map { $1 - $0 }.max() ?? 1
-        if !isSeen, !isLast, during.count < 10 || pause > 0.05 {
-            print("\(collapse): too few pictures of the fold, again")
+        if !isSeen, !isLast {
+            print("\(collapse): no picture of the fold, again")
             return false
         }
         if collapse.reduceMotion {
-            #expect(between.count < 3, "\(collapse): under Reduce Motion the shell moved through \(between.count) sizes: \(trace)")
             #expect(!fading.isEmpty, "\(collapse): the words area went from the panel to nothing without a cross-fade")
         } else {
             #expect(between.count >= 3,

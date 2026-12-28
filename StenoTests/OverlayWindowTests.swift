@@ -293,7 +293,8 @@ struct OverlayWindowTests {
         }
         presenter.color = color
         presenter.updateAppearance(NSAppearance(named: .aqua))
-        // Again when the Mac was too busy to take pictures of the short fold.
+        // Again when no picture shows the short fold. A Mac too busy to draw it looks the same as an
+        // overlay that snaps, so only a fold that is missing every time is a fault.
         let deadline = ContinuousClock.now + hangGuardCeiling
         repeat {
             if try await noSeams(presenter, growsUp: growsUp) { return }
@@ -303,7 +304,7 @@ struct OverlayWindowTests {
         Issue.record("no picture of the fold in any attempt")
     }
 
-    /// Returns false when no picture caught the pool drawing together, or too few were taken to judge.
+    /// Returns false when no picture caught the pool drawing together, or one that is needed is missing or blank.
     private func noSeams(_ presenter: WaveformOverlayPresenter, growsUp: Bool) async throws -> Bool {
         let color = presenter.color
         let window = try #require(presenter.hostedEvidenceWindowNumber().flatMap { NSApp.window(withWindowNumber: $0) })
@@ -338,12 +339,12 @@ struct OverlayWindowTests {
         // A picture is stamped when it is asked for and can show what was drawn a little later, so the
         // last one before the fold may show it. The first ones after can still show the full pool.
         let before = try #require(frames.last { $0.time < folded }).time
-        let tall = try #require(frames.last { $0.time < before }?.opaqueBox()?.height)
-        let small = try #require(frames.last?.opaqueBox()?.height)
+        // A busy window server can hand back a blank picture of a window it is showing.
+        guard frames.allSatisfy({ $0.time < folded || $0.opaqueBox() != nil }),
+              let tall = frames.last(where: { $0.time < before })?.opaqueBox()?.height,
+              let small = frames.last?.opaqueBox()?.height else { return false }
         let began = try #require(frames.first { $0.time > folded && ($0.opaqueBox()?.height ?? tall) < tall - 2 }, "the pool never drew together").time
         let between = frames.count { $0.time >= began && ($0.opaqueBox()?.height ?? 0) > small + 2 }
-        let during = frames.count { $0.time > folded && $0.time < folded + InkMotion.shape }
-        #expect(between > 0 || during < 10, "it went from \(tall) to \(small) points at once")
         var checked = 0, folding = 0
         for frame in frames {
             guard let image = frame.image, frame.bounds.width > 0 else { continue }

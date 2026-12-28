@@ -177,6 +177,36 @@ struct OverlayChangesTests {
         }
     }
 
+    @Test("When a dictation stops, the ink closes over its words step by step, never at once")
+    func wordsFold() throws {
+        let stage = Stage(), view = stage.presenter.view
+        defer { stage.presenter.hide() }
+        stage.show(.listening(handsFree: true, elapsedSeconds: 0))
+        stage.wait(1)
+        let open = try #require(view.shownInk).height
+        stage.show(.transcribing)
+        var heights: [CGFloat] = []
+        for _ in 0...4 {
+            heights.append(try #require(view.shownInk).height)
+            stage.wait(InkMotion.shape / 4)
+        }
+        let closed = view.placement.pool.height
+        try #require(open > closed + 20, "the words need \(open) pt and the row \(closed)")
+        #expect(abs(heights[0] - open) <= 0.5 && abs(heights[4] - closed) <= 0.5, "from \(open) to \(closed) pt: \(heights)")
+        #expect(zip(heights, heights.dropFirst()).allSatisfy { $0 > $1 } && heights[1] < open - 0.5 && heights[2] > closed + 0.5, "from \(open) to \(closed) pt: \(heights)")
+    }
+
+    @Test("With Reduce Motion the ink fades from its words to the row")
+    func wordsFade() {
+        let stage = Stage(reduceMotion: true)
+        defer { stage.presenter.hide() }
+        stage.show(.listening(handsFree: true, elapsedSeconds: 0))
+        stage.wait(1)
+        stage.forgetInkFades()
+        stage.show(.transcribing)
+        #expect(stage.inkFades == [InkMotion.reducedFade])
+    }
+
     @Test("What leaves only grows fainter and doesn't come back, and what comes instead is whole")
     func leaving() {
         for state in Self.states where !Self.canBeCalledOff(state) {
@@ -333,6 +363,16 @@ private final class Stage {
         }
         return walk(layer)
     }
+
+    /// How long each cross-fade of the whole ink takes that is running now.
+    var inkFades: [TimeInterval] {
+        inks.flatMap { ink in
+            (ink.animationKeys() ?? []).compactMap { ink.animation(forKey: $0) as? CATransition }.filter { $0.type == .fade }.map(\.duration)
+        }
+    }
+    /// With the clock stopped, one that is over stays on its layer.
+    func forgetInkFades() { inks.forEach { $0.removeAllAnimations() } }
+    private var inks: [CALayer] { view.subviews.compactMap { ($0 as? InkView)?.layer } }
 
     var opacity: Float { layer.presentation()?.opacity ?? 0 }
 

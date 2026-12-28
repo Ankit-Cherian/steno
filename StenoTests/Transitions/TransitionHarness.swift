@@ -21,6 +21,9 @@ final class TransitionKnobs: ObservableObject {
 
 /// A borderless window that can still take the keyboard, so a test can type into a field.
 final class TransitionWindow: NSWindow {
+    /// Draws at two pixels a point on every display. GitHub's Macs have one, where small text is too
+    /// coarse to be read back from a picture.
+    override var backingScaleFactor: CGFloat { 2 }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 }
@@ -663,14 +666,15 @@ enum TransitionFixtures {
         return entry
     }
 
-    /// Today's `entries` for a test that adds a newer one. Before noon they move closer together,
-    /// so all of them are earlier than now. From noon on nothing moves.
+    /// `entries` for a test that adds a newer one. Before noon today's move closer together, so all
+    /// of them are earlier than now. From noon on nothing moves, and earlier days never do.
     static func beforeNow(_ entries: [TranscriptEntry]) -> [TranscriptEntry] {
         let now = Date(), midnight = Calendar.current.startOfDay(for: now)
         let scale = min(1, now.timeIntervalSince(midnight) / (12 * 60 * 60))
         return entries.map { entry in
             var moved = entry
-            moved.createdAt = midnight.addingTimeInterval(entry.createdAt.timeIntervalSince(midnight) * scale)
+            let sinceMidnight = entry.createdAt.timeIntervalSince(midnight)
+            if sinceMidnight > 0 { moved.createdAt = midnight.addingTimeInterval(sinceMidnight * scale) }
             return moved
         }
     }
