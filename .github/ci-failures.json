@@ -7,6 +7,20 @@
       "name": "validate / Package and hosted tests (macos-26)",
       "cause": "pasteLastSecureField waited for the text on the clipboard and then read the status at once, but the app sets the status a moment later.",
       "fix": "The test waits for the status itself. Every other test was read for the same mistake and corrected in the same change."
+    },
+    {
+      "run": 52186987929,
+      "job": 161397199438,
+      "name": "validate / Package and hosted tests (macos-26)",
+      "cause": "Four things that the tests had not met before. Swift 6.2 never starts the tests when `swift test` itself gets a single shared thread. Their screens have one pixel a point, too coarse for reading small text back from a picture. They ran just after midnight, when the sample dictations of a walk, dated from noon, were still to come. Their window server is slow, so tests judged an overlay by pictures that were missing, blank or never drawn.",
+      "fix": "Only the test program gets the single thread. Test windows draw at two pixels a point on every screen. The walk's dictations are earlier than now at any hour. The overlay tests wait for the picture they compare with, and look again when no picture shows the fold."
+    },
+    {
+      "run": 52186987929,
+      "job": 161397199444,
+      "name": "validate / Package and hosted tests (macos-15)",
+      "cause": "Four things that the tests had not met before. Swift 6.2 never starts the tests when `swift test` itself gets a single shared thread. Their screens have one pixel a point, too coarse for reading small text back from a picture. They ran just after midnight, when the sample dictations of a walk, dated from noon, were still to come. Their window server is slow, so tests judged an overlay by pictures that were missing, blank or never drawn. On macOS 15 the menu bar panel also grows a moment after its rows report their place, and a test had already read its size. Waiting for each of these used up the job's 45 minutes.",
+      "fix": "Only the test program gets the single thread. Test windows draw at two pixels a point on every screen. The walk's dictations are earlier than now at any hour. The overlay tests wait for the picture they compare with, and look again when no picture shows the fold. The menu test reads the panel's size together with its rows."
     }
   ]
 }

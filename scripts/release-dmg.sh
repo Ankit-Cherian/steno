@@ -564,7 +564,23 @@ create_dmg() {
     -format UDZO \
     "$output_path"
 
-  hdiutil verify "$output_path"
+  verify_dmg "$output_path"
+}
+
+# A busy Mac can answer that the file can't be opened yet. That says nothing about the image, so ask
+# again. Any other answer is final.
+verify_dmg() {
+  local answer attempt
+  for attempt in 1 2 3 4 5 6; do
+    if answer="$(hdiutil verify "$1" 2>&1)"; then
+      echo "$answer"
+      return 0
+    fi
+    echo "$answer" >&2
+    [[ "${answer##*$'\n'}" == "hdiutil: verify failed - Resource temporarily unavailable" ]] || return 1
+    [[ "$attempt" -eq 6 ]] || sleep "${STENO_DMG_WAIT:-5}"
+  done
+  return 1
 }
 
 sign_dmg() {

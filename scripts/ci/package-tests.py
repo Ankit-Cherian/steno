@@ -9,6 +9,7 @@ from collections import Counter
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -27,6 +28,8 @@ OPTIONAL = {
 # This test looks for work that holds up Swift's shared threads. A Mac with many
 # cores has threads to spare, so it runs once more with a single one.
 ONE_THREAD = 'helperPipeReadsDoNotOccupyCooperativeExecutor'
+# How a test program ends when it has no test of that name.
+NO_MATCH = 69
 # A test goes by its description, or by its function when it has none.
 DECLARATION = re.compile(r'^[ \t]*@Test(?:\(\s*"((?:[^"\\]|\\.)*)"|(?=[\s(]))', re.M)
 FUNCTION = re.compile(r'\bfunc\s+(`[^`]+`|\w+)')
@@ -74,6 +77,40 @@ def verify(declared, log):
     return skipped, errors
 
 
+def test_programs(products, tools):
+    """The command that runs each test bundle, as `swift test` starts it. Some versions of Swift
+    build one bundle for the package, others one for each test target."""
+    helper = tools / 'libexec/swift/pm/swiftpm-testing-helper'
+    for folder in sorted(products.glob('*.xctest')):
+        bundle = folder / 'Contents/MacOS' / folder.stem
+        yield [str(helper), '--test-bundle-path', str(bundle), '--filter', ONE_THREAD, str(bundle), '--testing-library', 'swift-testing']
+
+
+def alone_with_one_thread(swift_options, log):
+    """Whether ONE_THREAD passes with a single shared thread. Only the test program gets the setting:
+    `swift test` is written in Swift too, and the version in Xcode 26.3 never gets anywhere with it."""
+    def answer(*command):
+        return Path(subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip())
+    products = answer('swift', 'build', '--show-bin-path', *swift_options)
+    platform = answer('xcrun', '--show-sdk-platform-path') / 'Developer'
+    environment = {**os.environ, 'LIBDISPATCH_COOPERATIVE_POOL_STRICT': '1', 'LLVM_PROFILE_FILE': os.devnull,
+                   'DYLD_FRAMEWORK_PATH': f'{platform}/Library/Frameworks:{platform}/Library/PrivateFrameworks',
+                   'DYLD_LIBRARY_PATH': f'{products}:{platform}/usr/lib'}
+    passed = 0
+    for number, command in enumerate(test_programs(products, answer('xcrun', '--find', 'swift').parents[1])):
+        part = log.with_name(f'{log.stem}-{number + 1}{log.suffix}')
+        status, stuck = watched_run.run(command, part, echo=True, environment=environment)
+        text = part.read_text(errors='replace')
+        if stuck:
+            return False
+        if status == NO_MATCH and 'Test run with 1 test ' not in text:
+            continue
+        if status != 0 or 'Test run with 1 test ' not in text or set(SUMMARY.findall(text)) != {'passed'}:
+            return False
+        passed += 1
+    return passed == 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--log', type=Path, required=True)
@@ -92,10 +129,10 @@ def main():
     if stuck:
         errors.insert(0, f'the run was {stuck}')
     if not errors:
-        alone = args.log.with_name(f'{args.log.stem}-one-thread{args.log.suffix}')
-        status, stuck = watched_run.run([*command, '--skip-build', '--filter', ONE_THREAD], alone, echo=True,
-                                        environment={**os.environ, 'LIBDISPATCH_COOPERATIVE_POOL_STRICT': '1'})
-        if status != 0 or stuck or 'Test run with 1 test ' not in alone.read_text(errors='replace'):
+        options = ['--package-path', str(PACKAGE)]
+        if args.scratch_path:
+            options += ['--scratch-path', str(args.scratch_path)]
+        if not alone_with_one_thread(options, args.log.with_name(f'{args.log.stem}-one-thread{args.log.suffix}')):
             errors.append(f'with one shared thread, {ONE_THREAD} did not pass: something waits on a thread that other work needs')
     for name in skipped:
         print(f'Skipped: {name}: {OPTIONAL.get(name, "not listed as optional")}')

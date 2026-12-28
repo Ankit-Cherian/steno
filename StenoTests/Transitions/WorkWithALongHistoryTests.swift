@@ -52,7 +52,7 @@ struct WorkWithALongHistoryTests {
         }.joined()
     }
 
-    /// The work of opening `tab`, and of each update after a first one has settled.
+    /// The work of opening `tab`, and of each update once it has settled.
     private func work(on tab: StenoTab, with entries: [TranscriptEntry]) async throws -> [String: Int] {
         let controller = F.sampleController(entries)
         controller.stageIsolatedPreviewLifecycle(.recordingHandsFree)
@@ -66,8 +66,9 @@ struct WorkWithALongHistoryTests {
         // Read once, as VoiceOver does: until then some rows are only planned.
         await host.settle { !host.nodes().isEmpty }
         for update in Update.allCases {
-            for round in 1...2 {
-                spent["\(update)"] = try await MainThreadWork.count {
+            var rounds: [Int] = []
+            for round in 1...(update.isFrequent ? 4 : 2) {
+                rounds.append(try await MainThreadWork.count {
                     switch update {
                     case .level: controller.inputLevels.send(Float(round) * 0.2)
                     case .liveWords: controller.stageIsolatedPreviewRecording(targetApp: "Mail", words: .init(stable: "Word \(round) of what was said", tail: " so far"))
@@ -81,8 +82,12 @@ struct WorkWithALongHistoryTests {
                         try await host.type(String("Fri".prefix(round + 1)), into: "Search dictations")
                     }
                     for _ in 0..<3 { await host.pump(.milliseconds(1)) }
-                }
+                })
             }
+            // The first round doesn't count. The middle one of the rest does: on a slow Mac something that
+            // a page does only once can still land in one of them.
+            let settled = rounds.dropFirst().sorted()
+            spent["\(update)"] = settled[settled.count / 2]
         }
         return spent
     }

@@ -139,14 +139,13 @@ struct WindowWalkTests {
             let chosen = items().filter { $0.isAccessibilitySelected() }.map { $0.accessibilityLabel() ?? "" }
             #expect(chosen.count <= 1, "\(state) with \(device ?? "no microphone chosen"): all chosen at once: \(chosen)")
             #expect(items().allSatisfy { !($0.accessibilityLabel() ?? "").isEmpty }, "an item without a name")
-            // Rows report their place on the pass after they are drawn.
-            let panel = presenter.panel.frame.insetBy(dx: -1, dy: -1)
+            // Rows report their place on the pass after they are drawn, and the panel grows to hold them after that.
             #expect(await eventuallyOnMain {
                 presenter.panel.contentView?.layoutSubtreeIfNeeded()
-                let frames = items().map { $0.accessibilityFrame() }
+                let frames = items().map { $0.accessibilityFrame() }, panel = presenter.panel.frame.insetBy(dx: -1, dy: -1)
                 return frames.allSatisfy { $0.height > 8 && panel.contains($0) }
                     && zip(frames, frames.dropFirst()).allSatisfy { $0.intersection($1).height < 4 || $0.intersection($1).width < 4 || $0.contains($1) }
-            }, "\(state): \(items().map { "\($0.accessibilityLabel() ?? "") \($0.accessibilityFrame())" }) in \(panel)")
+            }, "\(state): \(items().map { "\($0.accessibilityLabel() ?? "") \($0.accessibilityFrame())" }) in \(presenter.panel.frame)")
         }
     }
 

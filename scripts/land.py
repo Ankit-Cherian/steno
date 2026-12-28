@@ -372,7 +372,10 @@ class Land:
                     f'{gate} has not passed')
         print(git('log', '--oneline', f'{base}..{commit}'))
         body = ['--body', f'Accepted security findings checked again: {answer}'] if answer else []
-        subprocess.run(['gh', 'pr', 'merge', str(number), '--repo', self.name, '--merge', '--match-head-commit', commit, *body], check=True)
+        # Nobody can approve their own pull request, so the owner is the one exception to the
+        # review rule, and gh uses it only when asked. The three checks have no exception.
+        exception = ['--admin'] if own else []
+        subprocess.run(['gh', 'pr', 'merge', str(number), '--repo', self.name, '--merge', *exception, '--match-head-commit', commit, *body], check=True)
         print("Merged. GitHub's Macs now test main. Look at them later with: scripts/land.py status")
 
     def restart(self):

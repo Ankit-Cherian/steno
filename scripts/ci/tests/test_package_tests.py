@@ -2,8 +2,10 @@
 from collections import Counter
 import importlib.util
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location('package_tests', ROOT / 'scripts/ci/package-tests.py')
@@ -82,6 +84,46 @@ class PackageTestNames(unittest.TestCase):
         sources = ''.join(path.read_text() for path in (PACKAGE.PACKAGE / 'Tests').rglob('*.swift'))
         for name in PACKAGE.OPTIONAL:
             self.assertTrue(f'"{name}"' in sources or f'struct {name} ' in sources, name)
+
+    def one_thread(self, *outcomes):
+        """The answer for test bundles that end like this, and every command that got the setting."""
+        strict = []
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for number in range(len(outcomes)):
+                # Some versions of Xcode put the debug information beside the test program.
+                (root / f'{number}.xctest/Contents/MacOS/{number}.dSYM/Contents').mkdir(parents=True)
+                (root / f'{number}.xctest/Contents/MacOS/{number}').touch()
+
+            def ask(command, **options):
+                self.assertNotIn('LIBDISPATCH_COOPERATIVE_POOL_STRICT', options.get('env') or {})
+                return subprocess.CompletedProcess(command, 0, stdout='/tools/usr/bin/swift' if '--find' in command else folder)
+
+            def run(command, log, echo, environment):
+                status, stuck, text = outcomes[len(strict)]
+                self.assertEqual(environment['LIBDISPATCH_COOPERATIVE_POOL_STRICT'], '1')
+                strict.append(command)
+                log.write_text(text)
+                return status, stuck
+
+            with patch.object(PACKAGE.subprocess, 'run', ask), patch.object(PACKAGE.watched_run, 'run', run):
+                return PACKAGE.alone_with_one_thread([], root / 'alone.log'), strict
+
+    def test_only_the_test_program_gets_a_single_thread(self):
+        def ended(count, how='passed'):
+            return f'✔ Test run with {count} test{"" if count == 1 else "s"} in 0 suites {how} after 0.1 seconds.\n'
+        passed, other = (0, None, ended(1)), (PACKAGE.NO_MATCH, None, '')
+        answer, strict = self.one_thread(other, passed)
+        self.assertTrue(answer)
+        for command in strict:
+            self.assertEqual(command[0], '/tools/usr/libexec/swift/pm/swiftpm-testing-helper')
+            self.assertEqual(command[command.index('--filter') + 1], PACKAGE.ONE_THREAD)
+        for outcomes in ([], [other], [(1, None, ended(1, 'failed'))], [(1, None, '')], [(0, None, '')], [passed, passed],
+                         [passed, (1, None, ended(1, 'failed'))], [(1, None, ended(1, 'failed')), passed], [passed, (0, None, ended(0))],
+                         [passed, (PACKAGE.NO_MATCH, None, ended(1, 'failed'))],
+                         [(0, 'stopped, because nothing finished', ended(1))], [passed, (-2, 'stopped, because nothing finished', '')]):
+            with self.subTest(outcomes=outcomes):
+                self.assertFalse(self.one_thread(*outcomes)[0])
 
 
 if __name__ == '__main__':

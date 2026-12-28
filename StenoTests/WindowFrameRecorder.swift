@@ -213,6 +213,31 @@ struct WindowFrameRecorderTests {
         _ = WindowFrameRecorder(window: panel)
         #expect(panel.ignoresMouseEvents && RealPointer.isIgnored)
     }
+
+    /// A light bar where the words are, and nothing else.
+    private func picture(_ bars: [CGRect]) throws -> WindowFrameRecorder.Frame {
+        let context = try #require(CGContext(
+            data: nil, width: 200, height: 60, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(gray: 0.1, alpha: 1))
+        context.fill(CGRect(x: 10, y: 10, width: 180, height: 40))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(bars)
+        return .init(time: 0, image: context.makeImage(), isOnscreen: true, alpha: 1, bounds: .zero)
+    }
+
+    @Test("Words that stay too long are a fault; light where nothing was drawn is the Mac's")
+    func strayLight() throws {
+        let words = CGRect(x: 20, y: 25, width: 100, height: 10), dot = CGRect(x: 150, y: 20, width: 20, height: 20)
+        let area = words.insetBy(dx: -5, dy: -5), result = try picture([words]), next = try picture([dot])
+        func isNoise(_ bars: [CGRect]) throws -> Bool { try picture(bars).isNoise(over: result, then: next, words: area) }
+        let elsewhere = CGRect(x: 20, y: 40, width: 100, height: 10)
+        #expect(try !isNoise([]))
+        #expect(try !isNoise([words, dot]), "all of it was drawn before or after")
+        #expect(try !isNoise([words, dot, elsewhere]), "the words are still there, noise or not")
+        #expect(try isNoise([dot, elsewhere]))
+        #expect(try isNoise([dot, area]), "a scrap of something light covers the words")
+    }
 }
 
 // MARK: - Reading frames
@@ -445,5 +470,42 @@ extension WindowFrameRecorder.Frame {
         var peak: UInt8 = 0
         for index in stride(from: 3, to: pixels.count, by: 4) where pixels[index] > peak { peak = pixels[index] }
         return alpha * Double(peak) / 255
+    }
+}
+
+extension WindowFrameRecorder.Frame {
+    /// Whether what is wrong with this picture is the Mac's doing, and not `result` staying too long.
+    ///
+    /// GitHub's Macs now and then hand back a picture where part of the window is noise, or scraps of
+    /// another app's window: memory the Mac had not drawn over yet. That puts light where neither the
+    /// result nor the `next` overlay has any. The result's words, in `words`, must be gone all the same:
+    /// where they were it's then no lighter than right beside them.
+    func isNoise(over result: Self, then next: Self, words: CGRect) -> Bool {
+        guard let image, let before = result.image, let after = next.image,
+              [before, after].allSatisfy({ ($0.width, $0.height) == (image.width, image.height) }) else { return false }
+        let here = Self.lit(image), old = Self.lit(before), new = Self.lit(after)
+        let scale = bounds.width > 0 ? CGFloat(image.width) / bounds.width : 1
+        var stray = 0, on = (lit: 0, all: 0), beside = (lit: 0, all: 0)
+        for index in here.indices {
+            if here[index], !old[index], !new[index] { stray += 1 }
+            let point = CGPoint(x: CGFloat(index % image.width) / scale, y: CGFloat(index / image.width) / scale)
+            guard !new[index], words.contains(point) else { continue }
+            if old[index] { on.all += 1; on.lit += here[index] ? 1 : 0 } else { beside.all += 1; beside.lit += here[index] ? 1 : 0 }
+        }
+        guard stray > 300, on.all > 0, beside.all > 0 else { return false }
+        return Double(on.lit) / Double(on.all) - Double(beside.lit) / Double(beside.all) < 0.3
+    }
+
+    /// Which pixels are lighter than half, in rows from the top.
+    private static func lit(_ image: CGImage) -> [Bool] {
+        let width = image.width, height = image.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        pixels.withUnsafeMutableBytes { buffer in
+            CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return stride(from: 0, to: pixels.count, by: 4).map { min(pixels[$0], pixels[$0 + 1], pixels[$0 + 2]) > 127 }
     }
 }

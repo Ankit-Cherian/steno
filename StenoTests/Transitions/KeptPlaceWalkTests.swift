@@ -54,9 +54,10 @@ struct KeptPlaceWalkTests {
         let topics = ["Send Dana the notes before Friday", "Book the room for ten", "The printer needs paper", "Friday lunch is on me",
                       "Move the review to Monday", "Pick up tomatoes and bread"]
         let states: [InsertionStatus] = [.inserted, .inserted, .copiedOnly, .failed]
-        return (0..<18).map { index in
+        // The walk dictates, and what it adds has to be the newest at any time of day.
+        return F.beforeNow((0..<18).map { index in
             F.entry("\(topics[index % topics.count]), number \(index).", minutesAgo: Double(index) * 230 + 1, status: states[index % states.count])
-        }
+        })
     }
 }
 
