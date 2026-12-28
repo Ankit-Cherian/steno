@@ -206,6 +206,8 @@ final class DictatingPerson {
             usageRecorder: usage,
             editorTargetCapture: { EditorTargetHandle.capture(target: $0, client: field) })
         presenter.hostedEvidencePrepareOffscreen()
+        // Undo and Try Again stay up until the person presses them, also on a busy Mac.
+        presenter.clock = { 0 }
         media.pressHasEnded = { [keys] in keys.optionStartedIt && !keys.optionIsDown }
         let activator = activator
         controller = DictationController(
