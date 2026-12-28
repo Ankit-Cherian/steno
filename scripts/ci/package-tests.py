@@ -81,7 +81,8 @@ def test_programs(products, tools):
     """The command that runs each test bundle, as `swift test` starts it. Some versions of Swift
     build one bundle for the package, others one for each test target."""
     helper = tools / 'libexec/swift/pm/swiftpm-testing-helper'
-    for bundle in sorted(products.glob('*.xctest/Contents/MacOS/*')):
+    for folder in sorted(products.glob('*.xctest')):
+        bundle = folder / 'Contents/MacOS' / folder.stem
         yield [str(helper), '--test-bundle-path', str(bundle), '--filter', ONE_THREAD, str(bundle), '--testing-library', 'swift-testing']
 
 

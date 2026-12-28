@@ -91,8 +91,9 @@ class PackageTestNames(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for number in range(len(outcomes)):
-                (root / f'{number}.xctest/Contents/MacOS').mkdir(parents=True)
-                (root / f'{number}.xctest/Contents/MacOS/Tests').touch()
+                # Some versions of Xcode put the debug information beside the test program.
+                (root / f'{number}.xctest/Contents/MacOS/{number}.dSYM/Contents').mkdir(parents=True)
+                (root / f'{number}.xctest/Contents/MacOS/{number}').touch()
 
             def ask(command, **options):
                 self.assertNotIn('LIBDISPATCH_COOPERATIVE_POOL_STRICT', options.get('env') or {})
