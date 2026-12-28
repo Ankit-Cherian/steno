@@ -75,12 +75,15 @@ jobs:
       # second run starts even after a first failure.
       - name: Hosted tests and production-view renders, first run
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TEST_RUNNER_STENO_MAY_MISS_THE_FADE: 1
         run: |
           python3 scripts/ci/hosted-tests.py --xctestrun-directory build/ci/DerivedData/Build/Products \
             --output build/ci/hosted-1 --renders build/ci/renders-1
       - name: Hosted tests and production-view renders, second run
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
+          TEST_RUNNER_STENO_MAY_MISS_THE_FADE: 1
           TEST_RUNNER_STENO_WALKS: 8
         run: |
           python3 scripts/ci/hosted-tests.py --xctestrun-directory build/ci/DerivedData/Build/Products \

@@ -183,6 +183,40 @@ class BundledHelperProofTests(unittest.TestCase):
             self.assertIn(f'"{name}"', tests)
 
 
+class DiskImageTests(unittest.TestCase):
+    BUSY = 'hdiutil: verify failed - Resource temporarily unavailable'
+
+    def verify(self, answers):
+        source = (ROOT / 'scripts/release-dmg.sh').read_text()
+        function = source[source.index('verify_dmg() {'):source.index('\nsign_dmg() {')]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            # Gives one answer after another, then the last one again. An empty one is a good image.
+            for index, answer in enumerate(answers):
+                (root / str(index)).write_text(answer)
+            (root / 'hdiutil').write_text(f'''#!/bin/bash
+[ "$1 $2" = "verify Steno.dmg" ] || exit 9
+echo asked >> "{temp}/asked"
+at=$(($(wc -l < "{temp}/asked") - 1)); [ -e "{temp}/$at" ] || at={len(answers) - 1}
+[ -s "{temp}/$at" ] || {{ echo "checksum is VALID"; exit 0; }}
+cat "{temp}/$at" >&2; exit 1
+''')
+            (root / 'hdiutil').chmod(0o755)
+            result = subprocess.run(['bash', '-c', 'set -euo pipefail\n' + function + '\nverify_dmg Steno.dmg\necho signed'],
+                                    env={**guard.os.environ, 'PATH': f"{temp}:{guard.os.environ['PATH']}", 'STENO_DMG_WAIT': '0'},
+                                    capture_output=True, text=True)
+            return result, len((root / 'asked').read_text().splitlines())
+
+    def test_only_a_file_that_is_busy_is_asked_about_again(self):
+        damaged = 'hdiutil: verify failed - corrupt image'
+        for answers, passes, asked in (([''], True, 1), ([self.BUSY, self.BUSY, ''], True, 3), ([damaged], False, 1),
+                                       ([self.BUSY, damaged], False, 2), ([self.BUSY], False, 6),
+                                       ([self.BUSY + '\n' + damaged], False, 1)):
+            with self.subTest(answers):
+                result, times = self.verify(answers)
+                self.assertEqual((result.returncode == 0, 'signed' in result.stdout, times), (passes, passes, asked), result.stderr)
+
+
 class PackagingOrderTests(unittest.TestCase):
     # Each prepares or proves what the next one sends on. The practice run on GitHub does these
     # steps too, but only before a release.
