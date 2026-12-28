@@ -146,7 +146,7 @@ struct OverlayTransitionFrameTests {
         _ = try await restartWasSeen(restart, isLast: true)
     }
 
-    /// Returns false, with nothing judged, when the restart didn't come over a card in a picture.
+    /// Returns false, with nothing judged, when no picture shows the card before the restart or the end.
     private func restartWasSeen(_ restart: Restart, isLast: Bool) async throws -> Bool {
         final class Box { var rect: CGRect? }
         let label = Box()
@@ -189,6 +189,13 @@ struct OverlayTransitionFrameTests {
         try #require(!settled.isEmpty, "\(restart): the first listening island showed")
         let fresh = settled.map { $0.brightness(in: words) }.max() ?? 0
         let frames = Array(recording.visibleFrames.filter { $0.time > shown + 0.02 }.drop { $0.opaqueBox() == card })
+        let wrong = frames.filter { $0.brightness(in: words) > fresh + 0.03 }
+        if !wrong.isEmpty { Self.keepPictures(of: recording, wrong, "restart-\(restart.name)") }
+        // Only a picture with nothing in it says nothing. The words showing before it is a fault already.
+        if wrong.isEmpty, !isLast, frames.last?.opaqueBox() == nil {
+            print("\(restart): no picture of what came after, again")
+            return false
+        }
         // It shows, and stays: a show during the result's fade must not be faded with it.
         #expect(frames.last.map { $0.opacity > 0.9 } == true,
                 "\(restart): the listening island showed (last opacity \(frames.last?.opacity ?? 0))")
@@ -241,8 +248,9 @@ struct OverlayTransitionFrameTests {
             ))
         }
         let released = try #require(recording.time(of: "call show(transcribing)"))
-        let isPictured = recording.visibleFrames.contains { $0.time < released && $0.time > released - 0.3 }
-            && recording.visibleFrames.contains { $0.time > released + 0.4 }
+        // A slow Mac can hand back a picture with nothing in it.
+        let isPictured = recording.visibleFrames.contains { $0.time < released && $0.time > released - 0.3 && $0.opaqueBox() != nil }
+            && recording.visibleFrames.last.map { $0.time > released + 0.4 && $0.opaqueBox() != nil } == true
         if !isPictured, !isLast {
             print("\(collapse): no picture of the panel or the row, again")
             return false
@@ -284,6 +292,27 @@ struct OverlayTransitionFrameTests {
     }
 
     // MARK: - Harness
+
+    /// Puts what a failed test saw with the other pictures, which GitHub keeps. A slow Mac shows
+    /// things that can't be made to happen again on another one.
+    ///
+    /// All of them on one sheet, and as they were taken: each wrong one and the two on either side of it.
+    private static func keepPictures(of recording: WindowFrameRecorder.Recording, _ wrong: [WindowFrameRecorder.Frame], _ name: String) {
+        guard let folder = ProcessInfo.processInfo.environment["STENO_UI_RENDER_OUTPUT"] else { return }
+        let output = URL(fileURLWithPath: folder, isDirectory: true).appendingPathComponent("failed-transitions/\(name)", isDirectory: true)
+        do {
+            _ = try FrameContactSheet.write(recording, title: name, to: output.appendingPathComponent("all.png"))
+            let times = Set(wrong.map(\.time)), frames = recording.frames
+            for index in frames.indices where frames[max(0, index - 2)...min(frames.count - 1, index + 2)].contains(where: { times.contains($0.time) }) {
+                let label = times.contains(frames[index].time) ? "wrong" : "beside"
+                let milliseconds = Int((frames[index].time - recording.start) * 1_000)
+                let picture = frames[index].image.flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
+                try picture?.write(to: output.appendingPathComponent("\(milliseconds)-ms-\(index)-\(label).png"))
+            }
+        } catch {
+            print("\(name): its pictures were not kept: \(error)")
+        }
+    }
 
     /// A presenter with a real window on the main display, with motion on.
     static func makePresenter(live: Bool) -> WaveformOverlayPresenter {

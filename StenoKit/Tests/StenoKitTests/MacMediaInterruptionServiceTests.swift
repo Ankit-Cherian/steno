@@ -8077,7 +8077,17 @@ func sessionRegistryReportsNoPlaybackForMissingApplication() async {
         forApplicationBundleIdentifier: "com.example.steno.tests.not-installed"
     )
 
-    #expect(playback == nil || playback == .noSession)
+    guard playback != nil, playback != .noSession else { return }
+    // What it goes on to say tells a slip from an answer that can never be trusted.
+    var answers = [playback]
+    for name in ["not-installed", "nor-this-one", "nor-this-one", "not-installed"] {
+        answers.append(await bridge.applicationSessionPlayback(forApplicationBundleIdentifier: "com.example.steno.tests.\(name)"))
+    }
+    let said = answers.map { answer in
+        if case .stopped(let date) = answer { return "stopped \(-date.timeIntervalSinceNow) s ago" }
+        return answer.map { "\($0)" } ?? "nothing"
+    }
+    Issue.record("macOS answered \(said) for apps that are not there")
 }
 // MARK: - A dictation that begins while the previous resume is still settling
 
