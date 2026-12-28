@@ -214,29 +214,40 @@ struct WindowFrameRecorderTests {
         #expect(panel.ignoresMouseEvents && RealPointer.isIgnored)
     }
 
-    /// A light bar where the words are, and nothing else.
-    private func picture(_ bars: [CGRect]) throws -> WindowFrameRecorder.Frame {
+    /// A dark card with light in `marks`, and nothing else.
+    private func picture(_ marks: [CGRect]) throws -> WindowFrameRecorder.Frame {
         let context = try #require(CGContext(
             data: nil, width: 200, height: 60, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         context.setFillColor(CGColor(gray: 0.1, alpha: 1))
         context.fill(CGRect(x: 10, y: 10, width: 180, height: 40))
         context.setFillColor(CGColor(gray: 1, alpha: 1))
-        context.fill(bars)
+        context.fill(marks)
         return .init(time: 0, image: context.makeImage(), isOnscreen: true, alpha: 1, bounds: .zero)
     }
 
-    @Test("Words that stay too long are a fault; light where nothing was drawn is the Mac's")
+    @Test("Words that stay too long are a fault, moved or not; light where nothing was drawn is the Mac's")
     func strayLight() throws {
-        let words = CGRect(x: 20, y: 25, width: 100, height: 10), dot = CGRect(x: 150, y: 20, width: 20, height: 20)
-        let area = words.insetBy(dx: -5, dy: -5), result = try picture([words]), next = try picture([dot])
-        func isNoise(_ bars: [CGRect]) throws -> Bool { try picture(bars).isNoise(over: result, then: next, words: area) }
-        let elsewhere = CGRect(x: 20, y: 40, width: 100, height: 10)
+        // Strokes at uneven distances, as letters have.
+        let words = [0, 7, 11, 20, 26, 37, 41, 50, 62, 66, 75, 86, 92].map { CGRect(x: 20 + $0, y: 25, width: 3, height: 10) }
+        let area = CGRect(x: 15, y: 20, width: 110, height: 20), dot = CGRect(x: 150, y: 20, width: 20, height: 20)
+        let result = try picture(words), next = try picture([dot])
+        func isNoise(_ marks: [CGRect]) throws -> Bool { try picture([dot] + marks).isNoise(over: result, then: next, words: area) }
+        func moved(_ x: CGFloat, _ y: CGFloat) -> [CGRect] { words.map { $0.offsetBy(dx: x, dy: y) } }
+        // The same specks each time.
+        var seed: UInt64 = 1
+        func random(below limit: UInt64) -> CGFloat {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return CGFloat((seed >> 33) % limit)
+        }
+        let specks = (0..<900).map { _ in CGRect(x: 12 + random(below: 128), y: 12 + random(below: 36), width: 1, height: 1) }
         #expect(try !isNoise([]))
-        #expect(try !isNoise([words, dot]), "all of it was drawn before or after")
-        #expect(try !isNoise([words, dot, elsewhere]), "the words are still there, noise or not")
-        #expect(try isNoise([dot, elsewhere]))
-        #expect(try isNoise([dot, area]), "a scrap of something light covers the words")
+        #expect(try !isNoise(words), "all of it was drawn before or after")
+        #expect(try !isNoise(words + [CGRect(x: 20, y: 40, width: 100, height: 8)]), "the words are still there, noise or not")
+        #expect(try !isNoise(moved(0, 10)), "the words are there, 10 points away")
+        #expect(try !isNoise(moved(-6, 4)), "the words are there, a little to the side")
+        #expect(try isNoise(specks))
+        #expect(try isNoise([area]), "a scrap of something light covers the words")
     }
 }
 
@@ -478,22 +489,33 @@ extension WindowFrameRecorder.Frame {
     ///
     /// GitHub's Macs now and then hand back a picture where part of the window is noise, or scraps of
     /// another app's window: memory the Mac had not drawn over yet. That puts light where neither the
-    /// result nor the `next` overlay has any. The result's words, in `words`, must be gone all the same:
-    /// where they were it's then no lighter than right beside them.
+    /// result nor the `next` overlay has any. The result's words, in `words`, must be gone all the same,
+    /// also from the 12 points around, because a card can move as it leaves.
     func isNoise(over result: Self, then next: Self, words: CGRect) -> Bool {
         guard let image, let before = result.image, let after = next.image,
               [before, after].allSatisfy({ ($0.width, $0.height) == (image.width, image.height) }) else { return false }
-        let here = Self.lit(image), old = Self.lit(before), new = Self.lit(after)
-        let scale = bounds.width > 0 ? CGFloat(image.width) / bounds.width : 1
-        var stray = 0, on = (lit: 0, all: 0), beside = (lit: 0, all: 0)
-        for index in here.indices {
-            if here[index], !old[index], !new[index] { stray += 1 }
-            let point = CGPoint(x: CGFloat(index % image.width) / scale, y: CGFloat(index / image.width) / scale)
-            guard !new[index], words.contains(point) else { continue }
-            if old[index] { on.all += 1; on.lit += here[index] ? 1 : 0 } else { beside.all += 1; beside.lit += here[index] ? 1 : 0 }
+        let here = Self.lit(image), old = Self.lit(before), new = Self.lit(after), width = image.width
+        let stray = zip(here, zip(old, new)).count { $0 && !$1.0 && !$1.1 }
+        let scale = bounds.width > 0 ? CGFloat(width) / bounds.width : 1
+        let unchanged = here.indices.filter {
+            !new[$0] && words.contains(CGPoint(x: CGFloat($0 % width) / scale, y: CGFloat($0 / width) / scale))
         }
-        guard stray > 300, on.all > 0, beside.all > 0 else { return false }
-        return Double(on.lit) / Double(on.all) - Double(beside.lit) / Double(beside.all) < 0.3
+        let strokes = unchanged.filter { old[$0] }, columns = strokes.map { $0 % width }, rows = strokes.map { $0 / width }
+        guard stray > 300, let left = columns.min(), let right = columns.max(), let top = rows.min(), let bottom = rows.max() else { return false }
+        let gaps = unchanged.filter { !old[$0] && (left...right).contains($0 % width) && (top...bottom).contains($0 / width) }
+        guard !gaps.isEmpty else { return false }
+        // Words are lit in their strokes and dark between them. Noise is as light in one as in the other.
+        func share(_ pixels: [Int], movedBy move: (x: Int, y: Int)) -> Double {
+            Double(pixels.count {
+                let x = $0 % width + move.x, y = $0 / width + move.y
+                return (0..<width).contains(x) && (0..<image.height).contains(y) && here[y * width + x] && !new[y * width + x]
+            }) / Double(pixels.count)
+        }
+        let few = [strokes, gaps].map { pixels in stride(from: 0, to: pixels.count, by: max(1, pixels.count / 1_500)).map { pixels[$0] } }
+        let reach = Int(12 * scale)
+        return (-reach...reach).allSatisfy { y in
+            (-reach...reach).allSatisfy { x in share(few[0], movedBy: (x, y)) - share(few[1], movedBy: (x, y)) < 0.3 }
+        }
     }
 
     /// Which pixels are lighter than half, in rows from the top.
